@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#2B1F15"/>
+      <stop offset="1" stop-color="#120E0B"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.47" r="0.46">
+      <stop offset="0" stop-color="#F6B25A" stop-opacity="0.34"/>
+      <stop offset="0.55" stop-color="#E8963F" stop-opacity="0.10"/>
+      <stop offset="1" stop-color="#E8963F" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="feather" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FDE8BC"/>
+      <stop offset="0.45" stop-color="#F3BE70"/>
+      <stop offset="1" stop-color="#D4822F"/>
+    </linearGradient>
+    <mask id="feather-mask">
+      <rect width="1024" height="1024" fill="#000"/>
+      <g transform="translate(128 140) scale(12)">
+        <path d="M31.5 50 C24.5 44 19.5 36.5 19.5 28.5 C19.5 17.5 26 9.5 37.5 6.5 C39.5 13.5 44 19.5 45.5 28 C46.8 37 41.5 44.5 32.5 50 Z" fill="#fff"/>
+        <path d="M30.5 58 C31.5 47 33.5 28 36.5 7.5" fill="none" stroke="#000" stroke-width="2.4" stroke-linecap="round"/>
+        <path d="M32 42.5 L25 37.5 M32.8 34 L24 28 M33.6 26 L27.5 19.5" fill="none" stroke="#000" stroke-width="1.8" stroke-linecap="round"/>
+        <path d="M33.6 43 L41 37 M34.4 35 L43 28 M35.2 27 L41.5 20" fill="none" stroke="#000" stroke-width="1.8" stroke-linecap="round"/>
+      </g>
+    </mask>
+  </defs>
+  <rect x="32" y="32" width="960" height="960" rx="220" fill="url(#tile)"/>
+  <rect x="32" y="32" width="960" height="960" rx="220" fill="url(#glow)"/>
+  <rect x="33.5" y="33.5" width="957" height="957" rx="218.5" fill="none" stroke="#F6C177" stroke-opacity="0.16" stroke-width="3"/>
+  <g mask="url(#feather-mask)">
+    <rect width="1024" height="1024" fill="url(#feather)"/>
+  </g>
+  <circle cx="752" cy="304" r="11" fill="#F7CE8B" opacity="0.85"/>
+  <circle cx="286" cy="712" r="6" fill="#F7CE8B" opacity="0.55"/>
+</svg>

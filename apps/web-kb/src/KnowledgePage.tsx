@@ -479,7 +479,7 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
   if (loading) {
     return (
       <div className="card">
-        <EmptyState icon="◈" title="加载中…" text="正在读取知识库列表" />
+        <EmptyState icon="✦" title="加载中…" text="正在读取知识库列表" />
       </div>
     );
   }

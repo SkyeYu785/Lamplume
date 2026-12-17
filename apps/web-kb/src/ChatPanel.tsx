@@ -276,7 +276,7 @@ export default function ChatPanel({ kb, config }: { kb: KnowledgeBase; config: C
           {loadingMessages ? <p className="faint">加载会话…</p> : null}
           {!loadingMessages && !messages.length ? (
             <EmptyState
-              icon="◈"
+              icon="✦"
               title={config.answer ? '开始提问' : 'LLM 未配置'}
               text={
                 config.answer

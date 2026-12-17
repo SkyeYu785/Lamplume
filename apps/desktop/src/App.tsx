@@ -1,4 +1,4 @@
-import { FormEvent, ReactNode, useEffect, useRef, useState } from 'react';
+import { FormEvent, ReactNode, useEffect, useId, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 
 type AppConfig = {
@@ -77,6 +77,60 @@ function Field({
         spellCheck={false}
       />
     </label>
+  );
+}
+
+function LogoMark({ size = 36, className }: { size?: number; className?: string }) {
+  const uid = useId().replace(/:/g, '');
+  const tileId = `${uid}-tile`;
+  const featherId = `${uid}-feather`;
+  const maskId = `${uid}-mask`;
+  return (
+    <svg className={className} width={size} height={size} viewBox="0 0 64 64" aria-hidden="true">
+      <defs>
+        <linearGradient id={tileId} x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stopColor="#2B1F15" />
+          <stop offset="1" stopColor="#120E0B" />
+        </linearGradient>
+        <linearGradient id={featherId} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stopColor="#FDE8BC" />
+          <stop offset="0.45" stopColor="#F3BE70" />
+          <stop offset="1" stopColor="#D4822F" />
+        </linearGradient>
+        <mask id={maskId}>
+          <rect width="64" height="64" fill="#000" />
+          <path
+            d="M31.5 50C24.5 44 19.5 36.5 19.5 28.5 19.5 17.5 26 9.5 37.5 6.5 39.5 13.5 44 19.5 45.5 28 46.8 37 41.5 44.5 32.5 50Z"
+            fill="#fff"
+          />
+          <path
+            d="M30.5 58C31.5 47 33.5 28 36.5 7.5"
+            fill="none"
+            stroke="#000"
+            strokeWidth="2.8"
+            strokeLinecap="round"
+          />
+          <path
+            d="M32 42.5 25 37.5M32.8 34 24 28M33.6 26 27.5 19.5"
+            fill="none"
+            stroke="#000"
+            strokeWidth="2.2"
+            strokeLinecap="round"
+          />
+          <path
+            d="M33.6 43 41 37M34.4 35 43 28M35.2 27 41.5 20"
+            fill="none"
+            stroke="#000"
+            strokeWidth="2.2"
+            strokeLinecap="round"
+          />
+        </mask>
+      </defs>
+      <rect x="2" y="2" width="60" height="60" rx="14" fill={`url(#${tileId})`} />
+      <g mask={`url(#${maskId})`}>
+        <rect width="64" height="64" fill={`url(#${featherId})`} />
+      </g>
+    </svg>
   );
 }
 
@@ -205,7 +259,7 @@ function App() {
     <div className="app">
       <header className="topbar">
         <div className="brand">
-          <span className="logo" aria-hidden="true">◈</span>
+          <LogoMark className="logo" size={36} />
           <div>
             <strong>灯翎 Lamplume</strong>
             <span>本地 RAG 引擎 · 桌面版</span>

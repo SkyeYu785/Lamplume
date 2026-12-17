@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { api } from '@shared/api';
 import KnowledgePage from './KnowledgePage';
 import type { Config, Health } from '@shared/types';
-import { EmptyState, ToastProvider } from '@shared/ui';
+import { EmptyState, LogoMark, ToastProvider } from '@shared/ui';
 
 function ConsoleApp() {
   const [config, setConfig] = useState<Config | null>(null);
@@ -39,9 +39,7 @@ function ConsoleApp() {
     <>
       <header className="topbar">
         <a className="brand" href="/">
-          <span className="logo" aria-hidden="true">
-            ◈
-          </span>
+          <LogoMark className="logo" size={26} />
           <span>灯翎</span>
         </a>
         <nav className="tabs" aria-label="主导航">
@@ -74,7 +72,7 @@ function ConsoleApp() {
       <main id="view" className="view" aria-live="polite">
         {loading && !config ? (
           <div className="card">
-            <EmptyState icon="◈" title="加载中…" text="正在连接本地灯翎服务" />
+            <EmptyState icon="✦" title="加载中…" text="正在连接本地灯翎服务" />
           </div>
         ) : error && !config ? (
           <div className="card">
@@ -93,7 +91,7 @@ function ConsoleApp() {
           isEvalPath ? (
             <div className="card">
               <EmptyState
-                icon="◈"
+                icon="✦"
                 title="页面不可用"
                 text="评测控制台未启用或未构建，可在桌面端配置页重新开启后重启服务。"
               />
@@ -101,7 +99,7 @@ function ConsoleApp() {
           ) : !config.web.kb_console ? (
             <div className="card">
               <EmptyState
-                icon="◈"
+                icon="✦"
                 title="页面不可用"
                 text="该控制台已在桌面端配置中关闭，可在桌面端配置页重新开启后重启服务。"
               />
