@@ -1,5 +1,6 @@
 import { FormEvent, ReactNode, useEffect, useId, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 
 type AppConfig = {
   embedding_base_url: string;
@@ -26,6 +27,8 @@ type ServiceSnapshot = {
   data_dir: string;
   logs: string[];
 };
+
+type Page = 'launch' | 'config' | 'logs';
 
 const STATE_LABEL: Record<string, string> = {
   stopped: '已停止',
@@ -134,14 +137,108 @@ function LogoMark({ size = 36, className }: { size?: number; className?: string 
   );
 }
 
+function WindowControls({ platform }: { platform: 'mac' | 'other' }) {
+  const win = getCurrentWindow();
+  const minimize = () => win.minimize();
+  const close = () => win.close();
+
+  if (platform === 'mac') {
+    return (
+      <div className="win-controls mac">
+        <button type="button" className="win-dot minimize" aria-label="最小化" onClick={minimize}>
+          <svg width="8" height="8" viewBox="0 0 8 8" aria-hidden="true">
+            <path d="M1.5 4h5" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+          </svg>
+        </button>
+        <button type="button" className="win-dot close" aria-label="关闭" onClick={close}>
+          <svg width="8" height="8" viewBox="0 0 8 8" aria-hidden="true">
+            <path d="M1.8 1.8l4.4 4.4M6.2 1.8l-4.4 4.4" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+          </svg>
+        </button>
+      </div>
+    );
+  }
+  return (
+    <div className="win-controls other">
+      <button type="button" className="win-btn" aria-label="最小化" onClick={minimize}>
+        <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+          <path d="M2 6h8" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+        </svg>
+      </button>
+      <button type="button" className="win-btn close" aria-label="关闭" onClick={close}>
+        <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+          <path d="M2.5 2.5l7 7M9.5 2.5l-7 7" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+        </svg>
+      </button>
+    </div>
+  );
+}
+
+function Titlebar({ state, isMac }: { state: string; isMac: boolean }) {
+  return (
+    <header className="titlebar" data-tauri-drag-region>
+      {isMac && <WindowControls platform="mac" />}
+      <div className="titlebar-brand" data-tauri-drag-region>
+        <LogoMark className="logo" size={22} />
+        <strong data-tauri-drag-region>灯翎 Lamplume</strong>
+        <span className="sep" data-tauri-drag-region />
+        <span className="sub" data-tauri-drag-region>本地 RAG 引擎</span>
+      </div>
+      <div className="titlebar-right">
+        <span className={`pill ${state}`}>
+          <span className="dot" />
+          {STATE_LABEL[state] ?? state}
+        </span>
+        {!isMac && <WindowControls platform="other" />}
+      </div>
+    </header>
+  );
+}
+
+const NAV_ITEMS: { id: Page; label: string; icon: ReactNode }[] = [
+  {
+    id: 'launch',
+    label: '启动',
+    icon: (
+      <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+        <path d="M7.5 4.8v10.4l8-5.2-8-5.2Z" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" />
+      </svg>
+    ),
+  },
+  {
+    id: 'config',
+    label: '配置',
+    icon: (
+      <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+        <path d="M3.5 6h13M3.5 10h13M3.5 14h13" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+        <circle cx="7" cy="6" r="1.8" fill="currentColor" />
+        <circle cx="13" cy="10" r="1.8" fill="currentColor" />
+        <circle cx="8.5" cy="14" r="1.8" fill="currentColor" />
+      </svg>
+    ),
+  },
+  {
+    id: 'logs',
+    label: '服务日志',
+    icon: (
+      <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+        <rect x="3" y="4" width="14" height="12" rx="2.5" stroke="currentColor" strokeWidth="1.5" />
+        <path d="M6.5 8.5 8.5 10l-2 1.5M10.5 11.5h3" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    ),
+  },
+];
+
 function App() {
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [status, setStatus] = useState<ServiceSnapshot | null>(null);
+  const [page, setPage] = useState<Page>('launch');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [testing, setTesting] = useState('');
   const [testOutput, setTestOutput] = useState('');
   const logRef = useRef<HTMLPreElement>(null);
+  const isMac = /Mac/i.test(navigator.userAgent);
 
   useEffect(() => {
     invoke<AppConfig>('load_config')
@@ -242,278 +339,322 @@ function App() {
     }
   };
 
+  const state = status?.state ?? 'stopped';
+
   if (!config) {
     return (
-      <main className="loading">
-        {error ? <p className="error">加载配置失败：{error}</p> : '加载桌面配置中…'}
-      </main>
+      <div className="shell">
+        <Titlebar state={state} isMac={isMac} />
+        <main className="loading">
+          {error ? <p className="error">加载配置失败：{error}</p> : '加载桌面配置中…'}
+        </main>
+      </div>
     );
   }
 
-  const state = status?.state ?? 'stopped';
   const running = state === 'ready' || state === 'not_ready';
   const canOpen = Boolean(status?.port) && !['stopped', 'starting', 'failed'].includes(state);
   const logs = status?.logs ?? [];
 
   return (
-    <div className="app">
-      <header className="topbar">
-        <div className="brand">
-          <LogoMark className="logo" size={36} />
-          <div>
-            <strong>灯翎 Lamplume</strong>
-            <span>本地 RAG 引擎 · 桌面版</span>
-          </div>
-        </div>
-        <span className={`pill ${state}`}>
-          <span className="dot" />
-          {STATE_LABEL[state] ?? state}
-        </span>
-      </header>
+    <div className="shell">
+      <Titlebar state={state} isMac={isMac} />
 
-      <main className="content">
-        {(error || notice) && (
-          <div className={`banner ${error ? 'error' : 'notice'}`} role="status">
-            {error || notice}
+      <div className="body">
+        <nav className="sidebar">
+          {NAV_ITEMS.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              className={`nav-item ${page === item.id ? 'active' : ''}`}
+              onClick={() => setPage(item.id)}
+            >
+              {item.icon}
+              <span>{item.label}</span>
+            </button>
+          ))}
+          <div className="sidebar-foot">
+            <span>仅监听 127.0.0.1</span>
+            <span>v0.1.0</span>
           </div>
-        )}
+        </nav>
 
-        <form className="grid" onSubmit={start}>
-          <section className="card service-card">
-            <div className="card-head">
-              <div>
-                <h2>服务</h2>
+        <main className={`content ${page === 'logs' ? 'logs-view' : ''}`}>
+          {(error || notice) && (
+            <div className={`banner ${error ? 'error' : 'notice'}`} role="status">
+              {error || notice}
+            </div>
+          )}
+
+          {page === 'launch' && (
+            <section className="page">
+              <div className="page-head">
+                <h1>一键启动</h1>
                 <p className="muted">内置 Python 运行时 · 嵌入式 Chroma · 仅监听 127.0.0.1</p>
               </div>
-              <div className="actions">
-                {!running && state !== 'starting' && (
-                  <button className="primary" type="submit" disabled={state === 'starting'}>
-                    启动服务
-                  </button>
-                )}
-                {running && (
-                  <>
-                    <button className="primary" type="button" onClick={() => start()}>
-                      重启服务
+
+              <div className="card launch-card">
+                <div className="launch-info">
+                  <span className={`state-badge ${state}`}>
+                    <span className="dot" />
+                    {STATE_LABEL[state] ?? state}
+                  </span>
+                  <p className={`detail ${state}`}>
+                    {status?.detail || (running ? '服务已就绪' : '点击右侧按钮，一键拉起本地引擎')}
+                  </p>
+                </div>
+                <div className="actions">
+                  {!running && state !== 'starting' && (
+                    <button className="primary" type="submit" onClick={() => start()} disabled={state === 'starting'}>
+                      启动服务
                     </button>
+                  )}
+                  {running && (
+                    <>
+                      <button className="primary" type="button" onClick={() => start()}>
+                        重启服务
+                      </button>
+                      <button className="ghost" type="button" onClick={stop}>
+                        停止
+                      </button>
+                    </>
+                  )}
+                  {state === 'starting' && (
                     <button className="ghost" type="button" onClick={stop}>
-                      停止
+                      取消启动
                     </button>
-                  </>
-                )}
-                {state === 'starting' && (
-                  <button className="ghost" type="button" onClick={stop}>
-                    取消启动
-                  </button>
-                )}
-                {state === 'failed' && (
-                  <button className="ghost" type="button" onClick={() => start()}>
-                    重试启动
-                  </button>
-                )}
+                  )}
+                  {state === 'failed' && (
+                    <button className="ghost" type="button" onClick={() => start()}>
+                      重试启动
+                    </button>
+                  )}
+                </div>
               </div>
-            </div>
 
-            {status?.detail && <p className={`detail ${state}`}>{status.detail}</p>}
-
-            <div className="endpoint">
-              <div>
-                <span className="label">API Base URL</span>
-                <code>{status?.api_base || '启动后显示'}</code>
+              <div className="card">
+                <div className="card-head">
+                  <div>
+                    <h2>服务地址</h2>
+                    <p className="muted">服务就绪后可直接复制地址或打开控制台</p>
+                  </div>
+                </div>
+                <div className="endpoint">
+                  <div>
+                    <span className="label">API Base URL</span>
+                    <code>{status?.api_base || '启动后显示'}</code>
+                  </div>
+                  <div className="endpoint-actions">
+                    <button type="button" className="ghost small" disabled={!status?.api_base} onClick={copyApi}>
+                      复制地址
+                    </button>
+                    <button type="button" className="ghost small" disabled={!canOpen} onClick={() => open('console')}>
+                      打开控制台
+                    </button>
+                    <button type="button" className="ghost small" disabled={!canOpen} onClick={() => open('docs')}>
+                      API 文档
+                    </button>
+                  </div>
+                </div>
               </div>
-              <div className="endpoint-actions">
-                <button type="button" className="ghost small" disabled={!status?.api_base} onClick={copyApi}>
-                  复制地址
-                </button>
-                <button type="button" className="ghost small" disabled={!canOpen} onClick={() => open('console')}>
-                  打开控制台
-                </button>
-                <button type="button" className="ghost small" disabled={!canOpen} onClick={() => open('docs')}>
-                  API 文档
-                </button>
-              </div>
-            </div>
+            </section>
+          )}
 
-            <Field
-              label="数据目录"
-              value={config.data_dir}
-              onChange={(value) => update('data_dir', value)}
-              placeholder="留空则使用应用本地数据目录"
-            />
-            <p className="hint">
-              数据目录包含 <code>lamplume.db</code>、<code>uploads/</code>、<code>chroma/</code>。
-            </p>
-          </section>
-
-          <section className="card">
-            <div className="card-head">
-              <div>
-                <h2>Web 控制台</h2>
-                <p className="muted">两个独立开关，均关闭时只提供 API 与 /docs</p>
+          {page === 'config' && (
+            <form className="page" onSubmit={start}>
+              <div className="page-head">
+                <h1>配置</h1>
+                <p className="muted">修改配置后需重启服务生效</p>
               </div>
-            </div>
-            <div className="toggles">
-              <Toggle
-                checked={config.enable_kb_console}
-                onChange={(value) => update('enable_kb_console', value)}
-              >
-                知识库管理 + 问答
-              </Toggle>
-              <Toggle
-                checked={config.enable_eval_console}
-                onChange={(value) => update('enable_eval_console', value)}
-              >
-                评测页面
-              </Toggle>
-            </div>
-            <p className="hint">
-              由内置 React 构建产物同时提供 <code>/</code> 与 <code>/eval</code>；修改后需重启服务。
-            </p>
-          </section>
 
-          <section className="card models-card">
-            <div className="card-head">
-              <div>
-                <h2>外部模型 API</h2>
-                <p className="muted">不内置模型权重；API Key 保存在系统凭据库，仅通过环境变量传给本地服务</p>
-              </div>
-              <button className="ghost small" type="button" onClick={save}>
-                保存配置
-              </button>
-            </div>
-
-            <div className="provider">
-              <div className="provider-head">
-                <h3>Embedding <span className="required">启动必需</span></h3>
-                <button
-                  type="button"
-                  className="ghost small"
-                  disabled={!canOpen || testing !== ''}
-                  onClick={() => test('embedding')}
-                >
-                  {testing === 'embedding' ? '测试中…' : '测试连接'}
-                </button>
-              </div>
-              <div className="fields two">
+              <div className="card">
+                <div className="card-head">
+                  <div>
+                    <h2>本地服务</h2>
+                    <p className="muted">数据目录包含 <code>lamplume.db</code>、<code>uploads/</code>、<code>chroma/</code></p>
+                  </div>
+                </div>
                 <Field
-                  label="Base URL"
-                  value={config.embedding_base_url}
-                  onChange={(value) => update('embedding_base_url', value)}
-                  placeholder="https://api.example.com/v1"
-                />
-                <Field
-                  label="模型"
-                  value={config.embedding_model}
-                  onChange={(value) => update('embedding_model', value)}
-                  placeholder="text-embedding-3-small"
-                />
-                <Field
-                  label="API Key（可选）"
-                  value={config.embedding_api_key}
-                  onChange={(value) => update('embedding_api_key', value)}
-                  placeholder="本地 Ollama / vLLM 可留空"
-                  secret
+                  label="数据目录"
+                  value={config.data_dir}
+                  onChange={(value) => update('data_dir', value)}
+                  placeholder="留空则使用应用本地数据目录"
                 />
               </div>
-            </div>
 
-            <div className="provider">
-              <div className="provider-head">
-                <h3>
-                  Rerank
-                  <Toggle checked={config.rerank_enabled} onChange={(value) => update('rerank_enabled', value)}>
-                    启用
+              <div className="card">
+                <div className="card-head">
+                  <div>
+                    <h2>Web 控制台</h2>
+                    <p className="muted">两个独立开关，均关闭时只提供 API 与 /docs</p>
+                  </div>
+                </div>
+                <div className="toggles">
+                  <Toggle
+                    checked={config.enable_kb_console}
+                    onChange={(value) => update('enable_kb_console', value)}
+                  >
+                    知识库管理 + 问答
                   </Toggle>
-                </h3>
-                <button
-                  type="button"
-                  className="ghost small"
-                  disabled={!canOpen || !config.rerank_enabled || testing !== ''}
-                  onClick={() => test('rerank')}
-                >
-                  {testing === 'rerank' ? '测试中…' : '测试连接'}
-                </button>
+                  <Toggle
+                    checked={config.enable_eval_console}
+                    onChange={(value) => update('enable_eval_console', value)}
+                  >
+                    评测页面
+                  </Toggle>
+                </div>
+                <p className="hint">
+                  由内置 React 构建产物同时提供 <code>/</code> 与 <code>/eval</code>；修改后需重启服务。
+                </p>
               </div>
-              <div className="fields two">
-                <Field
-                  label="Base URL"
-                  value={config.rerank_base_url}
-                  onChange={(value) => update('rerank_base_url', value)}
-                />
-                <Field
-                  label="模型"
-                  value={config.rerank_model}
-                  onChange={(value) => update('rerank_model', value)}
-                />
-                <Field
-                  label="路径"
-                  value={config.rerank_path}
-                  onChange={(value) => update('rerank_path', value)}
-                  placeholder="/rerank"
-                />
-                <Field
-                  label="API Key（可选）"
-                  value={config.rerank_api_key}
-                  onChange={(value) => update('rerank_api_key', value)}
-                  secret
-                />
-              </div>
-            </div>
 
-            <div className="provider">
-              <div className="provider-head">
-                <h3>LLM <span className="optional">未配置时问答禁用</span></h3>
-                <button
-                  type="button"
-                  className="ghost small"
-                  disabled={!canOpen || !config.llm_base_url.trim() || testing !== ''}
-                  onClick={() => test('llm')}
-                >
-                  {testing === 'llm' ? '测试中…' : '测试连接'}
-                </button>
-              </div>
-              <div className="fields two">
-                <Field
-                  label="Base URL"
-                  value={config.llm_base_url}
-                  onChange={(value) => update('llm_base_url', value)}
-                  placeholder="http://127.0.0.1:11434/v1"
-                />
-                <Field
-                  label="模型"
-                  value={config.llm_model}
-                  onChange={(value) => update('llm_model', value)}
-                />
-                <Field
-                  label="API Key（可选）"
-                  value={config.llm_api_key}
-                  onChange={(value) => update('llm_api_key', value)}
-                  secret
-                />
-              </div>
-            </div>
+              <div className="card">
+                <div className="card-head">
+                  <div>
+                    <h2>外部模型 API</h2>
+                    <p className="muted">不内置模型权重；API Key 保存在系统凭据库，仅通过环境变量传给本地服务</p>
+                  </div>
+                  <button className="ghost small" type="button" onClick={save}>
+                    保存配置
+                  </button>
+                </div>
 
-            {testOutput && <pre className="test-output">{testOutput}</pre>}
-            <p className="hint warn">
-              API Key 保存在系统凭据库（Windows 凭据管理器 / macOS 钥匙串），不写入 <code>config.json</code>；未配置 embedding
-              时无法启动。修改任何配置后需要重启服务生效。
-            </p>
-          </section>
-        </form>
+                <div className="provider">
+                  <div className="provider-head">
+                    <h3>Embedding <span className="required">启动必需</span></h3>
+                    <button
+                      type="button"
+                      className="ghost small"
+                      disabled={!canOpen || testing !== ''}
+                      onClick={() => test('embedding')}
+                    >
+                      {testing === 'embedding' ? '测试中…' : '测试连接'}
+                    </button>
+                  </div>
+                  <div className="fields two">
+                    <Field
+                      label="Base URL"
+                      value={config.embedding_base_url}
+                      onChange={(value) => update('embedding_base_url', value)}
+                      placeholder="https://api.example.com/v1"
+                    />
+                    <Field
+                      label="模型"
+                      value={config.embedding_model}
+                      onChange={(value) => update('embedding_model', value)}
+                      placeholder="text-embedding-3-small"
+                    />
+                    <Field
+                      label="API Key（可选）"
+                      value={config.embedding_api_key}
+                      onChange={(value) => update('embedding_api_key', value)}
+                      placeholder="本地 Ollama / vLLM 可留空"
+                      secret
+                    />
+                  </div>
+                </div>
 
-        <section className="card logs-card">
-          <div className="card-head">
-            <div>
-              <h2>服务日志</h2>
-              <p className="muted">stdout / stderr 实时输出，最多保留 800 行</p>
-            </div>
-            <span className="muted">{logs.length} 行</span>
-          </div>
-          <pre className="logs" ref={logRef}>
-            {logs.length ? logs.join('\n') : '尚未启动服务。'}
-          </pre>
-        </section>
-      </main>
+                <div className="provider">
+                  <div className="provider-head">
+                    <h3>
+                      Rerank
+                      <Toggle checked={config.rerank_enabled} onChange={(value) => update('rerank_enabled', value)}>
+                        启用
+                      </Toggle>
+                    </h3>
+                    <button
+                      type="button"
+                      className="ghost small"
+                      disabled={!canOpen || !config.rerank_enabled || testing !== ''}
+                      onClick={() => test('rerank')}
+                    >
+                      {testing === 'rerank' ? '测试中…' : '测试连接'}
+                    </button>
+                  </div>
+                  <div className="fields two">
+                    <Field
+                      label="Base URL"
+                      value={config.rerank_base_url}
+                      onChange={(value) => update('rerank_base_url', value)}
+                    />
+                    <Field
+                      label="模型"
+                      value={config.rerank_model}
+                      onChange={(value) => update('rerank_model', value)}
+                    />
+                    <Field
+                      label="路径"
+                      value={config.rerank_path}
+                      onChange={(value) => update('rerank_path', value)}
+                      placeholder="/rerank"
+                    />
+                    <Field
+                      label="API Key（可选）"
+                      value={config.rerank_api_key}
+                      onChange={(value) => update('rerank_api_key', value)}
+                      secret
+                    />
+                  </div>
+                </div>
+
+                <div className="provider">
+                  <div className="provider-head">
+                    <h3>LLM <span className="optional">未配置时问答禁用</span></h3>
+                    <button
+                      type="button"
+                      className="ghost small"
+                      disabled={!canOpen || !config.llm_base_url.trim() || testing !== ''}
+                      onClick={() => test('llm')}
+                    >
+                      {testing === 'llm' ? '测试中…' : '测试连接'}
+                    </button>
+                  </div>
+                  <div className="fields two">
+                    <Field
+                      label="Base URL"
+                      value={config.llm_base_url}
+                      onChange={(value) => update('llm_base_url', value)}
+                      placeholder="http://127.0.0.1:11434/v1"
+                    />
+                    <Field
+                      label="模型"
+                      value={config.llm_model}
+                      onChange={(value) => update('llm_model', value)}
+                    />
+                    <Field
+                      label="API Key（可选）"
+                      value={config.llm_api_key}
+                      onChange={(value) => update('llm_api_key', value)}
+                      secret
+                    />
+                  </div>
+                </div>
+
+                {testOutput && <pre className="test-output">{testOutput}</pre>}
+                <p className="hint warn">
+                  API Key 保存在系统凭据库（Windows 凭据管理器 / macOS 钥匙串），不写入 <code>config.json</code>；未配置
+                  embedding 时无法启动。修改任何配置后需要重启服务生效。
+                </p>
+              </div>
+            </form>
+          )}
+
+          {page === 'logs' && (
+            <section className="page logs-page">
+              <div className="page-head row">
+                <div>
+                  <h1>服务日志</h1>
+                  <p className="muted">stdout / stderr 实时输出，最多保留 800 行</p>
+                </div>
+                <span className="muted">{logs.length} 行</span>
+              </div>
+              <pre className="logs" ref={logRef}>
+                {logs.length ? logs.join('\n') : '尚未启动服务。'}
+              </pre>
+            </section>
+          )}
+        </main>
+      </div>
     </div>
   );
 }

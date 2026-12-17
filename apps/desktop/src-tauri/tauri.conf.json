@@ -14,10 +14,12 @@
       {
         "label": "main",
         "title": "灯翎 Lamplume",
-        "width": 1080,
-        "height": 780,
-        "minWidth": 860,
-        "minHeight": 620
+        "width": 680,
+        "height": 460,
+        "resizable": false,
+        "maximizable": false,
+        "decorations": false,
+        "center": true
       }
     ],
     "security": {
