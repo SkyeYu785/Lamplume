@@ -1,8 +1,9 @@
 """SQLite persistence layer.
 
-Everything lives in a single SQLite file (metadata + chunk embeddings), so the
-project can be started with zero external services. Embeddings are stored as
-raw float32 blobs and are searched in memory by :mod:`openrag.services.retrieval`.
+Everything lives in a single SQLite file (metadata plus, in the default memory
+vector mode, chunk embeddings), so the project can be started with zero
+external services. In Chroma mode SQLite remains the source of truth for
+documents and text while ``chunks.embedding`` is kept NULL.
 """
 
 from __future__ import annotations
@@ -18,12 +19,16 @@ from .config import get_settings
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS knowledge_bases (
-    id            TEXT PRIMARY KEY,
-    name          TEXT NOT NULL UNIQUE,
-    description   TEXT NOT NULL DEFAULT '',
-    version       INTEGER NOT NULL DEFAULT 0,
-    created_at    TEXT NOT NULL,
-    updated_at    TEXT NOT NULL
+    id                 TEXT PRIMARY KEY,
+    name               TEXT NOT NULL UNIQUE,
+    description        TEXT NOT NULL DEFAULT '',
+    embedding_provider TEXT NOT NULL DEFAULT '',
+    embedding_model    TEXT NOT NULL DEFAULT '',
+    embedding_dim      INTEGER NOT NULL DEFAULT 0,
+    embedding_sig      TEXT NOT NULL DEFAULT '',
+    version            INTEGER NOT NULL DEFAULT 0,
+    created_at         TEXT NOT NULL,
+    updated_at         TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS documents (
@@ -111,6 +116,27 @@ CREATE TABLE IF NOT EXISTS eval_results (
     latency_ms    REAL NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_results_run ON eval_results(run_id);
+
+CREATE TABLE IF NOT EXISTS conversations (
+    id            TEXT PRIMARY KEY,
+    kb_id         TEXT NOT NULL REFERENCES knowledge_bases(id) ON DELETE CASCADE,
+    title         TEXT NOT NULL DEFAULT '',
+    created_at    TEXT NOT NULL,
+    updated_at    TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_conversations_kb ON conversations(kb_id, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS messages (
+    id              TEXT PRIMARY KEY,
+    conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+    seq             INTEGER NOT NULL,
+    role            TEXT NOT NULL,
+    content         TEXT NOT NULL,
+    meta            TEXT NOT NULL DEFAULT '{}',
+    created_at      TEXT NOT NULL,
+    UNIQUE(conversation_id, seq)
+);
+CREATE INDEX IF NOT EXISTS idx_messages_conversation ON messages(conversation_id, seq);
 """
 
 _local = threading.local()
@@ -137,6 +163,12 @@ _COLUMN_MIGRATIONS: dict[str, dict[str, str]] = {
         "quality": "TEXT NOT NULL DEFAULT '{}'",
         "eval_status": "TEXT NOT NULL DEFAULT ''",
         "eval_error": "TEXT",
+    },
+    "knowledge_bases": {
+        "embedding_provider": "TEXT NOT NULL DEFAULT ''",
+        "embedding_model": "TEXT NOT NULL DEFAULT ''",
+        "embedding_dim": "INTEGER NOT NULL DEFAULT 0",
+        "embedding_sig": "TEXT NOT NULL DEFAULT ''",
     },
 }
 

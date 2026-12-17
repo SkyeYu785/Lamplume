@@ -1,19 +1,15 @@
-"""Pluggable embedding providers.
+"""Embedding providers.
 
-Three implementations ship with the project:
-
-* ``hash``                  - deterministic feature hashing, zero dependencies,
-                              always available (default when nothing else is
-                              installed). Works offline; quality is keyword-ish.
-* ``sentence-transformers`` - real local embeddings, e.g. BAAI/bge-small-zh-v1.5.
-* ``openai``                - any OpenAI compatible ``/embeddings`` endpoint
-                              (OpenAI, DashScope, DeepSeek, Ollama, vLLM, ...).
+V1 targets OpenAI-compatible ``/embeddings`` endpoints (OpenAI, DashScope,
+DeepSeek, Ollama, vLLM, ...).  The deterministic ``hash`` provider remains
+available when explicitly selected for tests / offline development.  The
+legacy ``sentence-transformers`` provider is kept for older installs but is
+not accepted as a desktop V1 configuration.
 """
 
 from __future__ import annotations
 
 import hashlib
-import importlib.util
 import logging
 from collections import Counter
 from functools import lru_cache
@@ -24,6 +20,11 @@ from ..config import get_settings
 from .text import tokenize
 
 logger = logging.getLogger(__name__)
+
+EMBEDDING_MISSING_ERROR = (
+    "未配置 embedding：请填写 OpenAI 兼容的 Base URL 与模型名"
+    "（OPENRAG_EMBEDDING_BASE_URL / OPENRAG_EMBEDDING_MODEL）"
+)
 
 
 class EmbeddingProvider:
@@ -122,14 +123,17 @@ class OpenAIEmbedder(EmbeddingProvider):
         self.model = model
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
+        self._dim = 0
 
     @property
     def dim(self) -> int:
-        return get_settings().embedding_dim
+        # The dimension is discovered from the first successful API response
+        # instead of trusting a configured guess.
+        if self._dim <= 0:
+            self._request(["dimension probe"])
+        return self._dim
 
-    def embed_documents(self, texts: list[str]) -> np.ndarray:
-        if not texts:
-            return np.zeros((0, self.dim), dtype=np.float32)
+    def _request(self, texts: list[str]) -> np.ndarray:
         import httpx
 
         headers = {"Content-Type": "application/json"}
@@ -147,24 +151,93 @@ class OpenAIEmbedder(EmbeddingProvider):
                 )
                 response.raise_for_status()
                 payload = response.json()
-                data = sorted(payload["data"], key=lambda item: item.get("index", 0))
-                vectors.extend(item["embedding"] for item in data)
+                data = sorted(payload.get("data") or [], key=lambda item: item.get("index", 0))
+                if len(data) != len(batch):
+                    raise RuntimeError(
+                        f"embedding 返回数量不一致：期望 {len(batch)}，实际 {len(data)}"
+                    )
+                for item in data:
+                    vector = item.get("embedding") if isinstance(item, dict) else None
+                    if not isinstance(vector, list) or not vector:
+                        raise RuntimeError("embedding 返回了无效的向量")
+                    vectors.append(vector)
         matrix = np.asarray(vectors, dtype=np.float32)
+        if matrix.ndim != 2 or matrix.shape[0] != len(texts) or matrix.shape[1] <= 0:
+            raise RuntimeError("embedding 返回了无效的向量矩阵")
+        dim = int(matrix.shape[1])
+        if self._dim and dim != self._dim:
+            raise RuntimeError(f"embedding 维度不一致：之前为 {self._dim}，本次为 {dim}")
+        self._dim = dim
         norms = np.linalg.norm(matrix, axis=1, keepdims=True)
         norms[norms == 0] = 1.0
         return matrix / norms
 
+    def embed_documents(self, texts: list[str]) -> np.ndarray:
+        if not texts:
+            dim = self._dim or get_settings().embedding_dim
+            return np.zeros((0, dim), dtype=np.float32)
+        return self._request(texts)
 
-def _has_sentence_transformers() -> bool:
-    return importlib.util.find_spec("sentence_transformers") is not None
+
+def embedding_config_status() -> dict[str, object]:
+    """Return the resolved provider and whether V1 startup is allowed."""
+    settings = get_settings()
+    raw = (settings.embedding_provider or "openai").lower()
+    provider = "openai" if raw == "auto" else raw
+    if provider == "hash":
+        # Deterministic offline embedder used by tests / development.
+        return {"provider": "hash", "configured": True, "error": None}
+    if provider == "openai":
+        configured = bool(settings.embedding_base_url and settings.embedding_model)
+        return {
+            "provider": "openai",
+            "configured": configured,
+            "error": None if configured else EMBEDDING_MISSING_ERROR,
+        }
+    if provider in {"sentence-transformers", "sentence_transformers", "st"}:
+        return {
+            "provider": "sentence-transformers",
+            "configured": False,
+            "error": "V1 仅支持 OpenAI 兼容 /embeddings 接口，请配置 OPENRAG_EMBEDDING_PROVIDER=openai",
+        }
+    return {
+        "provider": provider,
+        "configured": False,
+        "error": f"unknown embedding provider: {provider}",
+    }
+
+
+def embedding_configured() -> bool:
+    return bool(embedding_config_status()["configured"])
+
+
+def require_embedding_configured() -> None:
+    status = embedding_config_status()
+    if not status["configured"]:
+        raise RuntimeError(str(status["error"] or EMBEDDING_MISSING_ERROR))
 
 
 def configured_provider() -> str:
     """Resolved provider name, without loading any model."""
-    provider = get_settings().embedding_provider
-    if provider == "auto":
-        return "sentence-transformers" if _has_sentence_transformers() else "hash"
-    return provider
+    status = embedding_config_status()
+    return str(status["provider"])
+
+
+def signature_parts(signature: str) -> tuple[str, str, int] | None:
+    """Split ``provider:model:dim`` (model names may contain colons)."""
+    if not signature or ":" not in signature:
+        return None
+    provider, rest = signature.split(":", 1)
+    if ":" not in rest:
+        return None
+    model, raw_dim = rest.rsplit(":", 1)
+    try:
+        dim = int(raw_dim)
+    except ValueError:
+        return None
+    if not provider or not model or dim <= 0:
+        return None
+    return provider, model, dim
 
 
 @lru_cache(maxsize=1)
@@ -177,8 +250,8 @@ def get_embedder() -> EmbeddingProvider:
     if provider in {"sentence-transformers", "sentence_transformers", "st"}:
         return SentenceTransformerEmbedder(settings.embedding_model)
     if provider == "openai":
-        if not settings.embedding_base_url:
-            raise RuntimeError("OPENRAG_EMBEDDING_BASE_URL is required for the openai provider")
+        if not settings.embedding_base_url or not settings.embedding_model:
+            raise RuntimeError(EMBEDDING_MISSING_ERROR)
         return OpenAIEmbedder(
             model=settings.embedding_model,
             base_url=settings.embedding_base_url,

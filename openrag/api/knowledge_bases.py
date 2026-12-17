@@ -6,11 +6,11 @@ import sqlite3
 import uuid
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, BackgroundTasks, HTTPException
 
 from .. import db
 from ..models import KnowledgeBaseCreate, KnowledgeBaseOut, KnowledgeBaseUpdate
-from ..services import retrieval
+from ..services import embedding, ingestion, retrieval
 from ..services.vector_store import get_vector_store
 from .serializers import get_kb_or_404, kb_summary
 
@@ -73,6 +73,28 @@ def update_knowledge_base(kb_id: str, payload: KnowledgeBaseUpdate) -> dict:
         except sqlite3.IntegrityError as exc:
             raise HTTPException(status_code=409, detail="同名知识库已存在") from exc
     return get_knowledge_base(kb_id)
+
+
+@router.post("/{kb_id}/rebuild-vectors", status_code=202)
+@router.post("/{kb_id}/reindex-vectors", status_code=202, include_in_schema=False)
+def rebuild_knowledge_base_vectors(kb_id: str, background: BackgroundTasks) -> dict:
+    kb = get_kb_or_404(kb_id)
+    stored_sig = kb.get("embedding_sig") or ""
+    if stored_sig:
+        try:
+            embedder = embedding.get_embedder()
+        except Exception as exc:  # noqa: BLE001 - surfaced as a configuration error
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        if not stored_sig.startswith(f"{embedder.name}:{embedder.model}:"):
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"知识库索引由 {stored_sig} 生成，当前 embedding 配置为 "
+                    f"{embedder.name}:{embedder.model}:*，两者不一致。"
+                ),
+            )
+    background.add_task(ingestion.rebuild_kb_vectors, kb_id)
+    return {"status": "queued", "kb_id": kb_id}
 
 
 @router.delete("/{kb_id}", status_code=204)

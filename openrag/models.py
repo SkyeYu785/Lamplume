@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 RetrievalMode = Literal["hybrid", "vector", "keyword"]
-DocStatus = Literal["pending", "processing", "ready", "failed"]
+DocStatus = Literal["pending", "processing", "indexed", "ready", "failed"]
 
 
 # --------------------------------------------------------------------------- #
@@ -27,6 +27,10 @@ class KnowledgeBaseOut(BaseModel):
     id: str
     name: str
     description: str = ""
+    embedding_provider: str = ""
+    embedding_model: str = ""
+    embedding_dim: int = 0
+    embedding_sig: str = ""
     document_count: int = 0
     chunk_count: int = 0
     created_at: str
@@ -220,6 +224,7 @@ class AnswerCitation(BaseModel):
 
 class AnswerResponse(BaseModel):
     query: str
+    query_used: str = ""
     answer: str
     refused: bool = False
     grounded: bool = False
@@ -230,3 +235,66 @@ class AnswerResponse(BaseModel):
     retrieve_latency_ms: float = 0
     llm_latency_ms: float = 0
     latency_ms: float = 0
+
+
+# --------------------------------------------------------------------------- #
+# conversations (persistent multi-turn QA)
+# --------------------------------------------------------------------------- #
+class ConversationCreate(BaseModel):
+    kb_id: str
+    title: str = Field(default="", max_length=200)
+
+
+class ConversationUpdate(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+
+
+class ConversationOut(BaseModel):
+    id: str
+    kb_id: str
+    title: str = ""
+    message_count: int = 0
+    created_at: str
+    updated_at: str
+
+
+class MessageOut(BaseModel):
+    id: str
+    conversation_id: str
+    seq: int
+    role: Literal["user", "assistant"]
+    content: str
+    meta: dict[str, Any] = Field(default_factory=dict)
+    created_at: str
+
+
+class ConversationDetail(ConversationOut):
+    messages: list[MessageOut] = Field(default_factory=list)
+
+
+class MessageCreate(BaseModel):
+    content: str | None = Field(default=None, max_length=4000)
+    query: str | None = Field(default=None, max_length=4000)
+    top_k: int = Field(default=5, ge=1, le=20)
+    mode: RetrievalMode = "hybrid"
+    min_score: float | None = Field(default=None, ge=0)
+    relative_cutoff: float | None = Field(default=None, ge=0, le=1)
+
+    @model_validator(mode="after")
+    def _require_content(self) -> "MessageCreate":
+        value = (self.content if self.content is not None else self.query) or ""
+        value = value.strip()
+        if not value:
+            raise ValueError("消息内容不能为空")
+        self.content = value
+        return self
+
+    @property
+    def text(self) -> str:
+        return self.content or ""
+
+
+class SendMessageResponse(BaseModel):
+    conversation: ConversationOut
+    user_message: MessageOut
+    assistant_message: MessageOut

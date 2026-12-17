@@ -57,6 +57,7 @@ const ciSub = (ci, base) =>
 const STATUS = {
   pending: ['待处理', 'warn'],
   processing: ['解析中', 'info'],
+  indexed: ['已索引（向量待同步）', 'warn'],
   ready: ['已就绪', 'ok'],
   failed: ['失败', 'err'],
   running: ['运行中', 'info'],

@@ -1,5 +1,7 @@
 # 桌面应用 V1 · Phase 0 技术闭环验证
 
+> 后续 Phase 1 已补齐 embedding 强制配置、知识库元数据、入库状态机、Chroma 启动补写、旧库清理、向量重建与多轮会话/查询改写，见 [`desktop-v1-phase1.md`](desktop-v1-phase1.md)；本文保留 Phase 0 当时的验证记录。
+
 Phase 0 的目标是验证 Windows x64 桌面版的技术路线可行：**Tauri v2 启动器 + 内置 Python 运行时 + SQLite/嵌入式 Chroma + 本地 HTTP 服务 + 条件挂载的 React Web 控制台**。Phase 0 不包含完整的多轮问答、评测页面迁移和系统凭据库（属于后续 Phase）。
 
 ## 结论

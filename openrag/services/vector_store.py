@@ -52,6 +52,10 @@ class VectorStore:
     def invalidate(self, kb_id: str | None = None) -> None:
         """Drop any in-process cache (no-op for external stores)."""
 
+    def doc_counts(self) -> dict[str, int]:
+        """Number of stored vectors per document id (used for reconciliation)."""
+        return {}
+
 
 class MemoryVectorStore(VectorStore):
     name = "memory"
@@ -217,6 +221,21 @@ class ChromaVectorStore(VectorStore):
             return int(self._collection.count())
         except Exception:  # noqa: BLE001
             return 0
+
+    def doc_counts(self) -> dict[str, int]:
+        try:
+            result = self._collection.get(include=["metadatas"])
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("chroma metadata scan failed: %s", exc)
+            return {}
+        counts: dict[str, int] = {}
+        for metadata in result.get("metadatas") or []:
+            if not isinstance(metadata, dict):
+                continue
+            doc_id = str(metadata.get("doc_id") or "")
+            if doc_id:
+                counts[doc_id] = counts.get(doc_id, 0) + 1
+        return counts
 
 
 @lru_cache(maxsize=1)

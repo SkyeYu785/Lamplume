@@ -33,10 +33,12 @@ from openrag import db  # noqa: E402
 from openrag.main import app  # noqa: E402
 
 TABLES = (
+    "messages",
     "eval_results",
     "eval_runs",
     "eval_cases",
     "eval_datasets",
+    "conversations",
     "chunks",
     "documents",
     "knowledge_bases",

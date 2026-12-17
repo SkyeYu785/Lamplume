@@ -36,6 +36,13 @@ def main() -> None:
     if args.no_eval_console:
         os.environ["OPENRAG_ENABLE_EVAL_CONSOLE"] = "false"
 
+    from .services.embedding import require_embedding_configured
+
+    try:
+        require_embedding_configured()
+    except RuntimeError as exc:
+        raise SystemExit(f"open-rag 无法启动：{exc}") from exc
+
     import uvicorn
 
     uvicorn.run(

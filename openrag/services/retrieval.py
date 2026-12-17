@@ -81,15 +81,6 @@ def _build(kb_id: str, version: int) -> KBIndex:
         (kb_id,),
     )
 
-    embedder = get_embedder()
-    current = embedder.signature
-    stored = {row["embedding_sig"] for row in rows if row["embedding_sig"]}
-    if stored and current not in stored:
-        raise IndexMismatch(
-            f"知识库索引由 {sorted(stored)[0]} 生成，当前 embedding 配置为 {current}。"
-            "请新建知识库重新导入文档，或清空该知识库后重新上传。"
-        )
-
     if not rows:
         return KBIndex(
             version=version,
@@ -111,7 +102,33 @@ def _build(kb_id: str, version: int) -> KBIndex:
             id_index={},
         )
 
-    dim = int(rows[0]["dim"]) or embedder.dim
+    kb = db.query_one(
+        "SELECT embedding_provider, embedding_model, embedding_dim, embedding_sig"
+        " FROM knowledge_bases WHERE id = ?",
+        (kb_id,),
+    )
+    embedder = get_embedder()
+    current_prefix = f"{embedder.name}:{embedder.model}:"
+    stored = {row["embedding_sig"] for row in rows if row["embedding_sig"]}
+    if kb and kb.get("embedding_sig"):
+        stored.add(str(kb["embedding_sig"]))
+    if stored:
+        mismatched = sorted(sig for sig in stored if not sig.startswith(current_prefix))
+        if mismatched:
+            raise IndexMismatch(
+                f"知识库索引由 {mismatched[0]} 生成，当前 embedding 配置为 {current_prefix}*，"
+                "两者不一致。请恢复原 embedding 配置，或新建知识库重新导入文档。"
+            )
+
+    dim = int((kb or {}).get("embedding_dim") or 0)
+    if dim <= 0:
+        for sig in stored:
+            raw_dim = sig.rsplit(":", 1)[-1]
+            if raw_dim.isdigit():
+                dim = int(raw_dim)
+                break
+    if dim <= 0:
+        dim = int(rows[0]["dim"]) or embedder.dim
     texts = [row["text"] for row in rows]
     chunk_ids = [row["id"] for row in rows]
     metas = []

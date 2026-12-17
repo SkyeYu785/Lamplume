@@ -29,7 +29,8 @@ SYSTEM_PROMPT = """你是企业知识库问答助手。只能依据用户提供�
 3. 数字、日期、金额、条款必须与资料完全一致，不得推测或改写。
 4. 用中文回答，先给结论，再给依据，保持简洁。
 5. 资料可能有多条，请逐条检查后再回答，不要只看第一条；表格按“列名：值”阅读。
-6. 只要资料中出现了与问题对应的数值或条款，即使表述略有差异，也应直接回答并引用，不要拒答。"""
+6. 只要资料中出现了与问题对应的数值或条款，即使表述略有差异，也应直接回答并引用，不要拒答。
+7. 【对话历史】只用于理解当前问题里的指代，不能作为回答证据；证据只能来自【资料】，引用编号必须对应【资料】中的来源。"""
 
 REFUSAL_ANSWER = "根据现有资料无法回答。"
 
@@ -197,6 +198,32 @@ def _citations(answer: str, hits: list[dict]) -> list[dict]:
     return citations
 
 
+def _format_history(history: list[dict[str, Any]] | None, limit: int = 6) -> str:
+    if not history:
+        return ""
+    lines: list[str] = []
+    for item in history[-limit:]:
+        role = item.get("role")
+        content = str(item.get("content") or "").strip()
+        if not content:
+            continue
+        if len(content) > 500:
+            content = content[:500] + "…"
+        label = "用户" if role == "user" else "助手"
+        lines.append(f"{label}：{content}")
+    return "\n".join(lines)
+
+
+def _user_prompt(query: str, sources: str, history: list[dict[str, Any]] | None) -> str:
+    history_block = _format_history(history)
+    parts: list[str] = []
+    if history_block:
+        parts.append(f"【对话历史】（仅用于理解指代，不作为回答证据）\n{history_block}")
+    parts.append(f"【资料】\n{sources}")
+    parts.append(f"【问题】\n{query}")
+    return "\n\n".join(parts)
+
+
 def answer_question(
     kb_id: str,
     query: str,
@@ -206,12 +233,15 @@ def answer_question(
     min_score: float | None = None,
     relative_cutoff: float | None = None,
     llm: LLMClient | None = None,
+    retrieval_query: str | None = None,
+    history: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     started = time.perf_counter()
+    query_used = (retrieval_query or query).strip() or query
 
     hits, total_chunks, retrieve_ms, _ = retrieval.retrieve(
         kb_id,
-        query,
+        query_used,
         top_k=top_k,
         mode=mode,
         include_context=True,
@@ -222,6 +252,7 @@ def answer_question(
     if not hits:
         return {
             "query": query,
+            "query_used": query_used,
             "answer": REFUSAL_ANSWER,
             "refused": True,
             "grounded": False,
@@ -239,7 +270,7 @@ def answer_question(
     sources = "\n\n".join(_source_block(index, hit) for index, hit in enumerate(hits, start=1))
     messages = [
         {"role": "system", "content": SYSTEM_PROMPT},
-        {"role": "user", "content": f"【资料】\n{sources}\n\n【问题】\n{query}"},
+        {"role": "user", "content": _user_prompt(query, sources, history)},
     ]
 
     llm_started = time.perf_counter()
@@ -256,7 +287,10 @@ def answer_question(
         retry = client.chat(
             [
                 {"role": "system", "content": SYSTEM_PROMPT},
-                {"role": "user", "content": f"【资料】\n{sources}\n\n【问题】\n{query}\n{RETRY_INSTRUCTION}"},
+                {
+                    "role": "user",
+                    "content": _user_prompt(query, sources, history) + "\n" + RETRY_INSTRUCTION,
+                },
             ],
             temperature=0.0,
         )
@@ -275,6 +309,7 @@ def answer_question(
 
     return {
         "query": query,
+        "query_used": query_used,
         "answer": answer,
         "refused": refused,
         "grounded": bool(citations) and not refused,

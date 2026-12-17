@@ -21,6 +21,10 @@ def kb_summary(row: dict[str, Any]) -> dict[str, Any]:
         "id": row["id"],
         "name": row["name"],
         "description": row.get("description") or "",
+        "embedding_provider": row.get("embedding_provider") or "",
+        "embedding_model": row.get("embedding_model") or "",
+        "embedding_dim": int(row.get("embedding_dim") or 0),
+        "embedding_sig": row.get("embedding_sig") or "",
         "document_count": row.get("document_count", 0),
         "chunk_count": row.get("chunk_count", 0),
         "created_at": row["created_at"],
@@ -70,5 +74,28 @@ def case_payload(row: dict[str, Any]) -> dict[str, Any]:
         "keywords": db.loads(row["keywords"], []),
         "expect_no_answer": bool(row.get("expect_no_answer")),
         "expected_answer": row.get("expected_answer") or "",
+        "created_at": row["created_at"],
+    }
+
+
+def conversation_payload(row: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": row["id"],
+        "kb_id": row["kb_id"],
+        "title": row.get("title") or "",
+        "message_count": int(row.get("message_count") or 0),
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }
+
+
+def message_payload(row: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": row["id"],
+        "conversation_id": row["conversation_id"],
+        "seq": int(row["seq"]),
+        "role": row["role"],
+        "content": row["content"],
+        "meta": db.loads(row.get("meta"), {}),
         "created_at": row["created_at"],
     }

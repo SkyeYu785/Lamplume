@@ -1,0 +1,531 @@
+"""Phase 1: embedding contract, ingestion state machine, Chroma recovery,
+KB vector rebuild and persistent multi-turn conversations.
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from contextlib import contextmanager
+from pathlib import Path
+
+import numpy as np
+import pytest
+from conftest import SAMPLE, ROOT, upload
+
+from openrag import db
+from openrag.config import get_settings
+from openrag.services import embedding as embedding_service
+from openrag.services import ingestion, retrieval
+from openrag.services.embedding import OpenAIEmbedder, get_embedder
+from openrag.services.llm import LLMUnavailable
+from openrag.services.vector_store import (
+    ChromaVectorStore,
+    MemoryVectorStore,
+    get_vector_store,
+)
+
+
+def _clear_caches() -> None:
+    get_settings.cache_clear()
+    get_embedder.cache_clear()
+    get_vector_store.cache_clear()
+    retrieval._cache.clear()
+
+
+@contextmanager
+def env_vars(**values: str | None):
+    old = {key: os.environ.get(key) for key in values}
+    for key, value in values.items():
+        if value is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = value
+    _clear_caches()
+    try:
+        yield
+    finally:
+        for key, value in old.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+        _clear_caches()
+
+
+def test_embedding_config_requires_openai_endpoint(client):
+    with env_vars(
+        OPENRAG_EMBEDDING_PROVIDER="openai",
+        OPENRAG_EMBEDDING_BASE_URL="",
+        OPENRAG_EMBEDDING_MODEL="",
+    ):
+        status = embedding_service.embedding_config_status()
+        assert status["provider"] == "openai"
+        assert status["configured"] is False
+        assert "未配置 embedding" in str(status["error"])
+
+        ready = client.get("/health/ready")
+        assert ready.status_code == 503
+        assert ready.json()["checks"]["embedding"] is False
+        assert client.get("/v1/config").json()["embedding"]["configured"] is False
+        with pytest.raises(RuntimeError, match="未配置 embedding"):
+            embedding_service.require_embedding_configured()
+
+    # Legacy "auto" resolves to the only supported V1 provider.
+    with env_vars(
+        OPENRAG_EMBEDDING_PROVIDER="auto",
+        OPENRAG_EMBEDDING_BASE_URL="",
+        OPENRAG_EMBEDDING_MODEL="",
+    ):
+        status = embedding_service.embedding_config_status()
+        assert status["provider"] == "openai"
+        assert status["configured"] is False
+
+    # sentence-transformers is not a V1 desktop provider.
+    with env_vars(
+        OPENRAG_EMBEDDING_PROVIDER="sentence-transformers",
+        OPENRAG_EMBEDDING_BASE_URL="http://localhost/v1",
+        OPENRAG_EMBEDDING_MODEL="bge",
+    ):
+        assert embedding_service.embedding_config_status()["configured"] is False
+
+    with env_vars(
+        OPENRAG_EMBEDDING_PROVIDER="openai",
+        OPENRAG_EMBEDDING_BASE_URL="http://127.0.0.1:9999/v1",
+        OPENRAG_EMBEDDING_MODEL="demo-model",
+    ):
+        status = embedding_service.embedding_config_status()
+        assert status["provider"] == "openai"
+        assert status["configured"] is True
+
+
+def test_cli_refuses_to_start_without_embedding(tmp_path: Path):
+    env = os.environ.copy()
+    env.update(
+        {
+            "OPENRAG_DATA_DIR": str(tmp_path / "data"),
+            "OPENRAG_EMBEDDING_PROVIDER": "openai",
+            "OPENRAG_EMBEDDING_BASE_URL": "",
+            "OPENRAG_EMBEDDING_MODEL": "",
+        }
+    )
+    result = subprocess.run(
+        [sys.executable, "-m", "openrag", "--port", "0"],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode != 0
+    assert "未配置 embedding" in (result.stdout + result.stderr)
+
+
+def test_openai_embedder_discovers_dimension(monkeypatch):
+    calls: list[dict] = []
+
+    class FakeResponse:
+        def __init__(self, batch: list[str]) -> None:
+            self.batch = batch
+
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict:
+            return {
+                "data": [
+                    {"index": index, "embedding": [1.0, 2.0, 3.0]}
+                    for index in range(len(self.batch))
+                ]
+            }
+
+    class FakeClient:
+        def __init__(self, timeout=None) -> None:
+            self.timeout = timeout
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def post(self, url, headers=None, json=None):
+            calls.append({"url": url, "headers": headers, "json": json})
+            return FakeResponse(json["input"])
+
+    monkeypatch.setattr("httpx.Client", FakeClient)
+    embedder = OpenAIEmbedder("demo-model", "http://example.test/v1", "secret")
+    matrix = embedder.embed_documents(["hello", "world"])
+
+    assert matrix.shape == (2, 3)
+    assert embedder.dim == 3
+    assert embedder.signature == "openai:demo-model:3"
+    assert len(calls) == 1
+    assert calls[0]["url"] == "http://example.test/v1/embeddings"
+    assert calls[0]["headers"]["Authorization"] == "Bearer secret"
+    # Subsequent calls use the cached dimension.
+    assert embedder.dim == 3
+    assert len(calls) == 1
+    assert np.allclose(np.linalg.norm(matrix, axis=1), [1.0, 1.0])
+
+
+def test_kb_embedding_metadata_and_mismatch(client, kb):
+    result = upload(client, kb["id"], "E-201.md", SAMPLE)
+    doc_id = result["accepted"][0]["id"]
+    assert client.get(f"/v1/documents/{doc_id}").json()["status"] == "ready"
+
+    kb_payload = client.get(f"/v1/knowledge-bases/{kb['id']}").json()
+    assert kb_payload["embedding_provider"] == "hash"
+    assert kb_payload["embedding_model"] == "hashing-256"
+    assert kb_payload["embedding_dim"] == 256
+    assert kb_payload["embedding_sig"] == "hash:hashing-256:256"
+
+    with env_vars(OPENRAG_EMBEDDING_DIM="128"):
+        second = upload(client, kb["id"], "E-202.md", SAMPLE)
+        second_id = second["accepted"][0]["id"]
+        document = client.get(f"/v1/documents/{second_id}").json()
+        assert document["status"] == "failed"
+        assert "不一致" in (document["error"] or "")
+
+        kb_after = client.get(f"/v1/knowledge-bases/{kb['id']}").json()
+        assert kb_after["embedding_sig"] == "hash:hashing-256:256"
+        assert kb_after["embedding_dim"] == 256
+
+        response = client.post(
+            "/v1/retrieve",
+            json={"kb_id": kb["id"], "query": "最大工作压力"},
+        )
+        assert response.status_code == 409
+        assert "不一致" in response.json()["detail"]
+        assert client.post(f"/v1/knowledge-bases/{kb['id']}/rebuild-vectors").status_code == 409
+
+    assert client.post(
+        "/v1/retrieve", json={"kb_id": kb["id"], "query": "最大工作压力"}
+    ).status_code == 200
+
+
+class FailingChromaLikeStore(MemoryVectorStore):
+    name = "chroma"
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.fail = True
+        self.status_at_upsert: str | None = None
+        self.records = []
+
+    def delete(self, kb_id: str, doc_id: str | None = None) -> None:
+        return None
+
+    def upsert(self, records) -> None:
+        if self.fail:
+            if records:
+                self.status_at_upsert = db.query_one(
+                    "SELECT status FROM documents WHERE id = ?",
+                    (records[0].metadata["doc_id"],),
+                )["status"]
+            raise RuntimeError("chroma write boom")
+        self.records.extend(records)
+
+    def doc_counts(self) -> dict[str, int]:
+        counts: dict[str, int] = {}
+        for record in self.records:
+            doc_id = str(record.metadata.get("doc_id") or "")
+            counts[doc_id] = counts.get(doc_id, 0) + 1
+        return counts
+
+
+def test_chroma_write_failure_keeps_document_indexed_and_startup_backfills(client, kb, monkeypatch):
+    fake = FailingChromaLikeStore()
+    monkeypatch.setattr("openrag.services.ingestion.get_vector_store", lambda: fake)
+
+    result = upload(client, kb["id"], "E-201.md", SAMPLE)
+    doc_id = result["accepted"][0]["id"]
+    document = client.get(f"/v1/documents/{doc_id}").json()
+    assert document["status"] == "indexed"
+    assert "向量索引写入失败" in (document["error"] or "")
+    assert fake.status_at_upsert == "indexed"
+
+    rows = db.query_all(
+        "SELECT embedding FROM chunks WHERE doc_id = ? AND level = 'child'", (doc_id,)
+    )
+    assert rows and all(row["embedding"] is None for row in rows)
+
+    # indexed documents are not retrieved.
+    hits = client.post(
+        "/v1/retrieve", json={"kb_id": kb["id"], "query": "最大工作压力"}
+    ).json()["hits"]
+    assert hits == []
+
+    fake.fail = False
+    summary = ingestion.reconcile_vectors_on_startup()
+    assert summary["synced"] == 1
+    assert summary["failed"] == 0
+    assert len(fake.records) == document["chunk_count"]
+
+    repaired = client.get(f"/v1/documents/{doc_id}").json()
+    assert repaired["status"] == "ready"
+    assert repaired["error"] is None
+    hits = client.post(
+        "/v1/retrieve", json={"kb_id": kb["id"], "query": "最大工作压力"}
+    ).json()["hits"]
+    assert hits
+    assert any("0.8MPa" in hit["text"] for hit in hits)
+
+
+def test_chroma_startup_migrates_legacy_blobs_and_repairs_missing_vectors(client, kb, tmp_path):
+    # First index in memory mode (legacy style: SQLite holds vector BLOBs).
+    result = upload(client, kb["id"], "E-201.md", SAMPLE)
+    doc_id = result["accepted"][0]["id"]
+    assert client.get(f"/v1/documents/{doc_id}").json()["status"] == "ready"
+    chunk_count = client.get(f"/v1/documents/{doc_id}").json()["chunk_count"]
+    legacy_blobs = db.query_one(
+        "SELECT COUNT(*) AS n FROM chunks WHERE doc_id = ? AND embedding IS NOT NULL",
+        (doc_id,),
+    )["n"]
+    assert legacy_blobs == chunk_count
+
+    # Simulate a pre-Phase-1 database with missing KB metadata.
+    db.execute(
+        "UPDATE knowledge_bases SET embedding_provider = '', embedding_model = '',"
+        " embedding_dim = 0, embedding_sig = '' WHERE id = ?",
+        (kb["id"],),
+    )
+
+    with env_vars(
+        OPENRAG_VECTOR_STORE="chroma",
+        OPENRAG_CHROMA_PATH=str(tmp_path / "chroma"),
+    ):
+        store = get_vector_store()
+        assert isinstance(store, ChromaVectorStore)
+        summary = ingestion.reconcile_vectors_on_startup()
+        assert summary["backfilled_kb"] == 1
+        assert summary["synced"] == 1
+        assert summary["cleared_blobs"] == legacy_blobs
+        assert store.count(kb["id"]) == chunk_count
+
+        kb_payload = client.get(f"/v1/knowledge-bases/{kb['id']}").json()
+        assert kb_payload["embedding_sig"] == "hash:hashing-256:256"
+        assert kb_payload["embedding_dim"] == 256
+        assert db.query_one(
+            "SELECT COUNT(*) AS n FROM chunks WHERE embedding IS NOT NULL"
+        )["n"] == 0
+
+        # Simulate a missing Chroma index (SQLite text is the source of truth).
+        store.delete(kb["id"], doc_id)
+        assert store.count(kb["id"]) == 0
+        db.execute(
+            "UPDATE documents SET status = 'indexed', error = NULL WHERE id = ?", (doc_id,)
+        )
+        summary = ingestion.reconcile_vectors_on_startup()
+        assert summary["synced"] == 1
+        assert store.count(kb["id"]) == chunk_count
+        assert client.get(f"/v1/documents/{doc_id}").json()["status"] == "ready"
+
+        hits = client.post(
+            "/v1/retrieve", json={"kb_id": kb["id"], "query": "最大工作压力", "top_k": 3}
+        ).json()["hits"]
+        assert hits
+        assert any("0.8MPa" in hit["text"] for hit in hits)
+
+
+def test_rebuild_kb_vectors_endpoint_restores_chroma(client, kb, tmp_path):
+    with env_vars(
+        OPENRAG_VECTOR_STORE="chroma",
+        OPENRAG_CHROMA_PATH=str(tmp_path / "chroma"),
+    ):
+        result = upload(client, kb["id"], "E-201.md", SAMPLE)
+        doc_id = result["accepted"][0]["id"]
+        chunk_count = client.get(f"/v1/documents/{doc_id}").json()["chunk_count"]
+        store = get_vector_store()
+        assert isinstance(store, ChromaVectorStore)
+        assert store.count(kb["id"]) == chunk_count
+
+        store.delete(kb["id"])
+        assert store.count(kb["id"]) == 0
+
+        response = client.post(f"/v1/knowledge-bases/{kb['id']}/rebuild-vectors")
+        assert response.status_code == 202
+        assert response.json()["status"] == "queued"
+        assert store.count(kb["id"]) == chunk_count
+        assert client.get(f"/v1/documents/{doc_id}").json()["status"] == "ready"
+
+        hits = client.post(
+            "/v1/retrieve", json={"kb_id": kb["id"], "query": "机械密封", "top_k": 3}
+        ).json()["hits"]
+        assert hits
+
+
+def test_rebuild_kb_vectors_memory_updates_sqlite_blobs(client, kb):
+    result = upload(client, kb["id"], "E-201.md", SAMPLE)
+    doc_id = result["accepted"][0]["id"]
+    chunk_count = client.get(f"/v1/documents/{doc_id}").json()["chunk_count"]
+    assert client.post(f"/v1/knowledge-bases/{kb['id']}/rebuild-vectors").status_code == 202
+    assert client.get(f"/v1/documents/{doc_id}").json()["status"] == "ready"
+    blobs = db.query_one(
+        "SELECT COUNT(*) AS n FROM chunks WHERE doc_id = ? AND level = 'child'"
+        " AND embedding IS NOT NULL",
+        (doc_id,),
+    )["n"]
+    assert blobs == chunk_count
+    hits = client.post(
+        "/v1/retrieve", json={"kb_id": kb["id"], "query": "机械密封", "top_k": 3}
+    ).json()["hits"]
+    assert hits
+
+
+class ConversationLLM:
+    model = "fake-llm"
+
+    def __init__(self, rewrite: str | None = None, fail_rewrite: bool = False) -> None:
+        self.rewrite = rewrite
+        self.fail_rewrite = fail_rewrite
+        self.rewrite_calls = 0
+        self.answer_calls = 0
+        self.answer_prompts: list[list[dict]] = []
+
+    def chat(self, messages, **kwargs) -> str:
+        if "检索查询改写助手" in messages[0]["content"]:
+            self.rewrite_calls += 1
+            if self.fail_rewrite:
+                raise RuntimeError("rewrite failed")
+            return self.rewrite or ""
+        self.answer_calls += 1
+        self.answer_prompts.append(messages)
+        return "E-201 的最大工作压力是 0.8MPa [1]。"
+
+
+def _install_llm(monkeypatch, fake: ConversationLLM) -> None:
+    monkeypatch.setattr("openrag.services.conversation.get_llm", lambda: fake)
+    monkeypatch.setattr("openrag.services.answer.get_llm", lambda: fake)
+
+
+def test_conversations_multiturn_rewrite_persistence_and_stateless_answer(client, kb, monkeypatch):
+    upload(client, kb["id"], "E-201.md", SAMPLE)
+    fake = ConversationLLM(rewrite="E-201 离心泵的技术参数是什么？")
+    _install_llm(monkeypatch, fake)
+
+    created = client.post("/v1/conversations", json={"kb_id": kb["id"]})
+    assert created.status_code == 201
+    conversation = created.json()
+    conv_id = conversation["id"]
+    assert conversation["title"] == ""
+    assert conversation["message_count"] == 0
+
+    first = client.post(
+        f"/v1/conversations/{conv_id}/messages",
+        json={"content": "E-201 最大工作压力是多少？"},
+    )
+    assert first.status_code == 200, first.text
+    first_payload = first.json()
+    assert fake.rewrite_calls == 0
+    assert fake.answer_calls == 1
+    assert first_payload["user_message"]["seq"] == 1
+    assert first_payload["user_message"]["role"] == "user"
+    assert first_payload["assistant_message"]["seq"] == 2
+    assert first_payload["assistant_message"]["role"] == "assistant"
+    assert "0.8MPa" in first_payload["assistant_message"]["content"]
+    first_meta = first_payload["assistant_message"]["meta"]
+    assert first_meta["query_used"] == "E-201 最大工作压力是多少？"
+    assert first_meta["rewritten"] is False
+    assert first_meta["refused"] is False
+    assert first_meta["citations"]
+    assert first_payload["conversation"]["title"] == "E-201 最大工作压力是多少？"
+    assert first_payload["conversation"]["message_count"] == 2
+
+    followup = client.post(
+        f"/v1/conversations/{conv_id}/messages",
+        json={"content": "它适用什么介质温度？"},
+    )
+    assert followup.status_code == 200, followup.text
+    followup_payload = followup.json()
+    assert fake.rewrite_calls == 1
+    assert fake.answer_calls == 2
+    second_meta = followup_payload["assistant_message"]["meta"]
+    assert second_meta["query_used"] == "E-201 离心泵的技术参数是什么？"
+    assert second_meta["rewritten"] is True
+    assert followup_payload["assistant_message"]["seq"] == 4
+    # History is included as context in the answer prompt, while sources stay
+    # the retrieval evidence.
+    answer_prompt = fake.answer_prompts[-1][1]["content"]
+    assert "【对话历史】" in answer_prompt
+    assert "它适用什么介质温度？" in answer_prompt
+    assert "【资料】" in answer_prompt
+
+    detail = client.get(f"/v1/conversations/{conv_id}").json()
+    assert [message["seq"] for message in detail["messages"]] == [1, 2, 3, 4]
+    assert [message["role"] for message in detail["messages"]] == [
+        "user",
+        "assistant",
+        "user",
+        "assistant",
+    ]
+    assert detail["messages"][1]["meta"]["query_used"] == "E-201 最大工作压力是多少？"
+    assert detail["messages"][3]["meta"]["query_used"] == "E-201 离心泵的技术参数是什么？"
+
+    listing = client.get("/v1/conversations", params={"kb_id": kb["id"]}).json()
+    assert [item["id"] for item in listing] == [conv_id]
+    assert listing[0]["message_count"] == 4
+
+    patched = client.patch(f"/v1/conversations/{conv_id}", json={"title": "泵参数问答"})
+    assert patched.status_code == 200
+    assert patched.json()["title"] == "泵参数问答"
+
+    # POST /v1/answer remains stateless and does not create messages.
+    stateless = client.post(
+        "/v1/answer", json={"kb_id": kb["id"], "query": "最大工作压力"}
+    ).json()
+    assert stateless["query_used"] == "最大工作压力"
+    assert len(client.get(f"/v1/conversations/{conv_id}/messages").json()) == 4
+
+    assert client.delete(f"/v1/conversations/{conv_id}").status_code == 204
+    assert client.get(f"/v1/conversations/{conv_id}").status_code == 404
+    assert db.query_one(
+        "SELECT COUNT(*) AS n FROM messages WHERE conversation_id = ?", (conv_id,)
+    )["n"] == 0
+
+
+def test_conversation_rewrite_failure_falls_back_to_original_question(client, kb, monkeypatch):
+    upload(client, kb["id"], "E-201.md", SAMPLE)
+    fake = ConversationLLM(fail_rewrite=True)
+    _install_llm(monkeypatch, fake)
+    conv_id = client.post("/v1/conversations", json={"kb_id": kb["id"]}).json()["id"]
+
+    assert client.post(
+        f"/v1/conversations/{conv_id}/messages", json={"content": "最大工作压力"}
+    ).status_code == 200
+    followup = client.post(
+        f"/v1/conversations/{conv_id}/messages", json={"content": "那介质温度呢？"}
+    )
+    assert followup.status_code == 200
+    meta = followup.json()["assistant_message"]["meta"]
+    assert meta["query_used"] == "那介质温度呢？"
+    assert meta["rewritten"] is False
+    assert fake.rewrite_calls == 1
+    assert fake.answer_calls == 2
+
+
+def test_conversation_llm_failure_persists_nothing_and_kb_cascade(client, kb, monkeypatch):
+    upload(client, kb["id"], "E-201.md", SAMPLE)
+    conv_id = client.post("/v1/conversations", json={"kb_id": kb["id"]}).json()["id"]
+
+    def unavailable():
+        raise LLMUnavailable("LLM 不可用")
+
+    monkeypatch.setattr("openrag.services.answer.get_llm", unavailable)
+    response = client.post(
+        f"/v1/conversations/{conv_id}/messages", json={"content": "最大工作压力"}
+    )
+    assert response.status_code == 503
+    assert client.get(f"/v1/conversations/{conv_id}/messages").json() == []
+
+    # Creating a conversation, then deleting the KB cascades to conversations.
+    other = client.post("/v1/conversations", json={"kb_id": kb["id"]}).json()["id"]
+    assert other
+    assert client.delete(f"/v1/knowledge-bases/{kb['id']}").status_code == 204
+    assert db.query_one(
+        "SELECT COUNT(*) AS n FROM conversations WHERE kb_id = ?", (kb["id"],)
+    )["n"] == 0
+    assert db.query_one(
+        "SELECT COUNT(*) AS n FROM messages WHERE conversation_id = ?", (other,)
+    )["n"] == 0

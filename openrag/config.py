@@ -129,10 +129,13 @@ def get_settings() -> Settings:
         data_dir=data_dir,
         db_path=data_dir / "openrag.db",
         upload_dir=data_dir / "uploads",
-        embedding_provider=_str("OPENRAG_EMBEDDING_PROVIDER", "auto").lower(),
-        embedding_model=_str("OPENRAG_EMBEDDING_MODEL", "BAAI/bge-small-zh-v1.5"),
-        embedding_base_url=_str("OPENRAG_EMBEDDING_BASE_URL", "https://api.openai.com/v1").rstrip("/"),
+        embedding_provider=_str("OPENRAG_EMBEDDING_PROVIDER", "openai").lower(),
+        embedding_model=_str("OPENRAG_EMBEDDING_MODEL", ""),
+        embedding_base_url=_str("OPENRAG_EMBEDDING_BASE_URL", "").rstrip("/"),
         embedding_api_key=_str("OPENRAG_EMBEDDING_API_KEY"),
+        # Only the explicit hash provider uses a fixed dimension; OpenAI
+        # compatible endpoints are probed and the real dimension is persisted
+        # on each knowledge base.
         embedding_dim=_int("OPENRAG_EMBEDDING_DIM", 512),
         child_tokens=child_tokens,
         parent_tokens=parent_tokens,

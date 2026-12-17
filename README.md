@@ -25,7 +25,7 @@
 - **解析器可插拔**：注册一个 `ParserSpec` 即可支持新格式，上传校验自动更新
 - **统一文档模型**：解析结果同时提供扁平 sections 和带类型的 blocks（heading/paragraph/table，含 page/level/bbox）
 - **去页眉页脚/水印**：跨页重复的短行和页码自动剔除，减少检索噪声
-- **可插拔 embedding**：内置离线 hash 向量兜底，支持 sentence-transformers（BGE 等）与任意 OpenAI 兼容接口
+- **可插拔 embedding**：V1 默认只支持任意 OpenAI 兼容 `/embeddings` 接口（OpenAI、DashScope、DeepSeek、Ollama、vLLM），自动探测真实维度；内置离线 hash 向量仅保留给测试/离线开发
 - **可评测**：每篇文档自动生成评测集，也可手工补充用例；改 chunk 策略 / 换模型后能立刻看到指标变化
 - **两个页面**：知识库文档管理、检索评测；无构建步骤（原生 ES Module + CSS）
 
@@ -57,16 +57,22 @@ conda create -n open-rag python=3.12 -y
 conda activate open-rag
 pip install -e ".[dev]"
 
-# 2. 启动
+# 2. 配置 embedding（V1 仅支持 OpenAI 兼容 /embeddings，未配置时服务拒绝启动）
+export OPENRAG_EMBEDDING_PROVIDER=openai
+export OPENRAG_EMBEDDING_BASE_URL=http://localhost:11434/v1
+export OPENRAG_EMBEDDING_MODEL=bge-m3
+# 离线开发/测试可改用：export OPENRAG_EMBEDDING_PROVIDER=hash
+
+# 3. 启动
 python -m openrag
 # → http://127.0.0.1:8000        Web UI
 # → http://127.0.0.1:8000/docs    OpenAPI 文档
 
-# 3.（可选）灌入演示数据：3 篇设备资料 + 1 个评测集
+# 4.（可选）灌入演示数据：3 篇设备资料 + 1 个评测集
 python scripts/seed_demo.py
 ```
 
-## 桌面应用（Phase 0）
+## 桌面应用（Phase 0 / Phase 1）
 
 Windows x64 桌面版使用 Tauri v2 作为启动器，内置 Python 运行时与嵌入式 Chroma，安装后无需单独安装 Python。Phase 0 仅验证技术闭环：桌面配置页负责模型 API 配置、服务启停与状态/日志，Web 控制台由本地服务按两个开关条件挂载。
 
@@ -77,48 +83,52 @@ cd web && npm install && npm run build && cd ..
 cd desktop && npm install && npm run tauri:build
 ```
 
-构建步骤、Phase 0 实测结果与已知限制见 [`docs/desktop-v1-phase0.md`](docs/desktop-v1-phase0.md)。
+构建步骤、Phase 0 实测结果与已知限制见 [`docs/desktop-v1-phase0.md`](docs/desktop-v1-phase0.md)；Phase 1 的数据层改造（embedding 强制配置、KB 元数据、入库状态机、Chroma 补写、多轮会话与查询改写）见 [`docs/desktop-v1-phase1.md`](docs/desktop-v1-phase1.md)。
 
 ## Embedding 配置
 
-默认 `auto`：装了 `sentence-transformers` 就用本地模型，否则退化为内置 hash 向量（离线可用，但只有词面相似度）。
+V1 默认 `openai`：通过任意 OpenAI 兼容 `/embeddings` 接口获取向量，Base URL 或模型名缺失时服务拒绝启动；真实向量维度由首次响应自动探测并写入知识库元数据。
 
 | Provider | 说明 | 适合 |
 | --- | --- | --- |
-| `hash` | 内置，零依赖，512 维特征哈希 | 快速体验 / 离线环境 / 单元测试 |
-| `sentence-transformers` | 推荐 `BAAI/bge-small-zh-v1.5`（约 100MB） | 生产、中文语义检索 |
-| `openai` | 任意 OpenAI 兼容 `/embeddings`（OpenAI、DashScope、DeepSeek、Ollama、vLLM） | 已有模型服务 |
+| `openai` | 任意 OpenAI 兼容 `/embeddings`（OpenAI、DashScope、DeepSeek、Ollama、vLLM） | V1 生产 / 桌面默认 |
+| `hash` | 内置、零依赖、512 维特征哈希（需显式设置） | 单元测试 / 离线开发 |
+| `sentence-transformers` | 旧版本地模型集成，V1 桌面不再接受该配置 | 历史兼容代码 |
 
 ```bash
-# 本地模型
-pip install -e ".[local]"
-export OPENRAG_EMBEDDING_PROVIDER=sentence-transformers
-export OPENRAG_EMBEDDING_MODEL=BAAI/bge-small-zh-v1.5
-
-# 或复用已有的模型服务
+# 复用已有的 OpenAI 兼容模型服务
 export OPENRAG_EMBEDDING_PROVIDER=openai
 export OPENRAG_EMBEDDING_BASE_URL=http://localhost:11434/v1
 export OPENRAG_EMBEDDING_MODEL=bge-m3
+export OPENRAG_EMBEDDING_API_KEY=        # 本地服务通常留空
 
 python -m openrag
 ```
 
-> ⚠️ 同一个知识库必须始终使用同一个 embedding 模型。切换模型后新建知识库重新导入，否则检索会明确报错（而不是静默返回错误结果）。
+> ⚠️ 同一个知识库必须始终使用同一个 embedding 模型。模型不一致时检索/入库会明确报错（而不是静默返回错误结果）；知识库可通过 `POST /v1/knowledge-bases/{id}/rebuild-vectors` 在当前模型一致的前提下重建向量索引。
 
 ## HTTP API
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | GET | `/v1/health` | 健康检查与当前 embedding 配置 |
+| GET | `/health/live` / `/health/ready` | 存活 / 就绪检查（桌面启动器使用） |
+| GET | `/v1/config` | Web 控制台能力与公开配置（不含密钥） |
 | GET/POST | `/v1/knowledge-bases` | 知识库列表 / 创建 |
-| GET/PATCH/DELETE | `/v1/knowledge-bases/{id}` | 知识库详情 / 修改 / 删除 |
+| GET/PATCH/DELETE | `/v1/knowledge-bases/{id}` | 知识库详情（含 embedding 元数据）/ 修改 / 删除 |
+| POST | `/v1/knowledge-bases/{id}/rebuild-vectors` | 用当前 embedding 模型重建该知识库全部向量 |
 | GET/POST | `/v1/knowledge-bases/{id}/documents` | 文档列表 / 上传（multipart，字段名 `files`） |
 | GET/DELETE | `/v1/documents/{id}` | 文档详情 / 删除 |
 | POST | `/v1/documents/{id}/reindex` | 重新解析与向量化（同时重建该文档的自动评测集） |
 | POST | `/v1/documents/{id}/eval-dataset` | 重新生成该文档的自动评测集（需配置 LLM） |
 | GET | `/v1/documents/{id}/chunks` | 分块预览（`offset` / `limit`） |
 | POST | `/v1/retrieve` | 检索：`{kb_id, query, top_k, mode, include_context, min_score, relative_cutoff, max_per_doc, dedupe_parent}` |
-| POST | `/v1/answer` | 检索 + LLM 生成：`{kb_id, query, top_k, mode}`，返回答案、引用、是否拒答 |
+| POST | `/v1/answer` | 无状态检索 + LLM 生成：`{kb_id, query, top_k, mode}`，返回答案、引用、是否拒答 |
+| GET/POST | `/v1/conversations` | 会话列表（可按 `kb_id` 过滤）/ 创建（`{kb_id, title?}`） |
+| GET/PATCH/DELETE | `/v1/conversations/{id}` | 会话详情（含消息）/ 重命名 / 删除 |
+| GET/POST | `/v1/conversations/{id}/messages` | 消息列表 / 发送消息（`{content}` 或 `{query}`），有历史时自动查询改写并持久化问答 |
+| GET | `/v1/system/providers` | 当前模型配置摘要（不含密钥） |
+| POST | `/v1/system/test-embedding` / `test-rerank` / `test-llm` | 桌面连通性测试 |
 | GET/POST | `/v1/eval/datasets` | 评测集列表 / 创建 |
 | GET/POST | `/v1/eval/datasets/{id}/cases` | 用例列表 / 添加 |
 | POST | `/v1/eval/datasets/{id}/runs` | 发起一次评测（异步） |
@@ -281,11 +291,11 @@ python scripts/eval_baseline.py --dataset "E-201离心泵手册 · 自动评测�
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
 | `OPENRAG_DATA_DIR` | `data` | 数据目录（SQLite、上传文件） |
-| `OPENRAG_EMBEDDING_PROVIDER` | `auto` | `auto` / `hash` / `sentence-transformers` / `openai` |
-| `OPENRAG_EMBEDDING_MODEL` | `BAAI/bge-small-zh-v1.5` | 模型名 |
-| `OPENRAG_EMBEDDING_BASE_URL` | `https://api.openai.com/v1` | 仅 `openai` provider |
-| `OPENRAG_EMBEDDING_API_KEY` | – | 仅 `openai` provider |
-| `OPENRAG_EMBEDDING_DIM` | `512` | 仅 `hash` provider 的维度 |
+| `OPENRAG_EMBEDDING_PROVIDER` | `openai` | `openai`；`hash` 仅用于测试/离线开发 |
+| `OPENRAG_EMBEDDING_MODEL` | –（必填） | OpenAI 兼容模型名 |
+| `OPENRAG_EMBEDDING_BASE_URL` | –（必填） | OpenAI 兼容服务地址（如 `http://localhost:11434/v1`） |
+| `OPENRAG_EMBEDDING_API_KEY` | – | Bearer token（本地服务通常留空） |
+| `OPENRAG_EMBEDDING_DIM` | `512` | 仅 `hash` provider 的维度；`openai` 自动探测 |
 | `OPENRAG_CHILD_TOKENS` | `320` | 检索单元（child）目标长度，token |
 | `OPENRAG_PARENT_TOKENS` | `1400` | 父块（parent）目标长度，token |
 | `OPENRAG_CHUNK_OVERLAP` | `48` | 相邻 child 的重叠 token 数 |
@@ -317,6 +327,9 @@ python scripts/eval_baseline.py --dataset "E-201离心泵手册 · 自动评测�
 | `OPENRAG_PDF_TABLE_FALLBACK` | `true` | 无框线表格的文本策略回退 |
 | `OPENRAG_HOST` / `OPENRAG_PORT` | `127.0.0.1` / `8000` | 监听地址 |
 | `OPENRAG_CORS_ORIGINS` | `*` | 逗号分隔的允许来源 |
+| `OPENRAG_WEB_DIST` | `openrag/web` | Web 控制台静态产物目录（桌面端指向打包的 `web/`） |
+| `OPENRAG_ENABLE_KB_CONSOLE` | `true` | 挂载知识库+问答控制台 |
+| `OPENRAG_ENABLE_EVAL_CONSOLE` | `true` | 挂载评测页面 |
 
 ### 分块与上下文（parent / child）
 

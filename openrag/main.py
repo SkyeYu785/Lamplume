@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -12,11 +13,12 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import db
 from .api import answer as answer_api
-from .api import documents, evaluation, knowledge_bases, retrieval, system
+from .api import conversations, documents, evaluation, knowledge_bases, retrieval, system
 from .config import get_settings
-from .services import embedding, llm, rerank
+from .services import embedding, ingestion, llm, rerank
 from .services import vector_store as vector_store_service
 
+logger = logging.getLogger(__name__)
 settings = get_settings()
 
 API_DESCRIPTION = """
@@ -30,7 +32,15 @@ API_DESCRIPTION = """
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    # V1 refuses to start without an OpenAI-compatible embedding provider.
+    embedding.require_embedding_configured()
     db.init_db()
+    try:
+        summary = ingestion.reconcile_vectors_on_startup()
+        if summary["synced"] or summary["failed"] or summary["cleared_blobs"] or summary["backfilled_kb"]:
+            logger.info("startup reconciliation: %s", summary)
+    except Exception:  # noqa: BLE001 - /health/ready reports a broken vector store
+        logger.warning("startup vector reconciliation failed", exc_info=True)
     yield
 
 
@@ -95,7 +105,7 @@ def health_ready():
         checks["database"] = False
 
     provider = embedding.configured_provider()
-    checks["embedding"] = provider in {"openai", "sentence-transformers", "hash"}
+    checks["embedding"] = embedding.embedding_configured()
     try:
         vector_store_service.vector_store_info()
         checks["vector_store"] = True
@@ -133,7 +143,7 @@ def public_config() -> dict:
         "embedding": {
             "provider": provider,
             "model": settings.embedding_model if provider != "hash" else f"hashing-{settings.embedding_dim}",
-            "configured": provider != "hash" or bool(settings.embedding_base_url),
+            "configured": embedding.embedding_configured(),
         },
         "rerank": {
             "provider": settings.rerank_provider,
@@ -162,6 +172,7 @@ for router in (
     documents.router,
     retrieval.router,
     answer_api.router,
+    conversations.router,
     evaluation.router,
     system.router,
 ):
