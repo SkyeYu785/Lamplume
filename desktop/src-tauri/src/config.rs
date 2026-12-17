@@ -3,8 +3,9 @@ use serde::{Deserialize, Serialize};
 /// Desktop configuration.
 ///
 /// Non-secret settings live in ``config.json``.  API keys are stored in the
-/// Windows Credential Manager (see ``secrets.rs``) and only ever reach the
-/// Python service through environment variables at launch.
+/// system credential store (Windows Credential Manager / macOS Keychain, see
+/// ``secrets.rs``) and only ever reach the Python service through environment
+/// variables at launch.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {

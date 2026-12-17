@@ -1,8 +1,9 @@
-//! Windows Credential Manager wrapper for provider API keys.
+//! System credential store wrapper for provider API keys.
 //!
-//! Keys are stored as generic credentials (persisted for the current Windows
-//! user/machine) and never serialized into ``config.json``.  The Python
-//! service only receives them through environment variables at launch.
+//! Keys are stored as generic credentials (Windows Credential Manager or
+//! macOS Keychain, persisted for the current user) and never serialized into
+//! ``config.json``.  The Python service only receives them through environment
+//! variables at launch.
 
 pub const TARGET_EMBEDDING: &str = "open-rag.desktop/embedding-api-key";
 pub const TARGET_RERANK: &str = "open-rag.desktop/rerank-api-key";
@@ -110,25 +111,102 @@ mod imp {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+mod imp {
+    use std::process::{Command, Output};
+
+    const ACCOUNT: &str = "open-rag";
+    // `security` exits with 44 when the requested item does not exist.
+    const ERR_SEC_ITEM_NOT_FOUND: i32 = 44;
+
+    fn run(args: &[&str]) -> Result<Output, String> {
+        Command::new("/usr/bin/security")
+            .args(args)
+            .output()
+            .map_err(|exc| format!("无法调用 macOS 钥匙串：{exc}"))
+    }
+
+    fn failure(context: &str, output: &Output) -> String {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        if stderr.is_empty() {
+            format!("{context}（退出码 {}）", output.status.code().unwrap_or(-1))
+        } else {
+            format!("{context}：{stderr}")
+        }
+    }
+
+    pub fn load_secret(target: &str) -> Result<Option<String>, String> {
+        let output = run(&[
+            "find-generic-password",
+            "-a",
+            ACCOUNT,
+            "-s",
+            target,
+            "-w",
+        ])?;
+        if output.status.success() {
+            let text = String::from_utf8(output.stdout)
+                .map_err(|_| "macOS 钥匙串中的 API Key 不是有效的 UTF-8".to_string())?;
+            let text = text.trim_end_matches(['\r', '\n']).to_string();
+            return if text.is_empty() { Ok(None) } else { Ok(Some(text)) };
+        }
+        if output.status.code() == Some(ERR_SEC_ITEM_NOT_FOUND) {
+            return Ok(None);
+        }
+        Err(failure("无法读取 macOS 钥匙串", &output))
+    }
+
+    pub fn store_secret(target: &str, value: &str) -> Result<(), String> {
+        let value = value.trim();
+        if value.is_empty() {
+            return delete_secret(target);
+        }
+        let output = run(&[
+            "add-generic-password",
+            "-U",
+            "-a",
+            ACCOUNT,
+            "-s",
+            target,
+            "-w",
+            value,
+        ])?;
+        if output.status.success() {
+            Ok(())
+        } else {
+            Err(failure("无法写入 macOS 钥匙串", &output))
+        }
+    }
+
+    pub fn delete_secret(target: &str) -> Result<(), String> {
+        let output = run(&["delete-generic-password", "-a", ACCOUNT, "-s", target])?;
+        if output.status.success() || output.status.code() == Some(ERR_SEC_ITEM_NOT_FOUND) {
+            Ok(())
+        } else {
+            Err(failure("无法删除 macOS 钥匙串中的条目", &output))
+        }
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 mod imp {
     pub fn load_secret(_target: &str) -> Result<Option<String>, String> {
-        Err("系统凭据库仅支持 Windows".into())
+        Err("系统凭据库暂仅支持 Windows 与 macOS".into())
     }
 
     pub fn store_secret(_target: &str, _value: &str) -> Result<(), String> {
-        Err("系统凭据库仅支持 Windows".into())
+        Err("系统凭据库暂仅支持 Windows 与 macOS".into())
     }
 
     pub fn delete_secret(_target: &str) -> Result<(), String> {
-        Err("系统凭据库仅支持 Windows".into())
+        Err("系统凭据库暂仅支持 Windows 与 macOS".into())
     }
 }
 
 #[allow(unused_imports)]
 pub use imp::{delete_secret, load_secret, store_secret};
 
-#[cfg(all(test, windows))]
+#[cfg(all(test, any(windows, target_os = "macos")))]
 mod tests {
     use super::*;
 

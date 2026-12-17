@@ -1,6 +1,9 @@
-//! Windows Job Object wrapper: the Python sidecar and every child it spawns
+//! Sidecar process-tree cleanup: the Python sidecar and every child it spawns
 //! are terminated when the handle is closed (including when the Tauri process
 //! crashes or the user closes the window).
+//!
+//! Windows uses a Job Object (``KILL_ON_JOB_CLOSE``); Unix places the child in
+//! its own process group (see ``service.rs``) and kills the whole group.
 
 #[cfg(windows)]
 mod imp {
@@ -84,7 +87,40 @@ mod imp {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(unix)]
+mod imp {
+    use std::sync::atomic::{AtomicI32, Ordering};
+
+    pub struct JobHandle {
+        pgid: AtomicI32,
+    }
+
+    impl JobHandle {
+        pub fn new() -> Result<Self, String> {
+            Ok(Self {
+                pgid: AtomicI32::new(0),
+            })
+        }
+
+        /// The child is spawned with ``process_group(0)``, so its pgid equals
+        /// its pid and killing ``-pgid`` reaps every descendant it started.
+        pub fn assign(&self, pid: u32) -> Result<(), String> {
+            self.pgid.store(pid as i32, Ordering::SeqCst);
+            Ok(())
+        }
+
+        pub fn terminate(&self) {
+            let pgid = self.pgid.swap(0, Ordering::SeqCst);
+            if pgid > 0 {
+                unsafe {
+                    libc::kill(-pgid, libc::SIGKILL);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(not(any(windows, unix)))]
 mod imp {
     pub struct JobHandle;
 

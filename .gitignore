@@ -9,6 +9,9 @@ uploads/
 # node (only present if a JS scaffold exists in the repo)
 node_modules/
 dist/
+!web/dist/
+web/dist/*
+!web/dist/.gitkeep
 npm-debug.log*
 
 # python
@@ -16,7 +19,6 @@ __pycache__/
 *.py[cod]
 *.egg-info/
 build/
-dist/
 .pytest_cache/
 .coverage
 htmlcov/
@@ -24,7 +26,8 @@ htmlcov/
 venv/
 
 # desktop build artefacts (runtime/ is produced by scripts/build_runtime.py)
-runtime/
+runtime/*
+!runtime/.gitkeep
 desktop/src-tauri/gen/
 desktop/src-tauri/target/
 

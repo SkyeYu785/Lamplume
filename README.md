@@ -72,16 +72,40 @@ python -m openrag
 python scripts/seed_demo.py
 ```
 
+macOS / Linux 不使用 conda 时，可用仓库内虚拟环境：
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -e ".[dev]"
+cp .env.example .env    # 离线开发可先把 OPENRAG_EMBEDDING_PROVIDER 改为 hash
+python -m openrag
+```
+
+Web 控制台本地开发：
+
+```bash
+cd web
+npm install
+npm run build    # 构建产物到 web/dist，由后端挂载
+# 或 npm run dev 启动 Vite 开发服务器
+```
+
 ## 桌面应用（Phase 0–4）
 
-Windows x64 桌面版使用 Tauri v2 作为启动器，内置 Python 运行时与嵌入式 Chroma，安装后无需单独安装 Python。桌面配置页负责模型 API 配置、服务启停与状态/日志，Web 控制台由本地服务按两个开关条件挂载；API Key 保存在 Windows 凭据管理器，不写入 `config.json`。
+桌面版使用 Tauri v2 作为启动器，内置 Python 运行时与嵌入式 Chroma，安装后无需单独安装 Python。桌面配置页负责模型 API 配置、服务启停与状态/日志，Web 控制台由本地服务按两个开关条件挂载；API Key 保存在系统凭据库（Windows 凭据管理器 / macOS 钥匙串），不写入 `config.json`。
 
-```powershell
+```bash
 # 构建前端与内置 Python 运行时（具体见文档）
 cd web && npm install && npm run build && cd ..
-.venv\Scripts\python.exe scripts\build_runtime.py --force
-cd desktop && npm install && npm run tauri:build
+.venv/bin/python scripts/build_runtime.py --force          # macOS / Linux
+# .venv\Scripts\python.exe scripts\build_runtime.py --force  # Windows
+cd desktop && npm install
+npm run tauri:dev                                          # 本地开发
+# npm run tauri:build                                      # 打包（Windows NSIS / macOS DMG）
 ```
+
+macOS 本地开发可跳过内置运行时构建：启动器会依次回退到仓库 `.venv/bin/python3` 与 PATH 中的 `python3`，也可通过 `OPENRAG_PYTHON=/path/to/python` 指定解释器。桌面启动器默认使用嵌入式 Chroma，开发环境需安装 `pip install -e ".[chroma]"`。
 
 构建步骤、Phase 0 实测结果与已知限制见 [`docs/desktop-v1-phase0.md`](docs/desktop-v1-phase0.md)；Phase 1 的数据层改造（embedding 强制配置、KB 元数据、入库状态机、Chroma 补写、多轮会话与查询改写）见 [`docs/desktop-v1-phase1.md`](docs/desktop-v1-phase1.md)；Phase 2 的完整 React Web 控制台（知识库管理、多轮问答、检索评测）见 [`docs/desktop-v1-phase2.md`](docs/desktop-v1-phase2.md)；Phase 3 的答案级评测见 [`docs/desktop-v1-phase3.md`](docs/desktop-v1-phase3.md)；Phase 4 的 Windows 凭据库与发布收尾见 [`docs/desktop-v1-phase4.md`](docs/desktop-v1-phase4.md)；发布前剩余事项与后续技术债见 [`docs/desktop-v1-remaining.md`](docs/desktop-v1-remaining.md)。
 

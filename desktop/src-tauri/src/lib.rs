@@ -26,7 +26,7 @@ fn write_config_file(app: &AppHandle, config: &AppConfig) -> Result<(), String> 
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|exc| format!("无法创建配置目录：{exc}"))?;
     }
-    // Never write API keys to disk; they belong to the Windows Credential Manager.
+    // Never write API keys to disk; they belong to the system credential store.
     let safe = config.without_secrets();
     let body = serde_json::to_string_pretty(&safe).map_err(|exc| exc.to_string())?;
     fs::write(&path, body).map_err(|exc| format!("无法保存配置：{exc}"))

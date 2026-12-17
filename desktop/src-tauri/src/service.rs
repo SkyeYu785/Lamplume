@@ -17,6 +17,7 @@ use crate::http;
 use crate::job::JobHandle;
 
 const MAX_LOGS: usize = 800;
+#[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[derive(Clone, Serialize)]
@@ -130,6 +131,12 @@ impl ServiceManager {
             use std::os::windows::process::CommandExt;
             command.creation_flags(CREATE_NO_WINDOW);
         }
+        #[cfg(unix)]
+        {
+            // Own process group so stop()/exit can kill the sidecar's children too.
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+        }
 
         let mut child = command
             .spawn()
@@ -140,12 +147,12 @@ impl ServiceManager {
             Ok(job) => match job.assign(pid) {
                 Ok(()) => Some(job),
                 Err(exc) => {
-                    self.push_log(format!("[warn] Job Object 绑定失败：{exc}"));
+                    self.push_log(format!("[warn] 进程清理句柄绑定失败：{exc}"));
                     None
                 }
             },
             Err(exc) => {
-                self.push_log(format!("[warn] 创建 Job Object 失败：{exc}"));
+                self.push_log(format!("[warn] 创建进程清理句柄失败：{exc}"));
                 None
             }
         };
@@ -336,39 +343,65 @@ fn monitor(app: AppHandle, generation: u64, port: u16) {
     }
 }
 
+fn runtime_python_relpath() -> PathBuf {
+    if cfg!(windows) {
+        PathBuf::from("runtime").join("python.exe")
+    } else {
+        PathBuf::from("runtime").join("bin").join("python3")
+    }
+}
+
 fn resolve_python(app: &AppHandle) -> Result<PathBuf, String> {
     let mut candidates = Vec::new();
+    if let Ok(override_path) = std::env::var("OPENRAG_PYTHON") {
+        let trimmed = override_path.trim();
+        if !trimmed.is_empty() {
+            candidates.push(PathBuf::from(trimmed));
+        }
+    }
+    let runtime_python = runtime_python_relpath();
     if let Ok(dir) = app.path().resource_dir() {
-        candidates.push(dir.join("runtime").join("python.exe"));
-        candidates.push(dir.join("resources").join("runtime").join("python.exe"));
+        candidates.push(dir.join(&runtime_python));
+        candidates.push(dir.join("resources").join(&runtime_python));
     }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            candidates.push(dir.join("runtime").join("python.exe"));
-            candidates.push(dir.join("resources").join("runtime").join("python.exe"));
+            candidates.push(dir.join(&runtime_python));
+            candidates.push(dir.join("resources").join(&runtime_python));
         }
     }
-    candidates.push(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join("..")
-            .join("runtime")
-            .join("python.exe"),
-    );
-    candidates
-        .iter()
-        .find(|path| path.is_file())
-        .cloned()
-        .ok_or_else(|| {
-            format!(
-                "找不到内置 Python 运行时（已检查：{}）。请先运行 scripts/build_runtime.py",
-                candidates
-                    .iter()
-                    .map(|path| path.display().to_string())
-                    .collect::<Vec<_>>()
-                    .join("；")
-            )
-        })
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..");
+    candidates.push(repo_root.join(&runtime_python));
+    // Local development fallback: the repository virtualenv, then PATH.
+    if cfg!(windows) {
+        candidates.push(repo_root.join(".venv").join("Scripts").join("python.exe"));
+    } else {
+        candidates.push(repo_root.join(".venv").join("bin").join("python3"));
+        candidates.push(repo_root.join(".venv").join("bin").join("python"));
+    }
+    if let Some(path) = candidates.iter().find(|path| path.is_file()) {
+        return Ok(path.clone());
+    }
+    let path_python = if cfg!(windows) { "python.exe" } else { "python3" };
+    if Command::new(path_python)
+        .arg("--version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok()
+    {
+        return Ok(PathBuf::from(path_python));
+    }
+    Err(format!(
+        "找不到可用的 Python 运行时（已检查：{}）。请先运行 scripts/build_runtime.py，或在仓库根目录创建 .venv 开发环境",
+        candidates
+            .iter()
+            .map(|path| path.display().to_string())
+            .collect::<Vec<_>>()
+            .join("；")
+    ))
 }
 
 fn resolve_web_dist(app: &AppHandle) -> Result<PathBuf, String> {
@@ -383,13 +416,12 @@ fn resolve_web_dist(app: &AppHandle) -> Result<PathBuf, String> {
             candidates.push(dir.join("resources").join("web"));
         }
     }
-    candidates.push(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join("..")
-            .join("web")
-            .join("dist"),
-    );
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..");
+    candidates.push(repo_root.join("web").join("dist"));
+    // Local development fallback: the zero-build legacy console.
+    candidates.push(repo_root.join("openrag").join("web"));
     candidates
         .iter()
         .find(|path| path.join("index.html").is_file())

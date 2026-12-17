@@ -1,15 +1,18 @@
-"""Build the self-contained Windows x64 Python runtime for the desktop app.
+"""Build the self-contained Python runtime for the desktop app.
 
 The runtime is a python-build-standalone CPython distribution (downloaded by
 ``uv``) plus every Python dependency of open-rag (including Chroma) installed
-into its ``Lib/site-packages``.  Tauri ships the resulting ``runtime/`` folder
-as a resource, so the installed app never needs a system Python or pip.
+into its site-packages.  Tauri ships the resulting ``runtime/`` folder as a
+resource, so the installed app never needs a system Python or pip.
+
+Supports Windows x64 and macOS/Linux (arm64/x64).
 
 Usage (from the repo root):
 
     uv run python scripts/build_runtime.py
     # or
-    .venv\\Scripts\\python.exe scripts\\build_runtime.py
+    .venv/bin/python scripts/build_runtime.py              # macOS / Linux
+    .venv\\Scripts\\python.exe scripts\\build_runtime.py    # Windows
 """
 
 from __future__ import annotations
@@ -24,6 +27,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = ROOT / "runtime"
 PYTHON_SERIES = "3.12"
+IS_WINDOWS = sys.platform == "win32"
+PYTHON_EXE = Path("python.exe") if IS_WINDOWS else Path("bin") / "python3"
+SITE_PACKAGES = (
+    Path("Lib") / "site-packages"
+    if IS_WINDOWS
+    else Path("lib") / f"python{PYTHON_SERIES}" / "site-packages"
+)
 
 # Chroma declares these as hard dependencies, but the embedded PersistentClient
 # path used by open-rag never imports them (they only serve server-side
@@ -39,14 +49,28 @@ TRIM_SITE_PACKAGES = (
 
 # GUI / interactive stdlib pieces that a headless FastAPI service never uses.
 TRIM_STDLIB = (
-    "tcl",
-    "Lib/tkinter",
-    "Lib/idlelib",
-    "Lib/turtledemo",
-    "Lib/ensurepip",
-    "DLLs/_tkinter.pyd",
-    "tcl86t.dll",
-    "tk86t.dll",
+    (
+        "tcl",
+        "Lib/tkinter",
+        "Lib/idlelib",
+        "Lib/turtledemo",
+        "Lib/ensurepip",
+        "DLLs/_tkinter.pyd",
+        "tcl86t.dll",
+        "tk86t.dll",
+    )
+    if IS_WINDOWS
+    else (
+        f"lib/python{PYTHON_SERIES}/tkinter",
+        f"lib/python{PYTHON_SERIES}/idlelib",
+        f"lib/python{PYTHON_SERIES}/turtledemo",
+        f"lib/python{PYTHON_SERIES}/ensurepip",
+        f"lib/python{PYTHON_SERIES}/test",
+        "lib/tcl8.6",
+        "lib/tk8.6",
+        "lib/itcl4.2.2",
+        "lib/thread2.8.6",
+    )
 )
 
 
@@ -77,10 +101,6 @@ def main() -> int:
     parser.add_argument("--skip-install", action="store_true", help="only copy the Python distribution")
     args = parser.parse_args()
 
-    if sys.platform != "win32":
-        print("Phase 0 runtime builds target Windows x64 only.", file=sys.stderr)
-        return 2
-
     uv = shutil.which("uv")
     if not uv:
         print("uv is required to build the runtime (https://docs.astral.sh/uv/).", file=sys.stderr)
@@ -88,7 +108,9 @@ def main() -> int:
 
     run([uv, "python", "install", PYTHON_SERIES])
     python = find_managed_python(uv, PYTHON_SERIES)
-    source = python.parent
+    # On Windows the interpreter lives at <root>/python.exe; on Unix it is
+    # <root>/bin/python3.x, so the distribution root is two levels up.
+    source = python.parent if IS_WINDOWS else python.parent.parent
     print(f"using {source}")
 
     if RUNTIME.exists():
@@ -103,7 +125,7 @@ def main() -> int:
     shutil.copytree(source, RUNTIME)
 
     if not args.skip_install:
-        site_packages = RUNTIME / "Lib" / "site-packages"
+        site_packages = RUNTIME / SITE_PACKAGES
         # ``--target`` installs the built open-rag wheel and its dependencies at
         # the top level, which is already on the standalone interpreter's
         # sys.path.  No PYTHONPATH or pip is needed at runtime.
@@ -113,7 +135,7 @@ def main() -> int:
                 "pip",
                 "install",
                 "--python",
-                str(RUNTIME / "python.exe"),
+                str(RUNTIME / PYTHON_EXE),
                 "--target",
                 str(site_packages),
                 "--link-mode",
@@ -144,6 +166,9 @@ def main() -> int:
             shutil.rmtree(path)
         elif path.exists():
             path.unlink()
+
+    # Keep the directory tracked even if the runtime is later cleared.
+    (RUNTIME / ".gitkeep").touch()
 
     total = sum(path.stat().st_size for path in RUNTIME.rglob("*") if path.is_file())
     print(f"runtime ready: {RUNTIME} ({total / 1024 / 1024:.1f} MiB)")
