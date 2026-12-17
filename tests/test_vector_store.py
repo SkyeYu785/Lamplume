@@ -4,6 +4,8 @@ import numpy as np
 import pytest
 from conftest import SAMPLE, upload
 
+from openrag import db
+from openrag.config import get_settings
 from openrag.services import retrieval
 from openrag.services.embedding import get_embedder
 from openrag.services.vector_store import (
@@ -67,5 +69,51 @@ def test_chroma_store_roundtrip_and_delete(tmp_path):
     assert [chunk_id for chunk_id, _ in hits] == ["c1", "c2"]
     assert hits[0][1] > hits[1][1]
 
+    # SQLite owns the text; Chroma must not store a second copy.
+    stored = store._collection.get(ids=["c1", "c2", "c3"], include=["documents"])
+    assert stored["documents"] == [None, None, None]
+
     store.delete("kb1", "d1")
     assert store.query("kb1", np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32), 3) == []
+    assert store._collection.get(ids=["c1", "c2"])["ids"] == []
+
+
+def test_chroma_mode_keeps_vectors_out_of_sqlite(client, kb, monkeypatch, tmp_path):
+    pytest.importorskip("chromadb")
+    monkeypatch.setenv("OPENRAG_VECTOR_STORE", "chroma")
+    monkeypatch.setenv("OPENRAG_CHROMA_PATH", str(tmp_path / "chroma"))
+    get_settings.cache_clear()
+    get_vector_store.cache_clear()
+    get_embedder.cache_clear()
+    try:
+        result = upload(client, kb["id"], "E-201.md", SAMPLE)
+        doc_id = result["accepted"][0]["id"]
+        assert client.get(f"/v1/documents/{doc_id}").json()["status"] == "ready"
+
+        rows = db.query_all(
+            "SELECT embedding, dim, embedding_sig FROM chunks"
+            " WHERE doc_id = ? AND level = 'child'",
+            (doc_id,),
+        )
+        assert rows
+        assert all(row["embedding"] is None for row in rows)
+        assert all(row["dim"] == 256 for row in rows)
+        assert all(row["embedding_sig"] == "hash:hashing-256:256" for row in rows)
+
+        store = get_vector_store()
+        assert isinstance(store, ChromaVectorStore)
+        stored = store._collection.get(where={"doc_id": doc_id}, include=["documents"])
+        assert stored["ids"]
+        assert all(document is None for document in stored["documents"])
+
+        hits = client.post(
+            "/v1/retrieve",
+            json={"kb_id": kb["id"], "query": "E-201 最大工作压力", "top_k": 3},
+        ).json()["hits"]
+        assert hits
+        assert any("0.8MPa" in hit["text"] for hit in hits)
+    finally:
+        monkeypatch.undo()
+        get_settings.cache_clear()
+        get_vector_store.cache_clear()
+        get_embedder.cache_clear()

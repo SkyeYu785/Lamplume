@@ -66,6 +66,19 @@ python -m openrag
 python scripts/seed_demo.py
 ```
 
+## 桌面应用（Phase 0）
+
+Windows x64 桌面版使用 Tauri v2 作为启动器，内置 Python 运行时与嵌入式 Chroma，安装后无需单独安装 Python。Phase 0 仅验证技术闭环：桌面配置页负责模型 API 配置、服务启停与状态/日志，Web 控制台由本地服务按两个开关条件挂载。
+
+```powershell
+# 构建前端与内置 Python 运行时（具体见文档）
+cd web && npm install && npm run build && cd ..
+.venv\Scripts\python.exe scripts\build_runtime.py --force
+cd desktop && npm install && npm run tauri:build
+```
+
+构建步骤、Phase 0 实测结果与已知限制见 [`docs/desktop-v1-phase0.md`](docs/desktop-v1-phase0.md)。
+
 ## Embedding 配置
 
 默认 `auto`：装了 `sentence-transformers` 就用本地模型，否则退化为内置 hash 向量（离线可用，但只有词面相似度）。

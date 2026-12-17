@@ -91,12 +91,25 @@ class Settings:
     llm_temperature: float
     eval_auto_generate: bool
     eval_cases_per_doc: int
+    # desktop / optional web console
+    web_dist: Path
+    enable_kb_console: bool
+    enable_eval_console: bool
     cors_origins: tuple[str, ...]
     version: str = VERSION
 
     def ensure_dirs(self) -> None:
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.upload_dir.mkdir(parents=True, exist_ok=True)
+
+
+def _resolve_web_dist() -> Path:
+    """Directory containing the optional web console (Vite build or legacy web)."""
+    raw = _str("OPENRAG_WEB_DIST")
+    path = Path(raw).expanduser() if raw else Path(__file__).resolve().parent / "web"
+    if not path.is_absolute():
+        path = (Path.cwd() / path).resolve()
+    return path
 
 
 @lru_cache(maxsize=1)
@@ -152,6 +165,9 @@ def get_settings() -> Settings:
         llm_temperature=min(1.5, max(0.0, _float("OPENRAG_LLM_TEMPERATURE", 0.2))),
         eval_auto_generate=_bool("OPENRAG_EVAL_AUTO_GENERATE", True),
         eval_cases_per_doc=max(0, _int("OPENRAG_EVAL_CASES_PER_DOC", 20)),
+        web_dist=_resolve_web_dist(),
+        enable_kb_console=_bool("OPENRAG_ENABLE_KB_CONSOLE", True),
+        enable_eval_console=_bool("OPENRAG_ENABLE_EVAL_CONSOLE", True),
         cors_origins=origins or ("*",),
     )
     settings.ensure_dirs()

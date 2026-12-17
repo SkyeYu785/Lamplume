@@ -1,0 +1,154 @@
+"""Build the self-contained Windows x64 Python runtime for the desktop app.
+
+The runtime is a python-build-standalone CPython distribution (downloaded by
+``uv``) plus every Python dependency of open-rag (including Chroma) installed
+into its ``Lib/site-packages``.  Tauri ships the resulting ``runtime/`` folder
+as a resource, so the installed app never needs a system Python or pip.
+
+Usage (from the repo root):
+
+    uv run python scripts/build_runtime.py
+    # or
+    .venv\\Scripts\\python.exe scripts\\build_runtime.py
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+RUNTIME = ROOT / "runtime"
+PYTHON_SERIES = "3.12"
+
+# Chroma declares these as hard dependencies, but the embedded PersistentClient
+# path used by open-rag never imports them (they only serve server-side
+# kubernetes discovery, Chroma's bundled ONNX default embedder, and
+# HuggingFace embedding functions).  Keep the list here so it is easy to audit.
+TRIM_SITE_PACKAGES = (
+    "onnxruntime",
+    "kubernetes",
+    "tokenizers",
+    "huggingface_hub",
+    "hf_xet",
+)
+
+# GUI / interactive stdlib pieces that a headless FastAPI service never uses.
+TRIM_STDLIB = (
+    "tcl",
+    "Lib/tkinter",
+    "Lib/idlelib",
+    "Lib/turtledemo",
+    "Lib/ensurepip",
+    "DLLs/_tkinter.pyd",
+    "tcl86t.dll",
+    "tk86t.dll",
+)
+
+
+def run(command: list[str], *, cwd: Path = ROOT) -> None:
+    print("+", " ".join(command), flush=True)
+    subprocess.run(command, cwd=cwd, check=True)
+
+
+def find_managed_python(uv: str, series: str) -> Path:
+    raw = subprocess.check_output(
+        [uv, "python", "list", "--only-installed", "--managed-python", "--output-format", "json"],
+        text=True,
+    )
+    entries = json.loads(raw)
+    prefix = f"cpython-{series}."
+    matches = [entry for entry in entries if str(entry.get("key", "")).startswith(prefix)]
+    if not matches:
+        raise RuntimeError(
+            f"uv has no managed CPython {series} installed; run: uv python install {series}"
+        )
+    matches.sort(key=lambda entry: tuple(int(part) for part in entry["version"].split(".")), reverse=True)
+    return Path(matches[0]["path"])
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--force", action="store_true", help="rebuild runtime/ from scratch")
+    parser.add_argument("--skip-install", action="store_true", help="only copy the Python distribution")
+    args = parser.parse_args()
+
+    if sys.platform != "win32":
+        print("Phase 0 runtime builds target Windows x64 only.", file=sys.stderr)
+        return 2
+
+    uv = shutil.which("uv")
+    if not uv:
+        print("uv is required to build the runtime (https://docs.astral.sh/uv/).", file=sys.stderr)
+        return 2
+
+    run([uv, "python", "install", PYTHON_SERIES])
+    python = find_managed_python(uv, PYTHON_SERIES)
+    source = python.parent
+    print(f"using {source}")
+
+    if RUNTIME.exists():
+        if not args.force:
+            print(f"{RUNTIME} already exists; pass --force to rebuild it.", file=sys.stderr)
+            return 1
+        shutil.rmtree(RUNTIME)
+
+    print(f"copying standalone Python distribution to {RUNTIME} ...", flush=True)
+    # Keep the small precompiled stdlib .pyc files shipped by the distribution:
+    # they measurably reduce cold start.
+    shutil.copytree(source, RUNTIME)
+
+    if not args.skip_install:
+        site_packages = RUNTIME / "Lib" / "site-packages"
+        # ``--target`` installs the built open-rag wheel and its dependencies at
+        # the top level, which is already on the standalone interpreter's
+        # sys.path.  No PYTHONPATH or pip is needed at runtime.
+        run(
+            [
+                uv,
+                "pip",
+                "install",
+                "--python",
+                str(RUNTIME / "python.exe"),
+                "--target",
+                str(site_packages),
+                "--link-mode",
+                "copy",
+                "--compile-bytecode",
+                ".[chroma]",
+            ]
+        )
+        # Drop pip/setuptools from the shipped runtime: it is not needed to run
+        # the app and can add tens of megabytes.
+        for name in ("pip", "pip-*.dist-info", "setuptools", "setuptools-*.dist-info"):
+            for path in site_packages.glob(name):
+                if path.is_dir():
+                    shutil.rmtree(path)
+                else:
+                    path.unlink()
+
+        for name in TRIM_SITE_PACKAGES:
+            for path in [site_packages / name, *site_packages.glob(f"{name}-*.dist-info")]:
+                if path.is_dir():
+                    shutil.rmtree(path)
+                elif path.exists():
+                    path.unlink()
+
+    for relative in TRIM_STDLIB:
+        path = RUNTIME / relative
+        if path.is_dir():
+            shutil.rmtree(path)
+        elif path.exists():
+            path.unlink()
+
+    total = sum(path.stat().st_size for path in RUNTIME.rglob("*") if path.is_file())
+    print(f"runtime ready: {RUNTIME} ({total / 1024 / 1024:.1f} MiB)")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

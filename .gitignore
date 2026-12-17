@@ -23,6 +23,11 @@ htmlcov/
 .venv/
 venv/
 
+# desktop build artefacts (runtime/ is produced by scripts/build_runtime.py)
+runtime/
+desktop/src-tauri/gen/
+desktop/src-tauri/target/
+
 # editors / os
 .idea/
 .vscode/

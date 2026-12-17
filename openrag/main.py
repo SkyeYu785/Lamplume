@@ -3,15 +3,16 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
-from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import db
 from .api import answer as answer_api
-from .api import documents, evaluation, knowledge_bases, retrieval
+from .api import documents, evaluation, knowledge_bases, retrieval, system
 from .config import get_settings
 from .services import embedding, llm, rerank
 from .services import vector_store as vector_store_service
@@ -77,10 +78,73 @@ def health() -> dict:
     }
 
 
+@app.get("/health/live", tags=["system"])
+def health_live() -> dict:
+    """Liveness: the process is up.  Used by the Tauri launcher."""
+    return {"status": "ok"}
+
+
+@app.get("/health/ready", tags=["system"])
+def health_ready():
+    """Readiness: DB and embedding configuration are usable."""
+    checks: dict[str, bool] = {}
+    try:
+        db.query_one("SELECT 1 AS ok")
+        checks["database"] = True
+    except Exception:  # noqa: BLE001 - reported as not ready
+        checks["database"] = False
+
+    provider = embedding.configured_provider()
+    checks["embedding"] = provider in {"openai", "sentence-transformers", "hash"}
+    try:
+        vector_store_service.vector_store_info()
+        checks["vector_store"] = True
+    except Exception:  # noqa: BLE001 - reported as not ready
+        checks["vector_store"] = False
+
+    ready = all(checks.values())
+    payload = {
+        "status": "ready" if ready else "not_ready",
+        "checks": checks,
+        "embedding_provider": provider,
+        "vector_store": get_settings().vector_store,
+    }
+    return payload if ready else JSONResponse(status_code=503, content=payload)
+
+
 @app.get("/health", include_in_schema=False)
 def health_alias() -> dict:
     """Plain /health for proxies and container probes."""
     return health()
+
+
+@app.get("/v1/config", tags=["system"])
+def public_config() -> dict:
+    """Capabilities for the optional web console; never includes secrets."""
+    settings = get_settings()
+    provider = embedding.configured_provider()
+    return {
+        "version": settings.version,
+        "web": {
+            "kb_console": settings.enable_kb_console,
+            "eval_console": settings.enable_eval_console,
+        },
+        "answer": bool(settings.llm_base_url),
+        "embedding": {
+            "provider": provider,
+            "model": settings.embedding_model if provider != "hash" else f"hashing-{settings.embedding_dim}",
+            "configured": provider != "hash" or bool(settings.embedding_base_url),
+        },
+        "rerank": {
+            "provider": settings.rerank_provider,
+            "configured": settings.rerank_provider not in {"", "none"},
+        },
+        "llm": {
+            "configured": bool(settings.llm_base_url),
+            "model": settings.llm_model,
+        },
+        "vector_store": settings.vector_store,
+    }
 
 
 @app.get("/v1/models", include_in_schema=False)
@@ -99,10 +163,9 @@ for router in (
     retrieval.router,
     answer_api.router,
     evaluation.router,
+    system.router,
 ):
     app.include_router(router, prefix="/v1")
-
-WEB_DIR = Path(__file__).parent / "web"
 
 
 class NoCacheStaticFiles(StaticFiles):
@@ -114,5 +177,21 @@ class NoCacheStaticFiles(StaticFiles):
         return response
 
 
-if WEB_DIR.is_dir():
-    app.mount("/", NoCacheStaticFiles(directory=WEB_DIR, html=True), name="web")
+class SPAStaticFiles(NoCacheStaticFiles):
+    """Serve a built SPA and fall back to index.html for client-side routes."""
+
+    async def get_response(self, path: str, scope):
+        try:
+            return await super().get_response(path, scope)
+        except StarletteHTTPException as exc:
+            if exc.status_code != 404:
+                raise
+            response = await super().get_response("index.html", scope)
+            response.headers.setdefault("Cache-Control", "no-cache")
+            return response
+
+
+WEB_DIST = settings.web_dist
+_web_enabled = settings.enable_kb_console or settings.enable_eval_console
+if _web_enabled and (WEB_DIST / "index.html").is_file():
+    app.mount("/", SPAStaticFiles(directory=WEB_DIST, html=True), name="web")

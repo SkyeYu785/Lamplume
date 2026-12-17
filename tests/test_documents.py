@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+
 from conftest import SAMPLE, upload
 
 
@@ -17,6 +19,47 @@ def test_probe_aliases(client):
     models = client.get("/v1/models").json()
     assert models["object"] == "list"
     assert models["data"][0]["object"] == "model"
+
+
+def test_liveness_readiness_and_public_config(client):
+    assert client.get("/health/live").json() == {"status": "ok"}
+
+    ready = client.get("/health/ready")
+    assert ready.status_code == 200
+    assert ready.json() == {
+        "status": "ready",
+        "checks": {"database": True, "embedding": True, "vector_store": True},
+        "embedding_provider": "hash",
+        "vector_store": "memory",
+    }
+
+    config = client.get("/v1/config").json()
+    assert config["web"] == {"kb_console": True, "eval_console": True}
+    assert config["embedding"]["provider"] == "hash"
+    assert config["answer"] is False
+    assert config["llm"]["configured"] is False
+    assert config["rerank"]["configured"] is False
+    assert config["vector_store"] == "memory"
+    assert "api_key" not in json.dumps(config)
+
+
+def test_provider_connectivity_checks(client):
+    embedding = client.post("/v1/system/test-embedding")
+    assert embedding.status_code == 200
+    assert embedding.json()["dim"] == 256
+    assert embedding.json()["provider"] == "hash"
+
+    assert client.post("/v1/system/test-rerank").status_code == 400
+    assert client.post("/v1/system/test-llm").status_code == 400
+
+
+def test_web_console_mount_and_docs(client):
+    assert client.get("/").status_code == 200
+    # Client-side route falls back to index.html; /docs must never be swallowed.
+    assert client.get("/eval").status_code == 200
+    docs = client.get("/docs")
+    assert docs.status_code == 200
+    assert "text/html" in docs.headers["content-type"]
 
 
 def test_knowledge_base_crud(client, kb):

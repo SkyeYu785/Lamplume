@@ -65,6 +65,11 @@ def process_document(doc_id: str) -> None:
         embedder = get_embedder()
         assert_embedding_compatible(kb_id, embedder.signature)
 
+        store = get_vector_store()
+        # Chroma owns the vectors.  Keep SQLite free of duplicate float32 BLOBs
+        # so a desktop install does not store every vector twice.
+        keep_sqlite_embedding = store.name == "memory"
+
         # parents first: children reference them through parent_id
         parent_ids = {chunk.key: uuid.uuid4().hex for chunk in parents if chunk.key}
         parent_rows = [
@@ -74,6 +79,7 @@ def process_document(doc_id: str) -> None:
         matrix = embedder.embed_documents([chunk.text for chunk in children])
         if len(matrix) != len(children):
             raise RuntimeError("embedding 返回的向量数量与分块数量不一致")
+        vector_dim = int(matrix.shape[1]) if len(matrix) else 0
         child_rows = []
         vector_records: list[VectorRecord] = []
         for ordinal, chunk in enumerate(children):
@@ -86,9 +92,10 @@ def process_document(doc_id: str) -> None:
                     doc_id,
                     ordinal,
                     chunk,
-                    embedding=matrix[ordinal],
+                    embedding=matrix[ordinal] if keep_sqlite_embedding else None,
                     signature=embedder.signature,
                     parent_id=parent_id,
+                    dim=vector_dim,
                 )
             )
             vector_records.append(
@@ -140,7 +147,6 @@ def process_document(doc_id: str) -> None:
             )
 
         retrieval.invalidate(kb_id)
-        store = get_vector_store()
         store.delete(kb_id, doc_id)
         store.upsert(vector_records)
         logger.info(
@@ -174,8 +180,10 @@ def _chunk_row(
     embedding: np.ndarray | None,
     signature: str,
     parent_id: str | None = None,
+    dim: int | None = None,
 ) -> tuple:
     vector = None if embedding is None else np.asarray(embedding, dtype=np.float32)
+    actual_dim = int(vector.shape[0]) if vector is not None else int(dim or 0)
     return (
         chunk_id,
         kb_id,
@@ -189,7 +197,7 @@ def _chunk_row(
         chunk.start_offset,
         chunk.end_offset,
         None if vector is None else vector.tobytes(),
-        0 if vector is None else int(vector.shape[0]),
+        actual_dim,
         json.dumps(chunk.meta, ensure_ascii=False),
         signature,
     )

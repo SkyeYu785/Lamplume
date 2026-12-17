@@ -174,10 +174,11 @@ class ChromaVectorStore(VectorStore):
         batch = 256
         for start in range(0, len(records), batch):
             chunk = records[start : start + batch]
+            # SQLite remains the source of truth for chunk text; do not store a
+            # second copy of it in Chroma.  Retrieval joins by chunk id.
             self._collection.upsert(
                 ids=[record.id for record in chunk],
                 embeddings=[np.asarray(record.embedding, dtype=np.float32).tolist() for record in chunk],
-                documents=[record.text for record in chunk],
                 metadatas=[record.metadata for record in chunk],
             )
 

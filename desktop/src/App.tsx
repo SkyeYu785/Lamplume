@@ -1,0 +1,467 @@
+import { FormEvent, ReactNode, useEffect, useRef, useState } from 'react';
+import { invoke } from '@tauri-apps/api/core';
+
+type AppConfig = {
+  embedding_base_url: string;
+  embedding_model: string;
+  embedding_api_key: string;
+  rerank_enabled: boolean;
+  rerank_base_url: string;
+  rerank_path: string;
+  rerank_model: string;
+  rerank_api_key: string;
+  llm_base_url: string;
+  llm_model: string;
+  llm_api_key: string;
+  enable_kb_console: boolean;
+  enable_eval_console: boolean;
+  data_dir: string;
+};
+
+type ServiceSnapshot = {
+  state: 'stopped' | 'starting' | 'ready' | 'not_ready' | 'failed' | string;
+  port: number;
+  api_base: string;
+  detail: string;
+  data_dir: string;
+  logs: string[];
+};
+
+const STATE_LABEL: Record<string, string> = {
+  stopped: '已停止',
+  starting: '启动中',
+  ready: '运行中',
+  not_ready: '未就绪',
+  failed: '异常',
+};
+
+function Toggle({
+  checked,
+  onChange,
+  children,
+}: {
+  checked: boolean;
+  onChange: (value: boolean) => void;
+  children: ReactNode;
+}) {
+  return (
+    <label className="toggle">
+      <input type="checkbox" checked={checked} onChange={(event) => onChange(event.target.checked)} />
+      <span className="track" aria-hidden="true"><span className="thumb" /></span>
+      <span>{children}</span>
+    </label>
+  );
+}
+
+function Field({
+  label,
+  value,
+  onChange,
+  placeholder,
+  secret,
+}: {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  placeholder?: string;
+  secret?: boolean;
+}) {
+  return (
+    <label className="field">
+      <span>{label}</span>
+      <input
+        type={secret ? 'password' : 'text'}
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        placeholder={placeholder}
+        spellCheck={false}
+      />
+    </label>
+  );
+}
+
+function App() {
+  const [config, setConfig] = useState<AppConfig | null>(null);
+  const [status, setStatus] = useState<ServiceSnapshot | null>(null);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [testing, setTesting] = useState('');
+  const [testOutput, setTestOutput] = useState('');
+  const logRef = useRef<HTMLPreElement>(null);
+
+  useEffect(() => {
+    invoke<AppConfig>('load_config')
+      .then(setConfig)
+      .catch((exc) => setError(String(exc)));
+    let cancelled = false;
+    const poll = () => {
+      invoke<ServiceSnapshot>('get_status')
+        .then((next) => {
+          if (!cancelled) setStatus(next);
+        })
+        .catch((exc) => {
+          if (!cancelled) setError(String(exc));
+        });
+    };
+    poll();
+    const timer = window.setInterval(poll, 700);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight;
+  }, [status?.logs.length]);
+
+  const update = <K extends keyof AppConfig>(key: K, value: AppConfig[K]) => {
+    setConfig((current) => (current ? { ...current, [key]: value } : current));
+  };
+
+  const start = async (event?: FormEvent) => {
+    event?.preventDefault();
+    if (!config) return;
+    setError('');
+    setNotice('');
+    setTestOutput('');
+    try {
+      const snapshot = await invoke<ServiceSnapshot>('start_service', { config });
+      setStatus(snapshot);
+    } catch (exc) {
+      setError(String(exc));
+    }
+  };
+
+  const stop = async () => {
+    setError('');
+    setNotice('');
+    try {
+      setStatus(await invoke<ServiceSnapshot>('stop_service'));
+    } catch (exc) {
+      setError(String(exc));
+    }
+  };
+
+  const save = async () => {
+    if (!config) return;
+    setError('');
+    setNotice('');
+    try {
+      await invoke('save_config', { config });
+      setNotice('配置已保存。运行中的服务需要重启后生效。');
+    } catch (exc) {
+      setError(String(exc));
+    }
+  };
+
+  const test = async (kind: 'embedding' | 'rerank' | 'llm') => {
+    setTesting(kind);
+    setTestOutput('');
+    setError('');
+    try {
+      const result = await invoke<Record<string, unknown>>('test_provider', { kind });
+      setTestOutput(JSON.stringify(result, null, 2));
+    } catch (exc) {
+      setTestOutput(`失败：${String(exc)}`);
+    } finally {
+      setTesting('');
+    }
+  };
+
+  const open = async (target: 'console' | 'docs') => {
+    setError('');
+    try {
+      await invoke('open_target', { target });
+    } catch (exc) {
+      setError(String(exc));
+    }
+  };
+
+  const copyApi = async () => {
+    if (!status?.api_base) return;
+    try {
+      await navigator.clipboard.writeText(status.api_base);
+      setNotice(`已复制 API 地址：${status.api_base}`);
+    } catch {
+      setNotice(`API 地址：${status.api_base}`);
+    }
+  };
+
+  if (!config) {
+    return (
+      <main className="loading">
+        {error ? <p className="error">加载配置失败：{error}</p> : '加载桌面配置中…'}
+      </main>
+    );
+  }
+
+  const state = status?.state ?? 'stopped';
+  const running = state === 'ready' || state === 'not_ready';
+  const canOpen = Boolean(status?.port) && !['stopped', 'starting', 'failed'].includes(state);
+  const logs = status?.logs ?? [];
+
+  return (
+    <div className="app">
+      <header className="topbar">
+        <div className="brand">
+          <span className="logo" aria-hidden="true">◈</span>
+          <div>
+            <strong>open-rag</strong>
+            <span>本地 RAG 引擎 · 桌面启动器（Phase 0）</span>
+          </div>
+        </div>
+        <span className={`pill ${state}`}>
+          <span className="dot" />
+          {STATE_LABEL[state] ?? state}
+        </span>
+      </header>
+
+      <main className="content">
+        {(error || notice) && (
+          <div className={`banner ${error ? 'error' : 'notice'}`} role="status">
+            {error || notice}
+          </div>
+        )}
+
+        <form className="grid" onSubmit={start}>
+          <section className="card service-card">
+            <div className="card-head">
+              <div>
+                <h2>服务</h2>
+                <p className="muted">内置 Python 运行时 · 嵌入式 Chroma · 仅监听 127.0.0.1</p>
+              </div>
+              <div className="actions">
+                {!running && state !== 'starting' && (
+                  <button className="primary" type="submit" disabled={state === 'starting'}>
+                    启动服务
+                  </button>
+                )}
+                {running && (
+                  <>
+                    <button className="primary" type="button" onClick={() => start()}>
+                      重启服务
+                    </button>
+                    <button className="ghost" type="button" onClick={stop}>
+                      停止
+                    </button>
+                  </>
+                )}
+                {state === 'starting' && (
+                  <button className="ghost" type="button" onClick={stop}>
+                    取消启动
+                  </button>
+                )}
+                {state === 'failed' && (
+                  <button className="ghost" type="button" onClick={() => start()}>
+                    重试启动
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {status?.detail && <p className={`detail ${state}`}>{status.detail}</p>}
+
+            <div className="endpoint">
+              <div>
+                <span className="label">API Base URL</span>
+                <code>{status?.api_base || '启动后显示'}</code>
+              </div>
+              <div className="endpoint-actions">
+                <button type="button" className="ghost small" disabled={!status?.api_base} onClick={copyApi}>
+                  复制地址
+                </button>
+                <button type="button" className="ghost small" disabled={!canOpen} onClick={() => open('console')}>
+                  打开控制台
+                </button>
+                <button type="button" className="ghost small" disabled={!canOpen} onClick={() => open('docs')}>
+                  API 文档
+                </button>
+              </div>
+            </div>
+
+            <Field
+              label="数据目录"
+              value={config.data_dir}
+              onChange={(value) => update('data_dir', value)}
+              placeholder="留空则使用应用本地数据目录"
+            />
+            <p className="hint">
+              数据目录包含 <code>openrag.db</code>、<code>uploads/</code>、<code>chroma/</code>。
+            </p>
+          </section>
+
+          <section className="card">
+            <div className="card-head">
+              <div>
+                <h2>Web 控制台</h2>
+                <p className="muted">两个独立开关，均关闭时只提供 API 与 /docs</p>
+              </div>
+            </div>
+            <div className="toggles">
+              <Toggle
+                checked={config.enable_kb_console}
+                onChange={(value) => update('enable_kb_console', value)}
+              >
+                知识库管理 + 问答
+              </Toggle>
+              <Toggle
+                checked={config.enable_eval_console}
+                onChange={(value) => update('enable_eval_console', value)}
+              >
+                评测页面
+              </Toggle>
+            </div>
+            <p className="hint">
+              由内置 React 构建产物同时提供 <code>/</code> 与 <code>/eval</code>；修改后需重启服务。
+            </p>
+          </section>
+
+          <section className="card models-card">
+            <div className="card-head">
+              <div>
+                <h2>外部模型 API</h2>
+                <p className="muted">不内置模型权重，密钥只通过环境变量传给本地服务</p>
+              </div>
+              <button className="ghost small" type="button" onClick={save}>
+                保存配置
+              </button>
+            </div>
+
+            <div className="provider">
+              <div className="provider-head">
+                <h3>Embedding <span className="required">启动必需</span></h3>
+                <button
+                  type="button"
+                  className="ghost small"
+                  disabled={!canOpen || testing !== ''}
+                  onClick={() => test('embedding')}
+                >
+                  {testing === 'embedding' ? '测试中…' : '测试连接'}
+                </button>
+              </div>
+              <div className="fields two">
+                <Field
+                  label="Base URL"
+                  value={config.embedding_base_url}
+                  onChange={(value) => update('embedding_base_url', value)}
+                  placeholder="https://api.example.com/v1"
+                />
+                <Field
+                  label="模型"
+                  value={config.embedding_model}
+                  onChange={(value) => update('embedding_model', value)}
+                  placeholder="text-embedding-3-small"
+                />
+                <Field
+                  label="API Key（可选）"
+                  value={config.embedding_api_key}
+                  onChange={(value) => update('embedding_api_key', value)}
+                  placeholder="本地 Ollama / vLLM 可留空"
+                  secret
+                />
+              </div>
+            </div>
+
+            <div className="provider">
+              <div className="provider-head">
+                <h3>
+                  Rerank
+                  <Toggle checked={config.rerank_enabled} onChange={(value) => update('rerank_enabled', value)}>
+                    启用
+                  </Toggle>
+                </h3>
+                <button
+                  type="button"
+                  className="ghost small"
+                  disabled={!canOpen || !config.rerank_enabled || testing !== ''}
+                  onClick={() => test('rerank')}
+                >
+                  {testing === 'rerank' ? '测试中…' : '测试连接'}
+                </button>
+              </div>
+              <div className="fields two">
+                <Field
+                  label="Base URL"
+                  value={config.rerank_base_url}
+                  onChange={(value) => update('rerank_base_url', value)}
+                />
+                <Field
+                  label="模型"
+                  value={config.rerank_model}
+                  onChange={(value) => update('rerank_model', value)}
+                />
+                <Field
+                  label="路径"
+                  value={config.rerank_path}
+                  onChange={(value) => update('rerank_path', value)}
+                  placeholder="/rerank"
+                />
+                <Field
+                  label="API Key（可选）"
+                  value={config.rerank_api_key}
+                  onChange={(value) => update('rerank_api_key', value)}
+                  secret
+                />
+              </div>
+            </div>
+
+            <div className="provider">
+              <div className="provider-head">
+                <h3>LLM <span className="optional">未配置时问答禁用</span></h3>
+                <button
+                  type="button"
+                  className="ghost small"
+                  disabled={!canOpen || !config.llm_base_url.trim() || testing !== ''}
+                  onClick={() => test('llm')}
+                >
+                  {testing === 'llm' ? '测试中…' : '测试连接'}
+                </button>
+              </div>
+              <div className="fields two">
+                <Field
+                  label="Base URL"
+                  value={config.llm_base_url}
+                  onChange={(value) => update('llm_base_url', value)}
+                  placeholder="http://127.0.0.1:11434/v1"
+                />
+                <Field
+                  label="模型"
+                  value={config.llm_model}
+                  onChange={(value) => update('llm_model', value)}
+                />
+                <Field
+                  label="API Key（可选）"
+                  value={config.llm_api_key}
+                  onChange={(value) => update('llm_api_key', value)}
+                  secret
+                />
+              </div>
+            </div>
+
+            {testOutput && <pre className="test-output">{testOutput}</pre>}
+            <p className="hint warn">
+              Phase 0 技术验证：Phase 0 默认填入 mock 服务地址（127.0.0.1:18081），API Key
+              暂存于本地 config.json；正式版会改用系统凭据库并在未配置 embedding 时禁止启动。
+            </p>
+          </section>
+        </form>
+
+        <section className="card logs-card">
+          <div className="card-head">
+            <div>
+              <h2>服务日志</h2>
+              <p className="muted">stdout / stderr 实时输出，最多保留 800 行</p>
+            </div>
+            <span className="muted">{logs.length} 行</span>
+          </div>
+          <pre className="logs" ref={logRef}>
+            {logs.length ? logs.join('\n') : '尚未启动服务。'}
+          </pre>
+        </section>
+      </main>
+    </div>
+  );
+}
+
+export default App;
