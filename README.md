@@ -83,7 +83,7 @@ cd web && npm install && npm run build && cd ..
 cd desktop && npm install && npm run tauri:build
 ```
 
-构建步骤、Phase 0 实测结果与已知限制见 [`docs/desktop-v1-phase0.md`](docs/desktop-v1-phase0.md)；Phase 1 的数据层改造（embedding 强制配置、KB 元数据、入库状态机、Chroma 补写、多轮会话与查询改写）见 [`docs/desktop-v1-phase1.md`](docs/desktop-v1-phase1.md)；Phase 2 的完整 React Web 控制台（知识库管理、多轮问答、检索评测）见 [`docs/desktop-v1-phase2.md`](docs/desktop-v1-phase2.md)；Phase 3 的答案级评测见 [`docs/desktop-v1-phase3.md`](docs/desktop-v1-phase3.md)；Phase 4 的 Windows 凭据库与发布收尾见 [`docs/desktop-v1-phase4.md`](docs/desktop-v1-phase4.md)。
+构建步骤、Phase 0 实测结果与已知限制见 [`docs/desktop-v1-phase0.md`](docs/desktop-v1-phase0.md)；Phase 1 的数据层改造（embedding 强制配置、KB 元数据、入库状态机、Chroma 补写、多轮会话与查询改写）见 [`docs/desktop-v1-phase1.md`](docs/desktop-v1-phase1.md)；Phase 2 的完整 React Web 控制台（知识库管理、多轮问答、检索评测）见 [`docs/desktop-v1-phase2.md`](docs/desktop-v1-phase2.md)；Phase 3 的答案级评测见 [`docs/desktop-v1-phase3.md`](docs/desktop-v1-phase3.md)；Phase 4 的 Windows 凭据库与发布收尾见 [`docs/desktop-v1-phase4.md`](docs/desktop-v1-phase4.md)；发布前剩余事项与后续技术债见 [`docs/desktop-v1-remaining.md`](docs/desktop-v1-remaining.md)。
 
 ## Embedding 配置
 
