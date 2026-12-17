@@ -8,6 +8,7 @@ properly cited.
 from __future__ import annotations
 
 import json
+import logging
 import re
 import time
 from typing import Any
@@ -15,6 +16,8 @@ from typing import Any
 from .. import db
 from .answer import answer_question
 from .llm import LLMClient, get_llm
+
+logger = logging.getLogger(__name__)
 
 JUDGE_SYSTEM = "你是严格的 RAG 答案评审员。只输出 JSON，不要解释。"
 
@@ -86,7 +89,12 @@ def _percentile(values: list[float], q: float) -> float:
 
 
 def evaluate_dataset(
-    dataset_id: str, *, limit: int | None = None, llm: LLMClient | None = None
+    dataset_id: str,
+    *,
+    limit: int | None = None,
+    top_k: int = 5,
+    mode: str = "hybrid",
+    llm: LLMClient | None = None,
 ) -> dict[str, Any]:
     dataset = db.query_one("SELECT * FROM eval_datasets WHERE id = ?", (dataset_id,))
     if dataset is None:
@@ -110,18 +118,21 @@ def evaluate_dataset(
         result = answer_question(
             dataset["kb_id"],
             case["question"],
-            top_k=5,
+            top_k=top_k,
+            mode=mode,
             llm=client,
         )
-        latencies.append((time.perf_counter() - started) * 1000)
+        latency_ms = round((time.perf_counter() - started) * 1000, 2)
+        latencies.append(latency_ms)
 
         if expect_no_answer:
             no_answer.append(
                 {
                     "question": case["question"],
-                    "refused": result["refused"],
+                    "refused": bool(result["refused"]),
                     "refusal_correct": 1 if result["refused"] else 0,
                     "answer": result["answer"][:200],
+                    "latency_ms": latency_ms,
                 }
             )
             continue
@@ -148,6 +159,8 @@ def evaluate_dataset(
                 "answer": result["answer"][:300],
                 "expected": (case.get("expected_answer") or "")[:200],
                 "citations": [cite["index"] for cite in result["citations"]],
+                "refused": bool(result["refused"]),
+                "latency_ms": latency_ms,
                 **judgement,
             }
         )
@@ -174,3 +187,64 @@ def evaluate_dataset(
         "refusals": no_answer,
     }
     return report
+
+
+_ANSWER_METRIC_KEYS = (
+    "cases",
+    "answerable_cases",
+    "no_answer_cases",
+    "answer_correctness",
+    "faithfulness",
+    "citation_rate",
+    "refused_answerable",
+    "refusal_accuracy",
+    "latency_p50",
+    "latency_p95",
+)
+
+
+def execute_answer_run(run_id: str) -> None:
+    """Run an answer-level evaluation job in the background."""
+    run = db.query_one("SELECT * FROM answer_eval_runs WHERE id = ?", (run_id,))
+    if run is None:
+        return
+    db.execute("UPDATE answer_eval_runs SET status = 'running', error = NULL WHERE id = ?", (run_id,))
+    try:
+        dataset = db.query_one("SELECT * FROM eval_datasets WHERE id = ?", (run["dataset_id"],))
+        if dataset is None:
+            raise RuntimeError("评测集不存在")
+        count_row = db.query_one(
+            "SELECT COUNT(*) AS n FROM eval_cases WHERE dataset_id = ?", (dataset["id"],)
+        )
+        if not count_row or int(count_row["n"]) == 0:
+            raise RuntimeError("评测集中还没有用例")
+
+        config = db.loads(run.get("config"), {})
+        raw_limit = config.get("limit")
+        limit = int(raw_limit) if raw_limit else None
+        top_k = int(config.get("top_k", 5))
+        mode = str(config.get("mode", "hybrid"))
+        report = evaluate_dataset(dataset["id"], limit=limit, top_k=top_k, mode=mode)
+        metrics = {key: float(report.get(key, 0.0) or 0.0) for key in _ANSWER_METRIC_KEYS}
+        results = report.get("results", [])
+        refusals = report.get("refusals", [])
+        with db.transaction() as conn:
+            conn.execute(
+                "UPDATE answer_eval_runs SET status = 'done', metrics = ?, results = ?,"
+                " refusals = ?, case_count = ?, error = NULL, finished_at = ? WHERE id = ?",
+                (
+                    json.dumps(metrics),
+                    json.dumps(results, ensure_ascii=False),
+                    json.dumps(refusals, ensure_ascii=False),
+                    int(report.get("cases", 0)),
+                    db.now(),
+                    run_id,
+                ),
+            )
+        logger.info("answer eval run %s finished: %s", run_id, metrics)
+    except Exception as exc:  # noqa: BLE001 - reported through the run record
+        logger.warning("answer eval run %s failed: %s", run_id, exc)
+        db.execute(
+            "UPDATE answer_eval_runs SET status = 'failed', error = ?, finished_at = ? WHERE id = ?",
+            (str(exc)[:1000], db.now(), run_id),
+        )

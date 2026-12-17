@@ -131,8 +131,11 @@ python -m openrag
 | POST | `/v1/system/test-embedding` / `test-rerank` / `test-llm` | 桌面连通性测试 |
 | GET/POST | `/v1/eval/datasets` | 评测集列表 / 创建 |
 | GET/POST | `/v1/eval/datasets/{id}/cases` | 用例列表 / 添加 |
-| POST | `/v1/eval/datasets/{id}/runs` | 发起一次评测（异步） |
-| GET | `/v1/eval/runs/{id}` | 评测状态、指标与逐条结果 |
+| POST | `/v1/eval/datasets/{id}/runs` | 发起一次检索评测（异步） |
+| GET | `/v1/eval/runs/{id}` | 检索评测状态、指标与逐条结果 |
+| POST | `/v1/eval/datasets/{id}/answer-runs` | 发起一次答案级评测（LLM judge，异步，需配置 LLM） |
+| GET | `/v1/eval/answer-runs` | 答案评测记录列表（可按 `dataset_id` 过滤） |
+| GET | `/v1/eval/answer-runs/{id}` | 答案评测状态、指标与逐条答案/拒答结果 |
 
 ```bash
 # 创建知识库
@@ -226,9 +229,9 @@ curl -s -X POST localhost:8000/v1/answer \
 - 回答未标注 `[n]` → `grounded=false`，调用方可决定是否采信；
 - LLM 不可用 → HTTP 503，检索接口不受影响。
 
-Web UI 的「问答（LLM）」面板使用同一接口。
+Web UI 的「多轮问答」页签使用 `/v1/conversations/*` 持久化会话；`POST /v1/answer` 保持无状态（不创建会话、不改写 query）。
 
-答案级评测（正确率 / 忠实度 / 引用率 / 拒答）用同一模型做 judge：
+答案级评测（正确率 / 忠实度 / 引用率 / 拒答）用同一模型做 judge，可在「评测」页的运行评测区直接发起，也可用命令行：
 
 ```bash
 python scripts/answer_eval.py --dataset "E-201离心泵手册 · 自动评测集"

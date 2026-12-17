@@ -8,7 +8,10 @@ import uuid
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Query
 
 from .. import db
+from ..config import get_settings
 from ..models import (
+    AnswerRunCreate,
+    AnswerRunOut,
     CaseCreate,
     CaseOut,
     DatasetCreate,
@@ -16,7 +19,7 @@ from ..models import (
     RunCreate,
     RunOut,
 )
-from ..services import evaluation
+from ..services import answer_eval, evaluation
 from .serializers import case_payload, dataset_payload, get_kb_or_404
 
 router = APIRouter(prefix="/eval", tags=["evaluation"])
@@ -67,6 +70,27 @@ def _run_payload(row: dict, include_results: bool = False) -> dict:
             }
             for item in results
         ]
+    return payload
+
+
+def _answer_run_payload(row: dict, include_results: bool = False) -> dict:
+    payload = {
+        "id": row["id"],
+        "dataset_id": row["dataset_id"],
+        "kb_id": row["kb_id"],
+        "status": row["status"],
+        "config": db.loads(row["config"], {}),
+        "metrics": db.loads(row["metrics"], {}),
+        "error": row.get("error"),
+        "created_at": row["created_at"],
+        "finished_at": row.get("finished_at"),
+        "case_count": row.get("case_count", 0),
+        "results": None,
+        "refusals": None,
+    }
+    if include_results:
+        payload["results"] = db.loads(row.get("results"), [])
+        payload["refusals"] = db.loads(row.get("refusals"), [])
     return payload
 
 
@@ -228,3 +252,50 @@ def get_run(run_id: str) -> dict:
     if row is None:
         raise HTTPException(status_code=404, detail="评测记录不存在")
     return _run_payload(row, include_results=True)
+
+
+# --------------------------------------------------------------------------- #
+# answer-level evaluation runs (LLM judge, stateless with respect to chat)
+# --------------------------------------------------------------------------- #
+@router.post("/datasets/{dataset_id}/answer-runs", response_model=AnswerRunOut, status_code=202)
+def create_answer_run(
+    dataset_id: str, payload: AnswerRunCreate, background: BackgroundTasks
+) -> dict:
+    dataset = _get_dataset(dataset_id)
+    if not get_settings().llm_base_url:
+        raise HTTPException(status_code=400, detail="未配置 LLM，无法进行答案评测")
+    run_id = uuid.uuid4().hex
+    config = {"limit": payload.limit, "top_k": payload.top_k, "mode": payload.mode}
+    db.execute(
+        "INSERT INTO answer_eval_runs"
+        " (id, dataset_id, kb_id, status, config, metrics, results, refusals, case_count, created_at)"
+        " VALUES (?, ?, ?, 'pending', ?, '{}', '[]', '[]', 0, ?)",
+        (run_id, dataset_id, dataset["kb_id"], json.dumps(config), db.now()),
+    )
+    background.add_task(answer_eval.execute_answer_run, run_id)
+    return _answer_run_payload(
+        db.query_one("SELECT * FROM answer_eval_runs WHERE id = ?", (run_id,))
+    )
+
+
+@router.get("/answer-runs", response_model=list[AnswerRunOut])
+def list_answer_runs(dataset_id: str | None = Query(default=None)) -> list[dict]:
+    if dataset_id:
+        rows = db.query_all(
+            "SELECT * FROM answer_eval_runs WHERE dataset_id = ?"
+            " ORDER BY created_at DESC, rowid DESC",
+            (dataset_id,),
+        )
+    else:
+        rows = db.query_all(
+            "SELECT * FROM answer_eval_runs ORDER BY created_at DESC, rowid DESC"
+        )
+    return [_answer_run_payload(row) for row in rows]
+
+
+@router.get("/answer-runs/{run_id}", response_model=AnswerRunOut)
+def get_answer_run(run_id: str) -> dict:
+    row = db.query_one("SELECT * FROM answer_eval_runs WHERE id = ?", (run_id,))
+    if row is None:
+        raise HTTPException(status_code=404, detail="答案评测记录不存在")
+    return _answer_run_payload(row, include_results=True)

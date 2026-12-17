@@ -200,6 +200,27 @@ class RunOut(BaseModel):
     results: list[CaseResult] | None = None
 
 
+class AnswerRunCreate(BaseModel):
+    limit: int | None = Field(default=None, ge=1, le=200)
+    top_k: int = Field(default=5, ge=1, le=20)
+    mode: RetrievalMode = "hybrid"
+
+
+class AnswerRunOut(BaseModel):
+    id: str
+    dataset_id: str
+    kb_id: str
+    status: Literal["pending", "running", "done", "failed"]
+    config: dict[str, Any] = Field(default_factory=dict)
+    metrics: dict[str, float] = Field(default_factory=dict)
+    error: str | None = None
+    created_at: str
+    finished_at: str | None = None
+    case_count: int = 0
+    results: list[dict[str, Any]] | None = None
+    refusals: list[dict[str, Any]] | None = None
+
+
 # --------------------------------------------------------------------------- #
 # answer generation (retrieval + LLM)
 # --------------------------------------------------------------------------- #

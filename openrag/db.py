@@ -106,6 +106,22 @@ CREATE TABLE IF NOT EXISTS eval_runs (
 );
 CREATE INDEX IF NOT EXISTS idx_runs_dataset ON eval_runs(dataset_id, created_at DESC);
 
+CREATE TABLE IF NOT EXISTS answer_eval_runs (
+    id            TEXT PRIMARY KEY,
+    dataset_id    TEXT NOT NULL REFERENCES eval_datasets(id) ON DELETE CASCADE,
+    kb_id         TEXT NOT NULL,
+    status        TEXT NOT NULL DEFAULT 'pending',
+    config        TEXT NOT NULL DEFAULT '{}',
+    metrics       TEXT NOT NULL DEFAULT '{}',
+    results       TEXT NOT NULL DEFAULT '[]',
+    refusals      TEXT NOT NULL DEFAULT '[]',
+    case_count    INTEGER NOT NULL DEFAULT 0,
+    error         TEXT,
+    created_at    TEXT NOT NULL,
+    finished_at   TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_answer_runs_dataset ON answer_eval_runs(dataset_id, created_at DESC);
+
 CREATE TABLE IF NOT EXISTS eval_results (
     id            TEXT PRIMARY KEY,
     run_id        TEXT NOT NULL REFERENCES eval_runs(id) ON DELETE CASCADE,

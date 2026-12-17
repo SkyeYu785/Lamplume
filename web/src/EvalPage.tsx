@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { api } from './api';
 import type {
+  AnswerRun,
+  AnswerRunRefusal,
+  AnswerRunResult,
   Config,
   Dataset,
   DocumentOut,
@@ -493,8 +496,187 @@ function RunDetail({ run }: { run: EvalRun | null }) {
   );
 }
 
+function AnswerRunDetail({ run }: { run: AnswerRun | null }) {
+  if (!run) {
+    return (
+      <div className="card section">
+        <p className="faint" style={{ fontSize: 12.5 }}>
+          运行一次答案评测，或在上方选择历史记录查看详情。
+        </p>
+      </div>
+    );
+  }
+  if (run.status === 'pending' || run.status === 'running') {
+    return (
+      <div className="card section">
+        <div className="row">
+          <StatusPill status={run.status} />
+          <span className="muted">
+            正在对 {run.case_count || run.config?.limit || '…'} 条用例执行回答与 LLM 评审
+          </span>
+        </div>
+        <div className="skeleton" style={{ marginTop: 14, width: '70%' }} />
+        <div className="skeleton" style={{ marginTop: 8, width: '40%' }} />
+      </div>
+    );
+  }
+  if (run.status === 'failed') {
+    return (
+      <div className="card section">
+        <div className="row">
+          <StatusPill status="failed" />
+          <span className="muted">答案评测失败</span>
+        </div>
+        <p className="err-text" style={{ marginTop: 8, fontSize: 12.5 }}>
+          {run.error || '未知错误'}
+        </p>
+      </div>
+    );
+  }
+
+  const metrics = run.metrics || {};
+  const answerableCount = Number(metrics.answerable_cases ?? 0);
+  const noAnswerCount = Number(metrics.no_answer_cases ?? 0);
+  const results = (run.results || []) as AnswerRunResult[];
+  const refusals = (run.refusals || []) as AnswerRunRefusal[];
+  const scope = `${run.config?.mode ?? 'hybrid'} · Top ${run.config?.top_k ?? 5} · ${
+    metrics.cases ?? 0
+  } 条用例${run.config?.limit ? `（前 ${run.config.limit} 条）` : ''}`;
+
+  return (
+    <>
+      <div className="card section">
+        <div className="section-head">
+          <h3>答案评测结果</h3>
+          <span className="muted">{scope}</span>
+        </div>
+        <div className="metric-grid">
+          <MetricCard
+            label="答案正确率"
+            value={answerableCount > 0 ? fmtPct(metrics.answer_correctness) : '—'}
+            sub={`${answerableCount} 条可答案用例`}
+          />
+          <MetricCard
+            label="忠实度"
+            value={answerableCount > 0 ? fmtPct(metrics.faithfulness) : '—'}
+            sub="回答事实可在资料中找到"
+          />
+          <MetricCard
+            label="引用率"
+            value={answerableCount > 0 ? fmtPct(metrics.citation_rate) : '—'}
+            sub="给出有效引用编号"
+          />
+          <MetricCard
+            label="拒答准确率"
+            value={noAnswerCount > 0 ? fmtPct(metrics.refusal_accuracy) : '—'}
+            sub={`${noAnswerCount} 条无答案用例`}
+          />
+          <MetricCard
+            label="可答案用例误拒"
+            value={String(metrics.refused_answerable ?? 0)}
+            sub="模型拒答的可答案用例"
+          />
+          <MetricCard
+            label="P95 延迟"
+            value={`${Math.round(metrics.latency_p95 ?? 0)} ms`}
+            sub={`P50 ${Math.round(metrics.latency_p50 ?? 0)} ms`}
+          />
+        </div>
+        {answerableCount > 0 && Number(metrics.faithfulness) < 1 ? (
+          <div className="notice">部分回答存在未被资料支持的事实或引用问题，建议检查逐条结果。</div>
+        ) : null}
+      </div>
+
+      <div className="card section">
+        <div className="section-head">
+          <h3>逐条答案结果</h3>
+          <span className="muted">点击用例展开标准答案、模型回答与评审理由</span>
+        </div>
+        <div className="search-body scroll-area eval-results" style={{ marginTop: 0, gap: 8 }}>
+          {results.length ? (
+            results.map((item, index) => {
+              const correct = Number(item.correct) >= 1;
+              const faithful = Number(item.faithful) >= 1;
+              const cited = Number(item.cited) >= 1;
+              return (
+                <details className="case-result" key={`${item.question}-${index}`}>
+                  <summary>
+                    <span className="case-q">{item.question}</span>
+                    <span className="case-metrics">
+                      <span className={`mini-metric ${correct ? 'good' : 'bad'}`}>
+                        {correct ? '正确' : '不正确'}
+                      </span>
+                      <span className={`mini-metric ${faithful ? 'good' : 'bad'}`}>
+                        忠实 {faithful ? '1' : '0'}
+                      </span>
+                      <span className={`mini-metric ${cited ? 'good' : 'bad'}`}>
+                        引用 {cited ? '1' : '0'}
+                      </span>
+                      {item.refused ? <span className="mini-metric bad">拒答</span> : null}
+                      <span className="mini-metric">{Math.round(item.latency_ms ?? 0)} ms</span>
+                    </span>
+                  </summary>
+                  <div className="case-hits">
+                    <div className="case-hit">
+                      <div className="meta">
+                        <span>标准答案</span>
+                      </div>
+                      <div>{item.expected || '（未提供）'}</div>
+                    </div>
+                    <div className={`case-hit ${correct ? 'relevant' : ''}`}>
+                      <div className="meta">
+                        <span>模型回答</span>
+                        <span>
+                          引用{' '}
+                          {item.citations?.length
+                            ? item.citations.map((value) => `[${value}]`).join(' ')
+                            : '—'}
+                        </span>
+                        <span>评审：{item.reason || '—'}</span>
+                      </div>
+                      <div>{item.answer}</div>
+                    </div>
+                  </div>
+                </details>
+              );
+            })
+          ) : (
+            <p className="faint">没有可答案用例</p>
+          )}
+          {refusals.map((item, index) => {
+            const ok = Number(item.refusal_correct) >= 1;
+            return (
+              <details className="case-result" key={`refusal-${index}`}>
+                <summary>
+                  <span className="case-q">{item.question}</span>
+                  <span className="case-metrics">
+                    <span className={`mini-metric ${ok ? 'good' : 'bad'}`}>
+                      {ok ? '拒答正确' : '未拒答'}
+                    </span>
+                    <span className={`mini-metric ${item.refused ? 'good' : 'bad'}`}>
+                      {item.refused ? '已拒答' : '误答'}
+                    </span>
+                    <span className="mini-metric">{Math.round(item.latency_ms ?? 0)} ms</span>
+                  </span>
+                </summary>
+                <div className="case-hits">
+                  <div className={`case-hit ${ok ? 'relevant' : ''}`}>
+                    <div className="meta">
+                      <span>无答案用例</span>
+                    </div>
+                    <div>{item.answer}</div>
+                  </div>
+                </div>
+              </details>
+            );
+          })}
+        </div>
+      </div>
+    </>
+  );
+}
+
 export default function EvalPage({ config }: { config: Config }) {
-  void config;
   const toast = useToast();
   const { confirm, dialog } = useConfirm();
   const [kbs, setKbs] = useState<KnowledgeBase[]>([]);
@@ -503,6 +685,8 @@ export default function EvalPage({ config }: { config: Config }) {
   const [cases, setCases] = useState<EvalCase[]>([]);
   const [runs, setRuns] = useState<EvalRun[]>([]);
   const [selectedRun, setSelectedRun] = useState<EvalRun | null>(null);
+  const [answerRuns, setAnswerRuns] = useState<AnswerRun[]>([]);
+  const [selectedAnswerRun, setSelectedAnswerRun] = useState<AnswerRun | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [datasetLoading, setDatasetLoading] = useState(false);
@@ -513,6 +697,10 @@ export default function EvalPage({ config }: { config: Config }) {
   const [runRerank, setRunRerank] = useState(true);
   const [runCompareRerank, setRunCompareRerank] = useState(false);
   const [startingRun, setStartingRun] = useState(false);
+  const [answerTopK, setAnswerTopK] = useState('5');
+  const [answerMode, setAnswerMode] = useState<RetrievalMode>('hybrid');
+  const [answerLimit, setAnswerLimit] = useState('');
+  const [startingAnswerRun, setStartingAnswerRun] = useState(false);
 
   const refreshDatasets = useCallback(async (): Promise<Dataset[]> => {
     try {
@@ -553,21 +741,32 @@ export default function EvalPage({ config }: { config: Config }) {
     setCases([]);
     setRuns([]);
     setSelectedRun(null);
+    setAnswerRuns([]);
+    setSelectedAnswerRun(null);
     if (!datasetId) return;
     let cancelled = false;
     setDatasetLoading(true);
     Promise.all([
       api<EvalCase[]>(`/eval/datasets/${datasetId}/cases`),
       api<EvalRun[]>(`/eval/runs?dataset_id=${encodeURIComponent(datasetId)}`),
+      api<AnswerRun[]>(`/eval/answer-runs?dataset_id=${encodeURIComponent(datasetId)}`),
     ])
-      .then(([caseItems, runItems]) => {
+      .then(([caseItems, runItems, answerRunItems]) => {
         if (cancelled) return;
         setCases(caseItems);
         setRuns(runItems);
+        setAnswerRuns(answerRunItems);
         if (runItems.length) {
           api<EvalRun>(`/eval/runs/${runItems[0].id}`)
             .then((run) => {
               if (!cancelled) setSelectedRun(run);
+            })
+            .catch(() => undefined);
+        }
+        if (answerRunItems.length) {
+          api<AnswerRun>(`/eval/answer-runs/${answerRunItems[0].id}`)
+            .then((run) => {
+              if (!cancelled) setSelectedAnswerRun(run);
             })
             .catch(() => undefined);
         }
@@ -602,12 +801,40 @@ export default function EvalPage({ config }: { config: Config }) {
     return () => window.clearTimeout(timer);
   }, [selectedRun, toast]);
 
+  useEffect(() => {
+    if (!selectedAnswerRun || !['pending', 'running'].includes(selectedAnswerRun.status)) return;
+    const runId = selectedAnswerRun.id;
+    const timer = window.setTimeout(async () => {
+      try {
+        const run = await api<AnswerRun>(`/eval/answer-runs/${runId}`);
+        setSelectedAnswerRun((current) => (current?.id === runId ? run : current));
+        setAnswerRuns((current) =>
+          current.map((item) =>
+            item.id === runId ? { ...item, ...run, results: null, refusals: null } : item,
+          ),
+        );
+      } catch (error) {
+        toast(error instanceof Error ? error.message : String(error), 'err');
+      }
+    }, 800);
+    return () => window.clearTimeout(timer);
+  }, [selectedAnswerRun, toast]);
+
   const dataset = datasets.find((item) => item.id === datasetId) ?? null;
 
   const openRun = async (runId: string) => {
     try {
       const run = await api<EvalRun>(`/eval/runs/${runId}`);
       setSelectedRun(run);
+    } catch (error) {
+      toast(error instanceof Error ? error.message : String(error), 'err');
+    }
+  };
+
+  const openAnswerRun = async (runId: string) => {
+    try {
+      const run = await api<AnswerRun>(`/eval/answer-runs/${runId}`);
+      setSelectedAnswerRun(run);
     } catch (error) {
       toast(error instanceof Error ? error.message : String(error), 'err');
     }
@@ -634,6 +861,7 @@ export default function EvalPage({ config }: { config: Config }) {
       setDatasets(remaining);
       setDatasetId(remaining[0]?.id ?? null);
       setSelectedRun(null);
+      setSelectedAnswerRun(null);
       toast('评测集已删除', 'ok');
     } catch (error) {
       toast(error instanceof Error ? error.message : String(error), 'err');
@@ -676,6 +904,34 @@ export default function EvalPage({ config }: { config: Config }) {
       toast(error instanceof Error ? error.message : String(error), 'err');
     } finally {
       setStartingRun(false);
+    }
+  };
+
+  const startAnswerRun = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!datasetId || !cases.length || !config.answer) return;
+    const rawLimit = answerLimit.trim();
+    const parsedLimit = rawLimit ? Number(rawLimit) : null;
+    if (parsedLimit !== null && (!Number.isInteger(parsedLimit) || parsedLimit < 1 || parsedLimit > 200)) {
+      toast('最大用例数需为 1–200 的整数，留空表示全部', 'warn');
+      return;
+    }
+    setStartingAnswerRun(true);
+    try {
+      const run = await api<AnswerRun>(`/eval/datasets/${datasetId}/answer-runs`, {
+        method: 'POST',
+        json: {
+          limit: parsedLimit,
+          top_k: Number(answerTopK),
+          mode: answerMode,
+        },
+      });
+      setAnswerRuns((current) => [run, ...current.filter((item) => item.id !== run.id)]);
+      setSelectedAnswerRun(run);
+    } catch (error) {
+      toast(error instanceof Error ? error.message : String(error), 'err');
+    } finally {
+      setStartingAnswerRun(false);
     }
   };
 
@@ -975,6 +1231,108 @@ export default function EvalPage({ config }: { config: Config }) {
 
               <div id="run-detail">
                 <RunDetail run={selectedRun} />
+              </div>
+
+              <div className="card section">
+                <div className="section-head">
+                  <h3>答案评测（LLM judge）</h3>
+                  <span className="muted">
+                    调用无状态回答生成与 LLM judge，评估正确率、忠实度、引用与拒答
+                  </span>
+                </div>
+                <form className="inline-form run-form" onSubmit={startAnswerRun}>
+                  <div className="run-controls">
+                    <input
+                      type="number"
+                      min={1}
+                      max={200}
+                      value={answerLimit}
+                      onChange={(event) => setAnswerLimit(event.target.value)}
+                      placeholder="全部用例"
+                      title="最大用例数（可选，留空表示全部）"
+                      aria-label="最大用例数"
+                      style={{ width: 120 }}
+                    />
+                    <Select
+                      value={answerTopK}
+                      onChange={setAnswerTopK}
+                      options={[
+                        { value: '3', label: 'Top 3' },
+                        { value: '5', label: 'Top 5' },
+                        { value: '10', label: 'Top 10' },
+                      ]}
+                      title="每次检索返回的结果数量"
+                    />
+                    <Select
+                      value={answerMode}
+                      onChange={(value) => setAnswerMode(value as RetrievalMode)}
+                      options={[
+                        { value: 'hybrid', label: '混合检索' },
+                        { value: 'vector', label: '向量检索' },
+                        { value: 'keyword', label: '关键词检索' },
+                      ]}
+                      title="检索模式"
+                    />
+                  </div>
+                  <div className="run-actions">
+                    {!config.answer ? (
+                      <span className="faint" style={{ fontSize: 12 }}>
+                        未配置 LLM
+                      </span>
+                    ) : !cases.length ? (
+                      <span className="faint" style={{ fontSize: 12 }}>
+                        先添加至少一条用例
+                      </span>
+                    ) : null}
+                    <button
+                      type="submit"
+                      className="btn primary"
+                      disabled={!config.answer || !cases.length || startingAnswerRun}
+                    >
+                      {startingAnswerRun ? '创建中…' : '运行答案评测'}
+                    </button>
+                  </div>
+                </form>
+                <div className="divider" style={{ margin: '16px 0' }} />
+                <div className="run-list scroll-area eval-runs">
+                  {!answerRuns.length ? (
+                    <p className="faint" style={{ fontSize: 12.5 }}>
+                      还没有答案评测记录
+                    </p>
+                  ) : (
+                    answerRuns.map((run) => {
+                      const metrics = run.metrics || {};
+                      const answerable = Number(metrics.answerable_cases ?? 0);
+                      const score =
+                        typeof metrics.answer_correctness === 'number' && answerable > 0
+                          ? `正确率 ${fmtPct(metrics.answer_correctness)}`
+                          : '';
+                      return (
+                        <button
+                          type="button"
+                          key={run.id}
+                          className={`run-item ${selectedAnswerRun?.id === run.id ? 'active' : ''}`}
+                          onClick={() => void openAnswerRun(run.id)}
+                        >
+                          <span className="run-main">
+                            <span className="run-title">
+                              {fmtTime(run.created_at)} · {run.config?.mode ?? 'hybrid'} · Top{' '}
+                              {run.config?.top_k ?? 5}
+                              {run.config?.limit ? ` · 前 ${run.config.limit} 条` : ''}
+                            </span>
+                            <span className="run-sub">{run.case_count ?? 0} 条用例</span>
+                          </span>
+                          {score ? <span className="run-score">{score}</span> : null}
+                          <StatusPill status={run.status} />
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+
+              <div id="answer-run-detail">
+                <AnswerRunDetail run={selectedAnswerRun} />
               </div>
             </>
           )}

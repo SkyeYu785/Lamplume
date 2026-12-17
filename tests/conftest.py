@@ -34,6 +34,7 @@ from openrag.main import app  # noqa: E402
 
 TABLES = (
     "messages",
+    "answer_eval_runs",
     "eval_results",
     "eval_runs",
     "eval_cases",

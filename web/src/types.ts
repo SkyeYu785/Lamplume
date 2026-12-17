@@ -237,3 +237,45 @@ export type EvalRun = {
   case_count: number;
   results: EvalResult[] | null;
 };
+
+export type AnswerRunConfig = {
+  limit?: number | null;
+  top_k?: number;
+  mode?: RetrievalMode;
+};
+
+export type AnswerRunResult = {
+  question: string;
+  answer: string;
+  expected: string;
+  correct: number;
+  faithful: number;
+  cited: number;
+  reason: string;
+  citations: number[];
+  latency_ms?: number;
+  refused?: boolean;
+};
+
+export type AnswerRunRefusal = {
+  question: string;
+  refused: boolean;
+  refusal_correct: number;
+  answer: string;
+  latency_ms?: number;
+};
+
+export type AnswerRun = {
+  id: string;
+  dataset_id: string;
+  kb_id: string;
+  status: 'pending' | 'running' | 'done' | 'failed';
+  config: AnswerRunConfig;
+  metrics: Record<string, number>;
+  error: string | null;
+  created_at: string;
+  finished_at: string | null;
+  case_count: number;
+  results: AnswerRunResult[] | null;
+  refusals: AnswerRunRefusal[] | null;
+};

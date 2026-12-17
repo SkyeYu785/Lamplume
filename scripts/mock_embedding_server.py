@@ -114,6 +114,17 @@ class Handler(BaseHTTPRequestHandler):
         if path in {"/v1/chat/completions", "/chat/completions"}:
             messages = payload.get("messages", [])
             user_text = messages[-1].get("content", "") if messages else ""
+            system_text = messages[0].get("content", "") if messages else ""
+            if "RAG 答案评审员" in system_text:
+                content = json.dumps(
+                    {"correct": 1, "faithful": 1, "cited": 1, "reason": "mock judge"},
+                    ensure_ascii=False,
+                )
+            elif "检索查询改写助手" in system_text:
+                match = re.search(r"当前问题：(.+)", user_text)
+                content = match.group(1).strip() if match else user_text[:120]
+            else:
+                content = f"mock answer: {user_text[:120]}"
             self._json(
                 200,
                 {
@@ -122,7 +133,7 @@ class Handler(BaseHTTPRequestHandler):
                     "choices": [
                         {
                             "index": 0,
-                            "message": {"role": "assistant", "content": f"mock answer: {user_text[:120]}"},
+                            "message": {"role": "assistant", "content": content},
                             "finish_reason": "stop",
                         }
                     ],
