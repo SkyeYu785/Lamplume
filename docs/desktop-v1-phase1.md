@@ -126,5 +126,5 @@ Phase 1 新增 `tests/test_phase1.py`，覆盖：
 - 启动补写是同步执行的；若大量文档缺失 Chroma 向量，启动就绪时间会随补写量增加，后续可考虑后台任务与进度状态。
 - `pending` / `processing` 文档在进程异常退出后的自动恢复尚未实现（当前只自动处理 `indexed` 与向量缺失的 `ready` 文档；用户可对失败/中断文档执行重解析）。
 - 查询改写与回答共用同一份 LLM 配置；未配置 LLM 时会话接口返回 503（与 `/v1/answer` 一致）。
-- API Key 仍暂存桌面本地 JSON 配置，Phase 4 切换 Windows 凭据库。
+- API Key 已迁移到 Windows Credential Manager，见 [`desktop-v1-phase4.md`](desktop-v1-phase4.md)。
 - 仅支持 Windows x64；LAN 默认关闭；无代码签名、鉴权、多租户；不做流式输出。

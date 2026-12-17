@@ -208,7 +208,7 @@ function App() {
           <span className="logo" aria-hidden="true">◈</span>
           <div>
             <strong>open-rag</strong>
-            <span>本地 RAG 引擎 · 桌面启动器（Phase 0）</span>
+            <span>本地 RAG 引擎 · Windows 桌面版</span>
           </div>
         </div>
         <span className={`pill ${state}`}>
@@ -321,7 +321,7 @@ function App() {
             <div className="card-head">
               <div>
                 <h2>外部模型 API</h2>
-                <p className="muted">不内置模型权重，密钥只通过环境变量传给本地服务</p>
+                <p className="muted">不内置模型权重；API Key 保存在 Windows 凭据库，仅通过环境变量传给本地服务</p>
               </div>
               <button className="ghost small" type="button" onClick={save}>
                 保存配置
@@ -441,8 +441,8 @@ function App() {
 
             {testOutput && <pre className="test-output">{testOutput}</pre>}
             <p className="hint warn">
-              Phase 0 技术验证：Phase 0 默认填入 mock 服务地址（127.0.0.1:18081），API Key
-              暂存于本地 config.json；正式版会改用系统凭据库并在未配置 embedding 时禁止启动。
+              API Key 保存在 Windows 凭据管理器，不写入 <code>config.json</code>；未配置 embedding
+              时无法启动。修改任何配置后需要重启服务生效。
             </p>
           </section>
         </form>

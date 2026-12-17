@@ -71,5 +71,5 @@ Phase 2 将 Phase 0 的最小 React 占位页替换为完整的 Vite + React 控
 
 - 答案级评测（LLM judge）已在 Phase 3 接入 Web 评测页面与 API，见 [`desktop-v1-phase3.md`](desktop-v1-phase3.md)。
 - 未做流式问答（V1 明确暂不需要）。
-- API Key 仍暂存桌面本地 JSON 配置，后续切换到 Windows 凭据库。
+- API Key 已迁移到 Windows Credential Manager，见 [`desktop-v1-phase4.md`](desktop-v1-phase4.md)。
 - 仅 Windows x64；不做代码签名、鉴权、多租户。

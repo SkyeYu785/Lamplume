@@ -1,0 +1,148 @@
+//! Windows Credential Manager wrapper for provider API keys.
+//!
+//! Keys are stored as generic credentials (persisted for the current Windows
+//! user/machine) and never serialized into ``config.json``.  The Python
+//! service only receives them through environment variables at launch.
+
+pub const TARGET_EMBEDDING: &str = "open-rag.desktop/embedding-api-key";
+pub const TARGET_RERANK: &str = "open-rag.desktop/rerank-api-key";
+pub const TARGET_LLM: &str = "open-rag.desktop/llm-api-key";
+
+#[cfg(windows)]
+mod imp {
+    use std::ffi::c_void;
+    use std::ptr::null_mut;
+    use std::slice;
+
+    use windows_sys::Win32::Foundation::{GetLastError, ERROR_NOT_FOUND};
+    use windows_sys::Win32::Security::Credentials::{
+        CredDeleteW, CredFree, CredReadW, CredWriteW, CREDENTIALW, CRED_PERSIST_LOCAL_MACHINE,
+        CRED_TYPE_GENERIC,
+    };
+
+    fn wide(value: &str) -> Vec<u16> {
+        value.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    fn last_error(context: &str, code: u32) -> String {
+        format!(
+            "{}（错误码 {}：{}）",
+            context,
+            code,
+            std::io::Error::from_raw_os_error(code as i32)
+        )
+    }
+
+    pub fn load_secret(target: &str) -> Result<Option<String>, String> {
+        let target_wide = wide(target);
+        let mut credential: *mut CREDENTIALW = null_mut();
+        let ok = unsafe { CredReadW(target_wide.as_ptr(), CRED_TYPE_GENERIC, 0, &mut credential) };
+        if ok == 0 {
+            let code = unsafe { GetLastError() };
+            if code == ERROR_NOT_FOUND {
+                return Ok(None);
+            }
+            return Err(last_error("无法读取 Windows 凭据库", code));
+        }
+        if credential.is_null() {
+            return Ok(None);
+        }
+        let value = unsafe {
+            let credential_ref = &*credential;
+            let blob = if credential_ref.CredentialBlobSize > 0
+                && !credential_ref.CredentialBlob.is_null()
+            {
+                slice::from_raw_parts(
+                    credential_ref.CredentialBlob,
+                    credential_ref.CredentialBlobSize as usize,
+                )
+                .to_vec()
+            } else {
+                Vec::new()
+            };
+            CredFree(credential as *const c_void);
+            blob
+        };
+        let text = String::from_utf8(value)
+            .map_err(|_| "Windows 凭据库中的 API Key 不是有效的 UTF-8".to_string())?;
+        if text.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(text))
+        }
+    }
+
+    pub fn store_secret(target: &str, value: &str) -> Result<(), String> {
+        let value = value.trim();
+        if value.is_empty() {
+            return delete_secret(target);
+        }
+        let target_wide = wide(target);
+        let mut username = wide("open-rag");
+        let mut blob = value.as_bytes().to_vec();
+        let mut credential: CREDENTIALW = unsafe { std::mem::zeroed() };
+        credential.Type = CRED_TYPE_GENERIC;
+        credential.TargetName = target_wide.as_ptr() as *mut u16;
+        credential.CredentialBlobSize = blob.len() as u32;
+        credential.CredentialBlob = blob.as_mut_ptr();
+        credential.Persist = CRED_PERSIST_LOCAL_MACHINE;
+        credential.UserName = username.as_mut_ptr();
+        credential.Comment = null_mut();
+        let ok = unsafe { CredWriteW(&credential, 0) };
+        if ok == 0 {
+            let code = unsafe { GetLastError() };
+            return Err(last_error("无法写入 Windows 凭据库", code));
+        }
+        Ok(())
+    }
+
+    pub fn delete_secret(target: &str) -> Result<(), String> {
+        let target_wide = wide(target);
+        let ok = unsafe { CredDeleteW(target_wide.as_ptr(), CRED_TYPE_GENERIC, 0) };
+        if ok == 0 {
+            let code = unsafe { GetLastError() };
+            if code == ERROR_NOT_FOUND {
+                return Ok(());
+            }
+            return Err(last_error("无法删除 Windows 凭据库中的条目", code));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(not(windows))]
+mod imp {
+    pub fn load_secret(_target: &str) -> Result<Option<String>, String> {
+        Err("系统凭据库仅支持 Windows".into())
+    }
+
+    pub fn store_secret(_target: &str, _value: &str) -> Result<(), String> {
+        Err("系统凭据库仅支持 Windows".into())
+    }
+
+    pub fn delete_secret(_target: &str) -> Result<(), String> {
+        Err("系统凭据库仅支持 Windows".into())
+    }
+}
+
+#[allow(unused_imports)]
+pub use imp::{delete_secret, load_secret, store_secret};
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn credential_roundtrip() {
+        let target = format!("open-rag.desktop/test/{}", std::process::id());
+        store_secret(&target, "secret-123").expect("store secret");
+        assert_eq!(load_secret(&target).expect("load secret").as_deref(), Some("secret-123"));
+
+        store_secret(&target, "updated").expect("update secret");
+        assert_eq!(load_secret(&target).expect("load updated").as_deref(), Some("updated"));
+
+        store_secret(&target, "").expect("clear secret");
+        assert_eq!(load_secret(&target).expect("load cleared"), None);
+        delete_secret(&target).expect("delete is idempotent");
+    }
+}

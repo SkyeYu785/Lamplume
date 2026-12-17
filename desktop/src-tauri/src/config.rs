@@ -1,10 +1,10 @@
 use serde::{Deserialize, Serialize};
 
-/// Desktop configuration for the Phase 0 launcher.
+/// Desktop configuration.
 ///
-/// Phase 0 stores API keys in the JSON config file for convenience.  Phase 4
-/// replaces this with the Windows credential store; the Python process only
-/// ever receives the keys through environment variables.
+/// Non-secret settings live in ``config.json``.  API keys are stored in the
+/// Windows Credential Manager (see ``secrets.rs``) and only ever reach the
+/// Python service through environment variables at launch.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
@@ -27,19 +27,18 @@ pub struct AppConfig {
 
 impl Default for AppConfig {
     fn default() -> Self {
-        // Phase 0 spike defaults point at scripts/mock_embedding_server.py.
-        // Real users replace these with their own OpenAI-compatible services.
+        // V1 ships no model weights; providers must be configured explicitly.
         Self {
-            embedding_base_url: "http://127.0.0.1:18081/v1".into(),
-            embedding_model: "mock-embedding".into(),
+            embedding_base_url: String::new(),
+            embedding_model: String::new(),
             embedding_api_key: String::new(),
-            rerank_enabled: true,
-            rerank_base_url: "http://127.0.0.1:18081/v1".into(),
+            rerank_enabled: false,
+            rerank_base_url: String::new(),
             rerank_path: "/rerank".into(),
-            rerank_model: "mock-rerank".into(),
+            rerank_model: String::new(),
             rerank_api_key: String::new(),
-            llm_base_url: "http://127.0.0.1:18081/v1".into(),
-            llm_model: "mock-llm".into(),
+            llm_base_url: String::new(),
+            llm_model: String::new(),
             llm_api_key: String::new(),
             enable_kb_console: true,
             enable_eval_console: true,
@@ -49,6 +48,15 @@ impl Default for AppConfig {
 }
 
 impl AppConfig {
+    /// Copy safe to serialize into ``config.json`` (API keys removed).
+    pub fn without_secrets(&self) -> Self {
+        let mut copy = self.clone();
+        copy.embedding_api_key.clear();
+        copy.rerank_api_key.clear();
+        copy.llm_api_key.clear();
+        copy
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         if self.embedding_base_url.trim().is_empty() || self.embedding_model.trim().is_empty() {
             return Err("未配置 embedding：请填写 Base URL 与模型名后再启动".into());
@@ -66,6 +74,38 @@ impl AppConfig {
         if !self.llm_base_url.trim().is_empty() && !self.llm_base_url.trim().starts_with("http") {
             return Err("LLM Base URL 必须以 http:// 或 https:// 开头".into());
         }
+        if !self.llm_base_url.trim().is_empty() && self.llm_model.trim().is_empty() {
+            return Err("配置 LLM 时请填写模型名".into());
+        }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AppConfig;
+
+    #[test]
+    fn without_secrets_removes_all_api_keys() {
+        let config = AppConfig {
+            embedding_api_key: "embed".into(),
+            rerank_api_key: "rerank".into(),
+            llm_api_key: "llm".into(),
+            ..AppConfig::default()
+        };
+        let safe = config.without_secrets();
+        assert!(safe.embedding_api_key.is_empty());
+        assert!(safe.rerank_api_key.is_empty());
+        assert!(safe.llm_api_key.is_empty());
+        assert!(!config.embedding_api_key.is_empty());
+    }
+
+    #[test]
+    fn default_config_requires_embedding() {
+        let mut config = AppConfig::default();
+        assert!(config.validate().is_err());
+        config.embedding_base_url = "http://127.0.0.1:11434/v1".into();
+        config.embedding_model = "bge-m3".into();
+        assert!(config.validate().is_ok());
     }
 }

@@ -78,5 +78,5 @@ Phase 3 将原先只能通过 `scripts/answer_eval.py` 运行的答案级评测�
 
 - 答案评测依赖 LLM 配置；未配置时评测入口禁用。
 - 答案评测未包含重跑单条失败用例或导出报告按钮（可通过 API 列表与详情获取结果；CLI 仍支持 `--report` 导出）。
-- API Key 仍暂存桌面本地 JSON 配置，后续切换到 Windows 凭据库。
+- API Key 已迁移到 Windows Credential Manager，见 [`desktop-v1-phase4.md`](desktop-v1-phase4.md)。
 - 仅 Windows x64；不做代码签名、鉴权、多租户；暂不做流式问答。

@@ -1,6 +1,7 @@
 mod config;
 mod http;
 mod job;
+mod secrets;
 mod service;
 
 use std::fs;
@@ -10,6 +11,7 @@ use std::time::Duration;
 use tauri::{AppHandle, Manager, RunEvent, State};
 
 use config::AppConfig;
+use secrets::{TARGET_EMBEDDING, TARGET_LLM, TARGET_RERANK};
 use service::{service_request, ServiceManager, ServiceSnapshot};
 
 fn config_path(app: &AppHandle) -> Result<PathBuf, String> {
@@ -19,13 +21,25 @@ fn config_path(app: &AppHandle) -> Result<PathBuf, String> {
         .map_err(|exc| format!("无法确定配置目录：{exc}"))
 }
 
-fn persist_config(app: &AppHandle, config: &AppConfig) -> Result<(), String> {
+fn write_config_file(app: &AppHandle, config: &AppConfig) -> Result<(), String> {
     let path = config_path(app)?;
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|exc| format!("无法创建配置目录：{exc}"))?;
     }
-    let body = serde_json::to_string_pretty(config).map_err(|exc| exc.to_string())?;
+    // Never write API keys to disk; they belong to the Windows Credential Manager.
+    let safe = config.without_secrets();
+    let body = serde_json::to_string_pretty(&safe).map_err(|exc| exc.to_string())?;
     fs::write(&path, body).map_err(|exc| format!("无法保存配置：{exc}"))
+}
+
+fn persist_config(app: &AppHandle, config: &AppConfig) -> Result<(), String> {
+    secrets::store_secret(TARGET_EMBEDDING, &config.embedding_api_key)
+        .map_err(|exc| format!("保存 embedding API Key 失败：{exc}"))?;
+    secrets::store_secret(TARGET_RERANK, &config.rerank_api_key)
+        .map_err(|exc| format!("保存 rerank API Key 失败：{exc}"))?;
+    secrets::store_secret(TARGET_LLM, &config.llm_api_key)
+        .map_err(|exc| format!("保存 LLM API Key 失败：{exc}"))?;
+    write_config_file(app, config)
 }
 
 #[tauri::command]
@@ -37,6 +51,37 @@ fn load_config(app: AppHandle) -> Result<AppConfig, String> {
         Err(exc) if exc.kind() == std::io::ErrorKind::NotFound => AppConfig::default(),
         Err(exc) => return Err(format!("无法读取配置：{exc}")),
     };
+
+    // Migrate Phase 0-3 keys from config.json into the credential store once.
+    let legacy_embedding = config.embedding_api_key.trim().to_string();
+    let legacy_rerank = config.rerank_api_key.trim().to_string();
+    let legacy_llm = config.llm_api_key.trim().to_string();
+    if !legacy_embedding.is_empty() || !legacy_rerank.is_empty() || !legacy_llm.is_empty() {
+        if !legacy_embedding.is_empty() {
+            secrets::store_secret(TARGET_EMBEDDING, &legacy_embedding)
+                .map_err(|exc| format!("迁移 embedding API Key 失败：{exc}"))?;
+        }
+        if !legacy_rerank.is_empty() {
+            secrets::store_secret(TARGET_RERANK, &legacy_rerank)
+                .map_err(|exc| format!("迁移 rerank API Key 失败：{exc}"))?;
+        }
+        if !legacy_llm.is_empty() {
+            secrets::store_secret(TARGET_LLM, &legacy_llm)
+                .map_err(|exc| format!("迁移 LLM API Key 失败：{exc}"))?;
+        }
+        write_config_file(&app, &config)?;
+    }
+
+    config.embedding_api_key = secrets::load_secret(TARGET_EMBEDDING)
+        .map_err(|exc| format!("读取 embedding API Key 失败：{exc}"))?
+        .unwrap_or_default();
+    config.rerank_api_key = secrets::load_secret(TARGET_RERANK)
+        .map_err(|exc| format!("读取 rerank API Key 失败：{exc}"))?
+        .unwrap_or_default();
+    config.llm_api_key = secrets::load_secret(TARGET_LLM)
+        .map_err(|exc| format!("读取 LLM API Key 失败：{exc}"))?
+        .unwrap_or_default();
+
     if config.data_dir.trim().is_empty() {
         let dir = app
             .path()
