@@ -1,0 +1,20 @@
+{
+  "name": "open-rag",
+  "private": true,
+  "version": "0.1.0",
+  "packageManager": "pnpm@10.33.0",
+  "scripts": {
+    "dev:desktop": "pnpm --filter @openrag/desktop dev",
+    "dev:kb": "pnpm --filter @openrag/kb-web dev",
+    "dev:eval": "pnpm --filter @openrag/eval-web dev",
+    "build": "pnpm --filter @openrag/kb-web build && pnpm --filter @openrag/eval-web build",
+    "build:kb": "pnpm --filter @openrag/kb-web build",
+    "build:eval": "pnpm --filter @openrag/eval-web build",
+    "build:desktop": "pnpm --filter @openrag/desktop build",
+    "preview:kb": "pnpm --filter @openrag/kb-web preview",
+    "preview:eval": "pnpm --filter @openrag/eval-web preview",
+    "runtime:build": "uv run --no-project python apps/backend/scripts/build_runtime.py",
+    "tauri:dev": "pnpm --filter @openrag/desktop tauri:dev",
+    "tauri:build": "pnpm build && pnpm runtime:build && pnpm --filter @openrag/desktop tauri:build"
+  }
+}

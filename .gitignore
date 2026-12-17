@@ -4,14 +4,16 @@ data/
 *.db-wal
 *.db-shm
 uploads/
-.env
 
 # node (only present if a JS scaffold exists in the repo)
 node_modules/
 dist/
-!web/dist/
-web/dist/*
-!web/dist/.gitkeep
+!apps/web-kb/dist/
+!apps/web-eval/dist/
+apps/web-kb/dist/*
+apps/web-eval/dist/*
+!apps/web-kb/dist/.gitkeep
+!apps/web-eval/dist/.gitkeep
 npm-debug.log*
 
 # python
@@ -25,11 +27,12 @@ htmlcov/
 .venv/
 venv/
 
-# desktop build artefacts (runtime/ is produced by scripts/build_runtime.py)
-runtime/*
-!runtime/.gitkeep
-desktop/src-tauri/gen/
-desktop/src-tauri/target/
+# desktop build artefacts (runtime/ is produced by apps/backend/scripts/build_runtime.py)
+apps/desktop/runtime/*
+!apps/desktop/runtime/.gitkeep
+apps/desktop/src-tauri/gen/
+apps/desktop/src-tauri/target/
+.screenshots/
 
 # editors / os
 .idea/

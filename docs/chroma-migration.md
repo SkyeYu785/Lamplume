@@ -64,7 +64,7 @@
 ```bash
 pip install "open-rag[chroma]"
 
-# .env
+# 环境变量
 OPENRAG_VECTOR_STORE=chroma
 OPENRAG_CHROMA_PATH=chroma          # 相对 OPENRAG_DATA_DIR
 OPENRAG_CHROMA_COLLECTION=openrag_chunks

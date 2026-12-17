@@ -27,7 +27,7 @@
 - **去页眉页脚/水印**：跨页重复的短行和页码自动剔除，减少检索噪声
 - **可插拔 embedding**：V1 默认只支持任意 OpenAI 兼容 `/embeddings` 接口（OpenAI、DashScope、DeepSeek、Ollama、vLLM），自动探测真实维度；内置离线 hash 向量仅保留给测试/离线开发
 - **可评测**：每篇文档自动生成评测集，也可手工补充用例；改 chunk 策略 / 换模型后能立刻看到指标变化
-- **两个页面**：知识库管理 + 多轮问答、检索评测；V1 控制台使用 Vite + React 构建（`web/`），桌面安装包内置构建产物，旧版零构建 UI 保留为回退
+- **两个独立前端**：知识库管理 + 多轮问答（`apps/web-kb`，挂载在 `/`）、检索评测（`apps/web-eval`，挂载在 `/eval`），均为 Vite + React 项目，共享 `packages/shared`，桌面安装包内置构建产物
 
 ## 架构
 
@@ -55,7 +55,7 @@
 # 1. 环境（Python 3.10+）
 conda create -n open-rag python=3.12 -y
 conda activate open-rag
-pip install -e ".[dev]"
+pip install -e "./apps/backend[dev]"
 
 # 2. 配置 embedding（V1 仅支持 OpenAI 兼容 /embeddings，未配置时服务拒绝启动）
 export OPENRAG_EMBEDDING_PROVIDER=openai
@@ -69,7 +69,7 @@ python -m openrag
 # → http://127.0.0.1:8000/docs    OpenAPI 文档
 
 # 4.（可选）灌入演示数据：3 篇设备资料 + 1 个评测集
-python scripts/seed_demo.py
+python apps/backend/scripts/seed_demo.py
 ```
 
 macOS / Linux 不使用 conda 时，可用仓库内虚拟环境：
@@ -77,18 +77,20 @@ macOS / Linux 不使用 conda 时，可用仓库内虚拟环境：
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-pip install -e ".[dev]"
-cp .env.example .env    # 离线开发可先把 OPENRAG_EMBEDDING_PROVIDER 改为 hash
+pip install -e "./apps/backend[dev]"
+# 按需导出上面的 OPENRAG_EMBEDDING_* 环境变量后启动
 python -m openrag
 ```
 
-Web 控制台本地开发：
+Web 控制台与桌面配置页本地开发（根目录 pnpm workspace）：
 
 ```bash
-cd web
-npm install
-npm run build    # 构建产物到 web/dist，由后端挂载
-# 或 npm run dev 启动 Vite 开发服务器
+pnpm install
+pnpm build          # 构建产物到 apps/web-kb/dist 与 apps/web-eval/dist，由后端挂载
+# 或分别启动 Vite 开发服务器（默认代理 /v1 到 127.0.0.1:17800）
+pnpm dev:kb         # http://localhost:5173
+pnpm dev:eval       # http://localhost:5174/eval/
+pnpm dev:desktop    # http://localhost:5175（Tauri 配置页）
 ```
 
 ## 桌面应用（Phase 0–4）
@@ -96,16 +98,17 @@ npm run build    # 构建产物到 web/dist，由后端挂载
 桌面版使用 Tauri v2 作为启动器，内置 Python 运行时与嵌入式 Chroma，安装后无需单独安装 Python。桌面配置页负责模型 API 配置、服务启停与状态/日志，Web 控制台由本地服务按两个开关条件挂载；API Key 保存在系统凭据库（Windows 凭据管理器 / macOS 钥匙串），不写入 `config.json`。
 
 ```bash
-# 构建前端与内置 Python 运行时（具体见文档）
-cd web && npm install && npm run build && cd ..
-.venv/bin/python scripts/build_runtime.py --force          # macOS / Linux
-# .venv\Scripts\python.exe scripts\build_runtime.py --force  # Windows
-cd desktop && npm install
-npm run tauri:dev                                          # 本地开发
-# npm run tauri:build                                      # 打包（Windows NSIS / macOS DMG）
+# 首次构建前端与内置 Python 运行时（具体见文档）
+pnpm install && pnpm build
+.venv/bin/python apps/backend/scripts/build_runtime.py              # macOS / Linux（增量）
+# .venv\Scripts\python.exe apps\backend\scripts\build_runtime.py    # Windows（增量）
+pnpm tauri:dev                                                      # 本地开发
+pnpm tauri:build                                                    # 打包（自动构建前端并增量更新 runtime）
 ```
 
-macOS 本地开发可跳过内置运行时构建：启动器会依次回退到仓库 `.venv/bin/python3` 与 PATH 中的 `python3`，也可通过 `OPENRAG_PYTHON=/path/to/python` 指定解释器。桌面启动器默认使用嵌入式 Chroma，开发环境需安装 `pip install -e ".[chroma]"`。
+`build_runtime.py` 默认增量执行：复用已有 `runtime/` 中的 Python 解释器；`pyproject.toml` 未变化时只重新安装本地 `openrag` 包（不重装第三方依赖），依赖变化时才全量重装依赖。需要彻底重建运行时（例如切换 Python 版本或运行时损坏）时再加 `--force`。
+
+本地开发（debug 构建）只使用仓库 `.venv/bin/python3` 与 PATH 中的 `python3`，不会使用 `runtime/`；也可通过 `OPENRAG_PYTHON=/path/to/python` 指定解释器。桌面启动器默认使用嵌入式 Chroma，开发环境需安装 `pip install -e "./apps/backend[chroma]"`。
 
 构建步骤、Phase 0 实测结果与已知限制见 [`docs/desktop-v1-phase0.md`](docs/desktop-v1-phase0.md)；Phase 1 的数据层改造（embedding 强制配置、KB 元数据、入库状态机、Chroma 补写、多轮会话与查询改写）见 [`docs/desktop-v1-phase1.md`](docs/desktop-v1-phase1.md)；Phase 2 的完整 React Web 控制台（知识库管理、多轮问答、检索评测）见 [`docs/desktop-v1-phase2.md`](docs/desktop-v1-phase2.md)；Phase 3 的答案级评测见 [`docs/desktop-v1-phase3.md`](docs/desktop-v1-phase3.md)；Phase 4 的 Windows 凭据库与发布收尾见 [`docs/desktop-v1-phase4.md`](docs/desktop-v1-phase4.md)；发布前剩余事项与后续技术债见 [`docs/desktop-v1-remaining.md`](docs/desktop-v1-remaining.md)。
 
@@ -258,7 +261,7 @@ Web UI 的「多轮问答」页签使用 `/v1/conversations/*` 持久化会话�
 答案级评测（正确率 / 忠实度 / 引用率 / 拒答）用同一模型做 judge，可在「评测」页的运行评测区直接发起，也可用命令行：
 
 ```bash
-python scripts/answer_eval.py --dataset "E-201离心泵手册 · 自动评测集"
+python apps/backend/scripts/answer_eval.py --dataset "E-201离心泵手册 · 自动评测集"
 ```
 
 当前结果与失败分析见 [`docs/answer-eval.md`](docs/answer-eval.md)。
@@ -304,7 +307,7 @@ python scripts/answer_eval.py --dataset "E-201离心泵手册 · 自动评测集
 
 ```bash
 # 一次跑 vector / keyword / hybrid / hybrid+rerank 四组配置
-python scripts/eval_baseline.py --dataset "E-201离心泵手册 · 自动评测集"
+python apps/backend/scripts/eval_baseline.py --dataset "E-201离心泵手册 · 自动评测集"
 ```
 
 `docs/evaluation-p0.md` 记录了早期手工标注语料上的 baseline 结果和结论。
@@ -313,7 +316,7 @@ python scripts/eval_baseline.py --dataset "E-201离心泵手册 · 自动评测�
 
 ## 配置
 
-所有配置通过环境变量（或项目根目录的 `.env`，参考 `.env.example`）：
+所有配置通过环境变量传入；桌面端不读取配置文件，由配置页手动填写后注入：
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
@@ -354,9 +357,10 @@ python scripts/eval_baseline.py --dataset "E-201离心泵手册 · 自动评测�
 | `OPENRAG_PDF_TABLE_FALLBACK` | `true` | 无框线表格的文本策略回退 |
 | `OPENRAG_HOST` / `OPENRAG_PORT` | `127.0.0.1` / `8000` | 监听地址 |
 | `OPENRAG_CORS_ORIGINS` | `*` | 逗号分隔的允许来源 |
-| `OPENRAG_WEB_DIST` | `openrag/web` | Web 控制台静态产物目录（桌面端指向打包的 `web/`） |
-| `OPENRAG_ENABLE_KB_CONSOLE` | `true` | 挂载知识库+问答控制台 |
-| `OPENRAG_ENABLE_EVAL_CONSOLE` | `true` | 挂载评测页面 |
+| `OPENRAG_WEB_DIST` | `apps/web-kb/dist` | 知识库+问答控制台静态产物目录（桌面端指向打包的 `web/kb/`） |
+| `OPENRAG_EVAL_WEB_DIST` | `apps/web-eval/dist` | 评测控制台静态产物目录（桌面端指向打包的 `web/eval/`） |
+| `OPENRAG_ENABLE_KB_CONSOLE` | `true` | 挂载知识库+问答控制台（`/`） |
+| `OPENRAG_ENABLE_EVAL_CONSOLE` | `true` | 挂载评测页面（`/eval`） |
 
 ### 分块与上下文（parent / child）
 
@@ -424,7 +428,7 @@ PDF 的 `bbox` 来自 pdfplumber 的区域/表格坐标，后续做引用高亮�
 仓库不提交二进制测试文件，用脚本现场生成：
 
 ```bash
-python scripts/make_test_docs.py --out testdata/p0
+python apps/backend/scripts/make_test_docs.py --out testdata/p0
 ```
 
 | 文件 | 验证点 |
@@ -436,7 +440,7 @@ python scripts/make_test_docs.py --out testdata/p0
 | `multi_sheet.xlsx` | 多 sheet、空单元格、合并标题行 |
 | `faq.docx` | 问答对必须落在同一个分块 |
 
-`pytest tests/test_p0_documents.py` 会现场生成这些文件并断言上述行为。
+`pytest apps/backend/tests/test_p0_documents.py`（在 `apps/backend` 下执行）会现场生成这些文件并断言上述行为。
 
 ### 向量存储（memory / Chroma）
 
@@ -451,16 +455,16 @@ python scripts/make_test_docs.py --out testdata/p0
 | 依赖 | 无 | `chromadb` |
 
 ```bash
-pip install "open-rag[chroma]"
+pip install -e "./apps/backend[chroma]"
 
-# .env
+# 环境变量
 OPENRAG_VECTOR_STORE=chroma
 OPENRAG_CHROMA_PATH=chroma
 OPENRAG_CHROMA_COLLECTION=openrag_chunks
 OPENRAG_CHROMA_SEARCH_EF=100
 
 # 把已有 SQLite 向量回填到 Chroma（可重复执行）
-python scripts/migrate_vectors.py
+python apps/backend/scripts/migrate_vectors.py
 ```
 
 回滚只需把 `OPENRAG_VECTOR_STORE` 改回 `memory`——SQLite 里的向量一直都在。详细的改前/改后对比、基准数据和注意事项见 [`docs/chroma-migration.md`](docs/chroma-migration.md)。
@@ -527,7 +531,7 @@ OPENRAG_RERANK_API_KEY=
 OPENRAG_RERANK_CANDIDATES=30
 ```
 
-请求体 `{"model","query","documents","top_n"}`，响应 `{"results":[{"index","relevance_score"}]}`（也兼容 TEI 的顶层数组）。服务返回 logits 时会自动 sigmoid 归一化，阈值才能通用。本地模型用 `OPENRAG_RERANK_PROVIDER=local` + `pip install -e ".[local]"`。
+请求体 `{"model","query","documents","top_n"}`，响应 `{"results":[{"index","relevance_score"}]}`（也兼容 TEI 的顶层数组）。服务返回 logits 时会自动 sigmoid 归一化，阈值才能通用。本地模型用 `OPENRAG_RERANK_PROVIDER=local` + `pip install -e "./apps/backend[local]"`。
 
 **分数异常排查**：系统在首次使用 reranker 时，会用一对**完全相同**的文本做自检（正常模型应接近 1.0）。自检不通过才会判定服务不可用并回退到混合检索，同时在 `rerank_warning` 和 UI 中提示。典型例子是 **llama.cpp 的 `/v1/rerank` 只实现 classification-head 重排模型**（bge-reranker-v2-m3 等），而 Qwen3-Reranker 是生成式 yes/no 打分，需要 vLLM / SGLang 部署。
 
@@ -536,42 +540,51 @@ OPENRAG_RERANK_CANDIDATES=30
 ## 目录结构
 
 ```
-openrag/
-  main.py              FastAPI 应用与静态页面挂载
-  config.py            环境变量配置
-  db.py                SQLite schema 与访问层
-  models.py            Pydantic 请求/响应模型
-  api/                 knowledge_bases · documents · retrieval · evaluation
-  services/
-    parsing.py        解析器注册表 + PDF / DOCX / XLSX / PPTX / CSV / HTML / EML
-    document.py       统一文档模型（Block / Page / Section）
-    pdf_text.py        PDF 控制字符清理、兼容字形还原、段落重排、页眉页脚去除
-    chunking.py       parent/child 分块、表格行展开、token 计量
-    tokens.py         中英混排的 token 估算（可选 tiktoken）
-    embedding.py       hash / sentence-transformers / openai
-    bm25.py            中文 uni/bi-gram BM25
-    rerank.py          rerank 客户端（HTTP / 本地 CrossEncoder）
-    vector_store.py    向量存储（memory / Chroma）
-    llm.py             OpenAI 兼容 LLM 客户端
-    answer.py          检索 + 引用生成 + 拒答 + 证据重试
-    answer_eval.py     答案级评测（LLM judge）
-    retrieval.py       向量 + BM25 + RRF + rerank + 过滤
-    ingestion.py       解析 → 分块 → 向量化 → 入库
-    evaluation.py      指标计算与评测任务
-    eval_generation.py 文档入库后调 LLM 生成逐文档评测集
-  web/                 旧版零构建 Web UI（index.html / app.js / styles.css，回退）
-scripts/seed_demo.py   演示数据
-scripts/migrate_vectors.py  把 SQLite 向量回填到 Chroma
-scripts/eval_baseline.py / answer_eval.py  评测脚本
-tests/                 API 与单元测试
-web/                   Vite + React 控制台源码（构建产物 web/dist 由桌面端打包）
-desktop/               Tauri v2 桌面启动器与配置页
+apps/
+  backend/             Python RAG 后端工程（`python -m openrag`）
+    openrag/
+      main.py          FastAPI 应用与静态页面挂载
+      config.py        环境变量配置
+      db.py            SQLite schema 与访问层
+      models.py        Pydantic 请求/响应模型
+      api/             knowledge_bases · documents · retrieval · evaluation
+      services/
+        parsing.py     解析器注册表 + PDF / DOCX / XLSX / PPTX / CSV / HTML / EML
+        document.py    统一文档模型（Block / Page / Section）
+        pdf_text.py    PDF 控制字符清理、兼容字形还原、段落重排、页眉页脚去除
+        chunking.py    parent/child 分块、表格行展开、token 计量
+        tokens.py      中英混排的 token 估算（可选 tiktoken）
+        embedding.py   hash / sentence-transformers / openai
+        bm25.py        中文 uni/bi-gram BM25
+        rerank.py      rerank 客户端（HTTP / 本地 CrossEncoder）
+        vector_store.py 向量存储（memory / Chroma）
+        llm.py         OpenAI 兼容 LLM 客户端
+        answer.py      检索 + 引用生成 + 拒答 + 证据重试
+        answer_eval.py 答案级评测（LLM judge）
+        retrieval.py   向量 + BM25 + RRF + rerank + 过滤
+        ingestion.py   解析 → 分块 → 向量化 → 入库
+        evaluation.py  指标计算与评测任务
+        eval_generation.py 文档入库后调 LLM 生成逐文档评测集
+    pyproject.toml     后端包配置
+    scripts/           演示数据、迁移、评测与运行时构建脚本
+    tests/             API 与单元测试
+  desktop/             Tauri v2 桌面启动器与配置页（React）
+    src/               桌面配置页
+    src-tauri/         启动器（内置 Python 运行时、服务启停）
+    runtime/           内置 Python 运行时产物（构建生成，不入库）
+  web-kb/              知识库管理 + 多轮问答控制台（挂载 `/`）
+  web-eval/            检索与答案评测控制台（挂载 `/eval`）
+packages/
+  shared/              共享 API 客户端、类型、UI 组件与基础样式
+docs/                  设计与阶段文档
+package.json           根脚本入口
+pnpm-workspace.yaml    pnpm workspace 配置
 ```
 
 ## 测试
 
 ```bash
-pytest
+cd apps/backend && pytest
 ```
 
 测试使用临时数据目录与 hash embedder，不依赖网络或模型下载。
