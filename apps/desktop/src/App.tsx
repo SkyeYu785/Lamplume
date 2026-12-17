@@ -264,7 +264,7 @@ function App() {
 
   useEffect(() => {
     if (logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight;
-  }, [status?.logs.length]);
+  }, [status?.logs.length, page]);
 
   const update = <K extends keyof AppConfig>(key: K, value: AppConfig[K]) => {
     setConfig((current) => (current ? { ...current, [key]: value } : current));
