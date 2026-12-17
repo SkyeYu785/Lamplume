@@ -27,7 +27,7 @@
 - **去页眉页脚/水印**：跨页重复的短行和页码自动剔除，减少检索噪声
 - **可插拔 embedding**：V1 默认只支持任意 OpenAI 兼容 `/embeddings` 接口（OpenAI、DashScope、DeepSeek、Ollama、vLLM），自动探测真实维度；内置离线 hash 向量仅保留给测试/离线开发
 - **可评测**：每篇文档自动生成评测集，也可手工补充用例；改 chunk 策略 / 换模型后能立刻看到指标变化
-- **两个页面**：知识库文档管理、检索评测；无构建步骤（原生 ES Module + CSS）
+- **两个页面**：知识库管理 + 多轮问答、检索评测；V1 控制台使用 Vite + React 构建（`web/`），桌面安装包内置构建产物，旧版零构建 UI 保留为回退
 
 ## 架构
 
@@ -72,7 +72,7 @@ python -m openrag
 python scripts/seed_demo.py
 ```
 
-## 桌面应用（Phase 0 / Phase 1）
+## 桌面应用（Phase 0 / Phase 1 / Phase 2）
 
 Windows x64 桌面版使用 Tauri v2 作为启动器，内置 Python 运行时与嵌入式 Chroma，安装后无需单独安装 Python。Phase 0 仅验证技术闭环：桌面配置页负责模型 API 配置、服务启停与状态/日志，Web 控制台由本地服务按两个开关条件挂载。
 
@@ -83,7 +83,7 @@ cd web && npm install && npm run build && cd ..
 cd desktop && npm install && npm run tauri:build
 ```
 
-构建步骤、Phase 0 实测结果与已知限制见 [`docs/desktop-v1-phase0.md`](docs/desktop-v1-phase0.md)；Phase 1 的数据层改造（embedding 强制配置、KB 元数据、入库状态机、Chroma 补写、多轮会话与查询改写）见 [`docs/desktop-v1-phase1.md`](docs/desktop-v1-phase1.md)。
+构建步骤、Phase 0 实测结果与已知限制见 [`docs/desktop-v1-phase0.md`](docs/desktop-v1-phase0.md)；Phase 1 的数据层改造（embedding 强制配置、KB 元数据、入库状态机、Chroma 补写、多轮会话与查询改写）见 [`docs/desktop-v1-phase1.md`](docs/desktop-v1-phase1.md)；Phase 2 的完整 React Web 控制台（知识库管理、多轮问答、检索评测）见 [`docs/desktop-v1-phase2.md`](docs/desktop-v1-phase2.md)。
 
 ## Embedding 配置
 
@@ -532,11 +532,13 @@ openrag/
     ingestion.py       解析 → 分块 → 向量化 → 入库
     evaluation.py      指标计算与评测任务
     eval_generation.py 文档入库后调 LLM 生成逐文档评测集
-  web/                 零构建 Web UI（index.html / app.js / styles.css）
+  web/                 旧版零构建 Web UI（index.html / app.js / styles.css，回退）
 scripts/seed_demo.py   演示数据
 scripts/migrate_vectors.py  把 SQLite 向量回填到 Chroma
 scripts/eval_baseline.py / answer_eval.py  评测脚本
 tests/                 API 与单元测试
+web/                   Vite + React 控制台源码（构建产物 web/dist 由桌面端打包）
+desktop/               Tauri v2 桌面启动器与配置页
 ```
 
 ## 测试

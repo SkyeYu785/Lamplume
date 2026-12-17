@@ -104,12 +104,18 @@ class Settings:
 
 
 def _resolve_web_dist() -> Path:
-    """Directory containing the optional web console (Vite build or legacy web)."""
+    """Directory containing the optional web console (built React app or legacy UI)."""
     raw = _str("OPENRAG_WEB_DIST")
-    path = Path(raw).expanduser() if raw else Path(__file__).resolve().parent / "web"
-    if not path.is_absolute():
-        path = (Path.cwd() / path).resolve()
-    return path
+    if raw:
+        path = Path(raw).expanduser()
+        if not path.is_absolute():
+            path = (Path.cwd() / path).resolve()
+        return path
+    repo_root = Path(__file__).resolve().parents[1]
+    built = repo_root / "web" / "dist"
+    if (built / "index.html").is_file():
+        return built
+    return Path(__file__).resolve().parent / "web"
 
 
 @lru_cache(maxsize=1)

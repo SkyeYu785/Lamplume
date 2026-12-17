@@ -1,0 +1,239 @@
+export type Config = {
+  version: string;
+  web: { kb_console: boolean; eval_console: boolean };
+  answer: boolean;
+  embedding: { provider: string; model: string; configured: boolean };
+  rerank: { provider: string; configured: boolean };
+  llm: { configured: boolean; model: string };
+  vector_store: string;
+};
+
+export type Health = {
+  status: string;
+  version: string;
+  embedding: { provider: string; model: string };
+  rerank: { provider: string; model: string; candidates: number };
+  vector_store: {
+    provider: string;
+    collection?: string | null;
+    location?: string;
+    count?: number;
+  };
+  llm: { configured: boolean; model: string; base_url?: string };
+  max_upload_mb: number;
+};
+
+export type KnowledgeBase = {
+  id: string;
+  name: string;
+  description: string;
+  embedding_provider: string;
+  embedding_model: string;
+  embedding_dim: number;
+  embedding_sig: string;
+  document_count: number;
+  chunk_count: number;
+  created_at: string;
+  updated_at: string;
+};
+
+export type DocumentQuality = {
+  engine?: string;
+  pages?: number | null;
+  tables?: number;
+  table_rows?: number;
+  empty_pages?: number;
+  bad_chars?: number;
+  warnings?: string[];
+  chunks?: number;
+  tokens?: number;
+};
+
+export type DocStatus = 'pending' | 'processing' | 'indexed' | 'ready' | 'failed';
+
+export type DocumentOut = {
+  id: string;
+  kb_id: string;
+  name: string;
+  ext: string;
+  size: number;
+  status: DocStatus;
+  error: string | null;
+  chunk_count: number;
+  char_count: number;
+  quality: DocumentQuality;
+  eval_status: string;
+  eval_error: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type ChunkItem = {
+  id: string;
+  doc_id: string;
+  ordinal: number;
+  text: string;
+  page: number | null;
+  tokens: number;
+  level: string;
+  start_offset: number | null;
+  end_offset: number | null;
+};
+
+export type ChunkPage = {
+  total: number;
+  items: ChunkItem[];
+};
+
+export type RetrievalMode = 'hybrid' | 'vector' | 'keyword';
+
+export type RetrievalHit = {
+  chunk_id: string;
+  doc_id: string;
+  doc_name: string;
+  ordinal: number;
+  text: string;
+  page: number | null;
+  context: string | null;
+  parent_id: string | null;
+  tokens: number;
+  meta: Record<string, unknown>;
+  score: number;
+  relevance: number;
+  scores: { vector: number; keyword: number; fused: number; rerank?: number };
+};
+
+export type RetrieveResponse = {
+  query: string;
+  mode: RetrievalMode;
+  kb_id: string;
+  total_chunks: number;
+  latency_ms: number;
+  recalled: number;
+  returned: number;
+  dropped: number;
+  rerank_applied: boolean;
+  rerank_warning: string | null;
+  filter_score: string;
+  hits: RetrievalHit[];
+};
+
+export type Citation = {
+  index: number;
+  chunk_id: string;
+  doc_id: string;
+  doc_name: string;
+  page: number | null;
+  score: number;
+  preview: string;
+};
+
+export type MessageMeta = {
+  query_used?: string;
+  rewritten?: boolean;
+  citations?: Citation[];
+  refused?: boolean;
+  grounded?: boolean;
+  retried?: boolean;
+  model?: string | null;
+  total_chunks?: number;
+  retrieve_latency_ms?: number;
+  llm_latency_ms?: number;
+  latency_ms?: number;
+};
+
+export type Message = {
+  id: string;
+  conversation_id: string;
+  seq: number;
+  role: 'user' | 'assistant';
+  content: string;
+  meta: MessageMeta;
+  created_at: string;
+};
+
+export type Conversation = {
+  id: string;
+  kb_id: string;
+  title: string;
+  message_count: number;
+  created_at: string;
+  updated_at: string;
+};
+
+export type ConversationDetail = Conversation & {
+  messages: Message[];
+};
+
+export type SendMessageResponse = {
+  conversation: Conversation;
+  user_message: Message;
+  assistant_message: Message;
+};
+
+export type Dataset = {
+  id: string;
+  kb_id: string;
+  document_id: string | null;
+  name: string;
+  description: string;
+  case_count: number;
+  created_at: string;
+  updated_at: string;
+};
+
+export type EvalCase = {
+  id: string;
+  dataset_id: string;
+  question: string;
+  reference_doc_ids: string[];
+  reference_chunk_ids: string[];
+  keywords: string[];
+  expect_no_answer: boolean;
+  expected_answer: string;
+  created_at: string;
+};
+
+export type RunConfig = {
+  top_k?: number;
+  mode?: RetrievalMode;
+  rerank?: boolean;
+  compare_rerank?: boolean;
+  eval_depth?: number;
+  min_score?: number | null;
+  relative_cutoff?: number | null;
+};
+
+export type EvalHit = {
+  chunk_id: string;
+  doc_id: string;
+  doc_name: string;
+  page: number | null;
+  ordinal: number;
+  tokens: number;
+  score: number;
+  relevant: boolean;
+  preview: string;
+};
+
+export type EvalResult = {
+  case_id: string;
+  question: string;
+  metrics: Record<string, number>;
+  latency_ms: number;
+  hits: EvalHit[];
+};
+
+export type EvalRun = {
+  id: string;
+  dataset_id: string;
+  kb_id: string;
+  status: 'pending' | 'running' | 'done' | 'failed';
+  config: RunConfig;
+  metrics: Record<string, number>;
+  error: string | null;
+  created_at: string;
+  finished_at: string | null;
+  case_count: number;
+  results: EvalResult[] | null;
+};
