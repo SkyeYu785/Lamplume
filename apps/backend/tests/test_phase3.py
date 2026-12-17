@@ -7,10 +7,10 @@ from contextlib import contextmanager
 
 from conftest import SAMPLE, upload
 
-from openrag import db
-from openrag.config import get_settings
-from openrag.services.answer_eval import evaluate_dataset
-from openrag.services.llm import LLMUnavailable
+from lamplume import db
+from lamplume.config import get_settings
+from lamplume.services.answer_eval import evaluate_dataset
+from lamplume.services.llm import LLMUnavailable
 
 
 class FakeJudge:
@@ -32,22 +32,22 @@ class FakeJudge:
 
 @contextmanager
 def llm_configured():
-    old_base = os.environ.get("OPENRAG_LLM_BASE_URL")
-    old_model = os.environ.get("OPENRAG_LLM_MODEL")
-    os.environ["OPENRAG_LLM_BASE_URL"] = "http://fake-llm.local/v1"
-    os.environ["OPENRAG_LLM_MODEL"] = "fake-llm"
+    old_base = os.environ.get("LAMPLUME_LLM_BASE_URL")
+    old_model = os.environ.get("LAMPLUME_LLM_MODEL")
+    os.environ["LAMPLUME_LLM_BASE_URL"] = "http://fake-llm.local/v1"
+    os.environ["LAMPLUME_LLM_MODEL"] = "fake-llm"
     get_settings.cache_clear()
     try:
         yield
     finally:
         if old_base is None:
-            os.environ.pop("OPENRAG_LLM_BASE_URL", None)
+            os.environ.pop("LAMPLUME_LLM_BASE_URL", None)
         else:
-            os.environ["OPENRAG_LLM_BASE_URL"] = old_base
+            os.environ["LAMPLUME_LLM_BASE_URL"] = old_base
         if old_model is None:
-            os.environ.pop("OPENRAG_LLM_MODEL", None)
+            os.environ.pop("LAMPLUME_LLM_MODEL", None)
         else:
-            os.environ["OPENRAG_LLM_MODEL"] = old_model
+            os.environ["LAMPLUME_LLM_MODEL"] = old_model
         get_settings.cache_clear()
 
 
@@ -74,8 +74,8 @@ def _dataset_with_cases(client, kb):
 def test_answer_eval_api_flow(client, kb, monkeypatch):
     dataset = _dataset_with_cases(client, kb)
     fake = FakeJudge()
-    monkeypatch.setattr("openrag.services.answer_eval.get_llm", lambda: fake)
-    monkeypatch.setattr("openrag.services.answer.get_llm", lambda: fake)
+    monkeypatch.setattr("lamplume.services.answer_eval.get_llm", lambda: fake)
+    monkeypatch.setattr("lamplume.services.answer.get_llm", lambda: fake)
 
     with llm_configured():
         created = client.post(
@@ -149,8 +149,8 @@ def test_answer_eval_empty_dataset_fails(client, kb, monkeypatch):
         "/v1/eval/datasets", json={"kb_id": kb["id"], "name": "空评测集"}
     ).json()
     fake = FakeJudge()
-    monkeypatch.setattr("openrag.services.answer_eval.get_llm", lambda: fake)
-    monkeypatch.setattr("openrag.services.answer.get_llm", lambda: fake)
+    monkeypatch.setattr("lamplume.services.answer_eval.get_llm", lambda: fake)
+    monkeypatch.setattr("lamplume.services.answer.get_llm", lambda: fake)
 
     with llm_configured():
         run = client.post(
@@ -169,7 +169,7 @@ def test_answer_eval_records_llm_failure(client, kb, monkeypatch):
     def unavailable():
         raise LLMUnavailable("LLM 不可用")
 
-    monkeypatch.setattr("openrag.services.answer_eval.get_llm", unavailable)
+    monkeypatch.setattr("lamplume.services.answer_eval.get_llm", unavailable)
 
     with llm_configured():
         run = client.post(
@@ -183,8 +183,8 @@ def test_answer_eval_records_llm_failure(client, kb, monkeypatch):
 def test_answer_eval_cascade_delete_and_limit(client, kb, monkeypatch):
     dataset = _dataset_with_cases(client, kb)
     fake = FakeJudge()
-    monkeypatch.setattr("openrag.services.answer_eval.get_llm", lambda: fake)
-    monkeypatch.setattr("openrag.services.answer.get_llm", lambda: fake)
+    monkeypatch.setattr("lamplume.services.answer_eval.get_llm", lambda: fake)
+    monkeypatch.setattr("lamplume.services.answer.get_llm", lambda: fake)
 
     report = evaluate_dataset(dataset["id"], limit=1, top_k=3, mode="keyword", llm=fake)
     assert report["cases"] == 1

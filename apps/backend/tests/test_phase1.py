@@ -14,13 +14,13 @@ import numpy as np
 import pytest
 from conftest import SAMPLE, ROOT, upload
 
-from openrag import db
-from openrag.config import get_settings
-from openrag.services import embedding as embedding_service
-from openrag.services import ingestion, retrieval
-from openrag.services.embedding import OpenAIEmbedder, get_embedder
-from openrag.services.llm import LLMUnavailable
-from openrag.services.vector_store import (
+from lamplume import db
+from lamplume.config import get_settings
+from lamplume.services import embedding as embedding_service
+from lamplume.services import ingestion, retrieval
+from lamplume.services.embedding import OpenAIEmbedder, get_embedder
+from lamplume.services.llm import LLMUnavailable
+from lamplume.services.vector_store import (
     ChromaVectorStore,
     MemoryVectorStore,
     get_vector_store,
@@ -56,9 +56,9 @@ def env_vars(**values: str | None):
 
 def test_embedding_config_requires_openai_endpoint(client):
     with env_vars(
-        OPENRAG_EMBEDDING_PROVIDER="openai",
-        OPENRAG_EMBEDDING_BASE_URL="",
-        OPENRAG_EMBEDDING_MODEL="",
+        LAMPLUME_EMBEDDING_PROVIDER="openai",
+        LAMPLUME_EMBEDDING_BASE_URL="",
+        LAMPLUME_EMBEDDING_MODEL="",
     ):
         status = embedding_service.embedding_config_status()
         assert status["provider"] == "openai"
@@ -74,9 +74,9 @@ def test_embedding_config_requires_openai_endpoint(client):
 
     # Legacy "auto" resolves to the only supported V1 provider.
     with env_vars(
-        OPENRAG_EMBEDDING_PROVIDER="auto",
-        OPENRAG_EMBEDDING_BASE_URL="",
-        OPENRAG_EMBEDDING_MODEL="",
+        LAMPLUME_EMBEDDING_PROVIDER="auto",
+        LAMPLUME_EMBEDDING_BASE_URL="",
+        LAMPLUME_EMBEDDING_MODEL="",
     ):
         status = embedding_service.embedding_config_status()
         assert status["provider"] == "openai"
@@ -84,16 +84,16 @@ def test_embedding_config_requires_openai_endpoint(client):
 
     # sentence-transformers is not a V1 desktop provider.
     with env_vars(
-        OPENRAG_EMBEDDING_PROVIDER="sentence-transformers",
-        OPENRAG_EMBEDDING_BASE_URL="http://localhost/v1",
-        OPENRAG_EMBEDDING_MODEL="bge",
+        LAMPLUME_EMBEDDING_PROVIDER="sentence-transformers",
+        LAMPLUME_EMBEDDING_BASE_URL="http://localhost/v1",
+        LAMPLUME_EMBEDDING_MODEL="bge",
     ):
         assert embedding_service.embedding_config_status()["configured"] is False
 
     with env_vars(
-        OPENRAG_EMBEDDING_PROVIDER="openai",
-        OPENRAG_EMBEDDING_BASE_URL="http://127.0.0.1:9999/v1",
-        OPENRAG_EMBEDDING_MODEL="demo-model",
+        LAMPLUME_EMBEDDING_PROVIDER="openai",
+        LAMPLUME_EMBEDDING_BASE_URL="http://127.0.0.1:9999/v1",
+        LAMPLUME_EMBEDDING_MODEL="demo-model",
     ):
         status = embedding_service.embedding_config_status()
         assert status["provider"] == "openai"
@@ -104,14 +104,14 @@ def test_cli_refuses_to_start_without_embedding(tmp_path: Path):
     env = os.environ.copy()
     env.update(
         {
-            "OPENRAG_DATA_DIR": str(tmp_path / "data"),
-            "OPENRAG_EMBEDDING_PROVIDER": "openai",
-            "OPENRAG_EMBEDDING_BASE_URL": "",
-            "OPENRAG_EMBEDDING_MODEL": "",
+            "LAMPLUME_DATA_DIR": str(tmp_path / "data"),
+            "LAMPLUME_EMBEDDING_PROVIDER": "openai",
+            "LAMPLUME_EMBEDDING_BASE_URL": "",
+            "LAMPLUME_EMBEDDING_MODEL": "",
         }
     )
     result = subprocess.run(
-        [sys.executable, "-m", "openrag", "--port", "0"],
+        [sys.executable, "-m", "lamplume", "--port", "0"],
         cwd=ROOT,
         env=env,
         capture_output=True,
@@ -181,7 +181,7 @@ def test_kb_embedding_metadata_and_mismatch(client, kb):
     assert kb_payload["embedding_dim"] == 256
     assert kb_payload["embedding_sig"] == "hash:hashing-256:256"
 
-    with env_vars(OPENRAG_EMBEDDING_DIM="128"):
+    with env_vars(LAMPLUME_EMBEDDING_DIM="128"):
         second = upload(client, kb["id"], "E-202.md", SAMPLE)
         second_id = second["accepted"][0]["id"]
         document = client.get(f"/v1/documents/{second_id}").json()
@@ -237,7 +237,7 @@ class FailingChromaLikeStore(MemoryVectorStore):
 
 def test_chroma_write_failure_keeps_document_indexed_and_startup_backfills(client, kb, monkeypatch):
     fake = FailingChromaLikeStore()
-    monkeypatch.setattr("openrag.services.ingestion.get_vector_store", lambda: fake)
+    monkeypatch.setattr("lamplume.services.ingestion.get_vector_store", lambda: fake)
 
     result = upload(client, kb["id"], "E-201.md", SAMPLE)
     doc_id = result["accepted"][0]["id"]
@@ -293,8 +293,8 @@ def test_chroma_startup_migrates_legacy_blobs_and_repairs_missing_vectors(client
     )
 
     with env_vars(
-        OPENRAG_VECTOR_STORE="chroma",
-        OPENRAG_CHROMA_PATH=str(tmp_path / "chroma"),
+        LAMPLUME_VECTOR_STORE="chroma",
+        LAMPLUME_CHROMA_PATH=str(tmp_path / "chroma"),
     ):
         store = get_vector_store()
         assert isinstance(store, ChromaVectorStore)
@@ -331,8 +331,8 @@ def test_chroma_startup_migrates_legacy_blobs_and_repairs_missing_vectors(client
 
 def test_rebuild_kb_vectors_endpoint_restores_chroma(client, kb, tmp_path):
     with env_vars(
-        OPENRAG_VECTOR_STORE="chroma",
-        OPENRAG_CHROMA_PATH=str(tmp_path / "chroma"),
+        LAMPLUME_VECTOR_STORE="chroma",
+        LAMPLUME_CHROMA_PATH=str(tmp_path / "chroma"),
     ):
         result = upload(client, kb["id"], "E-201.md", SAMPLE)
         doc_id = result["accepted"][0]["id"]
@@ -396,8 +396,8 @@ class ConversationLLM:
 
 
 def _install_llm(monkeypatch, fake: ConversationLLM) -> None:
-    monkeypatch.setattr("openrag.services.conversation.get_llm", lambda: fake)
-    monkeypatch.setattr("openrag.services.answer.get_llm", lambda: fake)
+    monkeypatch.setattr("lamplume.services.conversation.get_llm", lambda: fake)
+    monkeypatch.setattr("lamplume.services.answer.get_llm", lambda: fake)
 
 
 def test_conversations_multiturn_rewrite_persistence_and_stateless_answer(client, kb, monkeypatch):
@@ -512,7 +512,7 @@ def test_conversation_llm_failure_persists_nothing_and_kb_cascade(client, kb, mo
     def unavailable():
         raise LLMUnavailable("LLM 不可用")
 
-    monkeypatch.setattr("openrag.services.answer.get_llm", unavailable)
+    monkeypatch.setattr("lamplume.services.answer.get_llm", unavailable)
     response = client.post(
         f"/v1/conversations/{conv_id}/messages", json={"content": "最大工作压力"}
     )

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from conftest import SAMPLE, upload
 
-from openrag.services.evaluation import _case_metrics, _candidate_relevant, _metrics_at, _relevance
+from lamplume.services.evaluation import _case_metrics, _candidate_relevant, _metrics_at, _relevance
 
 
 def _dataset(client, kb_id: str) -> dict:

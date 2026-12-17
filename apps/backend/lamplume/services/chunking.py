@@ -7,7 +7,7 @@ Two levels are produced for every document:
 * **child**   - the retrieval unit. Small chunks are indexed and searched, and
                 the API returns their parent as ``context`` (small-to-big).
 
-Sizing is done in **tokens** (:mod:`openrag.services.tokens`), never in raw
+Sizing is done in **tokens** (:mod:`lamplume.services.tokens`), never in raw
 characters, so Chinese and English documents end up with comparable chunk
 sizes. Tables are rendered row by row as ``列名: 值`` pairs and every chunk
 repeats the header line, so a single row is still interpretable out of context.

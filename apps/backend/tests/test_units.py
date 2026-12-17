@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-from openrag.services.bm25 import BM25Index
-from openrag.services.chunking import chunk_sections
-from openrag.services.parsing import Section, Table
-from openrag.services.text import normalize, tokenize
-from openrag.services.tokens import count_tokens
+from lamplume.services.bm25 import BM25Index
+from lamplume.services.chunking import chunk_sections
+from lamplume.services.parsing import Section, Table
+from lamplume.services.text import normalize, tokenize
+from lamplume.services.tokens import count_tokens
 
 
 def _children(chunks):

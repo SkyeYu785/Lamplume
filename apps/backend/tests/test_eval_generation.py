@@ -4,7 +4,7 @@ import json
 
 from conftest import SAMPLE, upload
 
-from openrag.services import eval_generation
+from lamplume.services import eval_generation
 
 
 def _is_judge(messages) -> bool:

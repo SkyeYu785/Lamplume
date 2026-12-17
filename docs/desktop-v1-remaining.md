@@ -5,7 +5,7 @@
 ## 1. 发布前必须完成（Release Checklist）
 
 ### 1.1 代码签名与安装包信任
-- 当前 NSIS 安装包和 `open-rag-desktop.exe` 未做 Authenticode 签名，首次运行会出现 SmartScreen 提示。
+- 当前 NSIS 安装包和 `lamplume-desktop.exe` 未做 Authenticode 签名，首次运行会出现 SmartScreen 提示。
 - 需要准备 Windows 代码签名证书（OV/EV 或 Azure Trusted Signing），对主程序与安装包签名并加时间戳。
 - 如接入 Tauri updater，需同时验证签名与更新包元数据。
 
@@ -58,7 +58,7 @@
 
 ### 3.2 脚本与旧实现清理
 - `scripts/migrate_vectors.py` 仍按旧架构读取 SQLite 中的向量 BLOB，在 Phase 1 之后 Chroma 模式 BLOB 为 NULL，脚本基本失效；应改为调用新的 `reconcile_vectors_on_startup()` / 按知识库 `rebuild_kb_vectors()`，或明确标记废弃并从 README 移除。
-- 旧版零构建 UI (`openrag/web/`) 仍作为未构建 `web/dist` 时的回退；可在后续版本移除，统一只维护 React 控制台。
+- 旧版零构建 UI (`lamplume/web/`) 仍作为未构建 `web/dist` 时的回退；可在后续版本移除，统一只维护 React 控制台。
 - `docs/desktop-v1-phase0.md` 中部分“留给后续 Phase”的条目已在 Phase 1–4 完成，可在发布前整理为历史记录并加状态说明。
 
 ### 3.3 自动化测试与 CI
@@ -78,7 +78,7 @@
 - 桌面配置页暂无“测试全部 Provider”“保存后自动重启”“配置备份/恢复”按钮。
 
 ### 3.5 桌面与数据运维
-- 数据目录（`openrag.db`、`uploads/`、`chroma/`）仍需用户手动备份，无内置导出/导入/恢复 UI；可在后续版本提供“打开数据目录”“备份为 zip”等能力。
+- 数据目录（`lamplume.db`、`uploads/`、`chroma/`）仍需用户手动备份，无内置导出/导入/恢复 UI；可在后续版本提供“打开数据目录”“备份为 zip”等能力。
 - 服务日志只保存在内存（最多 800 行），无日志文件导出；发布排障可增加“导出日志”按钮。
 - 桌面端暂无自动更新/版本检查；需要手动分发新安装包。
 - API Key 会短暂出现在配置页密码输入框与前端/后端内存中（本地可信进程内），未来如需更强隔离可考虑只在 Rust 端保存、前端仅显示“已配置”占位。

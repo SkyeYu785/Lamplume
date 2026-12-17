@@ -22,7 +22,7 @@ logger = logging.getLogger(__name__)
 settings = get_settings()
 
 API_DESCRIPTION = """
-**open-rag** 是一个最小可用的自托管 RAG 后端。
+**灯翎 Lamplume** 是一个最小可用的自托管 RAG 后端。
 
 * 文档入库：上传 → 解析 → 分块 → 向量化（支持 PDF / DOCX / XLSX / CSV / Markdown / TXT / HTML）
 * 检索：向量 + BM25 混合检索，RRF 融合，返回可引用的分块
@@ -45,7 +45,7 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(
-    title="open-rag",
+    title="灯翎 Lamplume",
     version=settings.version,
     description=API_DESCRIPTION,
     lifespan=lifespan,
@@ -163,7 +163,7 @@ def models_alias() -> dict:
     model = settings.llm_model
     return {
         "object": "list",
-        "data": [{"id": model, "object": "model", "owned_by": "open-rag"}],
+        "data": [{"id": model, "object": "model", "owned_by": "lamplume"}],
     }
 
 

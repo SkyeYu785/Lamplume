@@ -4,11 +4,11 @@ import numpy as np
 import pytest
 from conftest import SAMPLE, upload
 
-from openrag import db
-from openrag.config import get_settings
-from openrag.services import retrieval
-from openrag.services.embedding import get_embedder
-from openrag.services.vector_store import (
+from lamplume import db
+from lamplume.config import get_settings
+from lamplume.services import retrieval
+from lamplume.services.embedding import get_embedder
+from lamplume.services.vector_store import (
     ChromaVectorStore,
     MemoryVectorStore,
     VectorRecord,
@@ -41,7 +41,7 @@ def test_chroma_store_roundtrip_and_delete(tmp_path):
     pytest.importorskip("chromadb")
 
     store = ChromaVectorStore(
-        path=str(tmp_path / "chroma"), url="", collection="openrag_test"
+        path=str(tmp_path / "chroma"), url="", collection="lamplume_test"
     )
     records = [
         VectorRecord(
@@ -80,8 +80,8 @@ def test_chroma_store_roundtrip_and_delete(tmp_path):
 
 def test_chroma_mode_keeps_vectors_out_of_sqlite(client, kb, monkeypatch, tmp_path):
     pytest.importorskip("chromadb")
-    monkeypatch.setenv("OPENRAG_VECTOR_STORE", "chroma")
-    monkeypatch.setenv("OPENRAG_CHROMA_PATH", str(tmp_path / "chroma"))
+    monkeypatch.setenv("LAMPLUME_VECTOR_STORE", "chroma")
+    monkeypatch.setenv("LAMPLUME_CHROMA_PATH", str(tmp_path / "chroma"))
     get_settings.cache_clear()
     get_vector_store.cache_clear()
     get_embedder.cache_clear()

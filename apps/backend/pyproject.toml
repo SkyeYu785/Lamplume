@@ -3,13 +3,13 @@ requires = ["setuptools>=69"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "open-rag"
+name = "lamplume"
 version = "0.1.0"
-description = "A minimal, self-hosted RAG backend: document ingestion, hybrid retrieval and retrieval evaluation."
-readme = { text = "A minimal, self-hosted RAG backend: document ingestion, hybrid retrieval and retrieval evaluation.", content-type = "text/markdown" }
+description = "Lamplume (灯翎): a minimal, self-hosted RAG backend with document ingestion, hybrid retrieval and retrieval evaluation."
+readme = { text = "Lamplume (灯翎) — a minimal, self-hosted RAG backend: document ingestion, hybrid retrieval and retrieval evaluation.", content-type = "text/markdown" }
 requires-python = ">=3.10"
 license = { text = "MIT" }
-authors = [{ name = "open-rag contributors" }]
+authors = [{ name = "Lamplume contributors" }]
 keywords = ["rag", "retrieval", "embeddings", "bm25", "evaluation", "fastapi"]
 classifiers = [
   "Programming Language :: Python :: 3",
@@ -36,14 +36,14 @@ chroma = ["chromadb>=1.0"]
 dev = ["pytest>=8.0", "pytest-cov>=5.0", "reportlab>=4.0"]
 
 [project.urls]
-Homepage = "https://github.com/your-org/open-rag"
-Issues = "https://github.com/your-org/open-rag/issues"
+Homepage = "https://github.com/lamplume/lamplume"
+Issues = "https://github.com/lamplume/lamplume/issues"
 
 [project.scripts]
-openrag = "openrag.__main__:main"
+lamplume = "lamplume.__main__:main"
 
 [tool.setuptools.packages.find]
-include = ["openrag*"]
+include = ["lamplume*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

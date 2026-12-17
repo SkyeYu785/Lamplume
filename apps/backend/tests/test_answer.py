@@ -2,11 +2,11 @@ from __future__ import annotations
 
 from conftest import SAMPLE, upload
 
-from openrag.services.answer import (
+from lamplume.services.answer import (
     _extract_evidence,
     _retry_is_grounded,
 )
-from openrag.services.llm import LLMUnavailable
+from lamplume.services.llm import LLMUnavailable
 
 
 class FakeLLM:
@@ -24,7 +24,7 @@ class FakeLLM:
 def test_answer_returns_citations(client, kb, monkeypatch):
     upload(client, kb["id"], "E-201.md", SAMPLE)
     fake = FakeLLM("E-201 的最大工作压力是 0.8MPa [1]。")
-    monkeypatch.setattr("openrag.services.answer.get_llm", lambda: fake)
+    monkeypatch.setattr("lamplume.services.answer.get_llm", lambda: fake)
 
     payload = client.post(
         "/v1/answer",
@@ -43,7 +43,7 @@ def test_answer_refuses_when_knowledge_base_is_empty(client, kb, monkeypatch):
     def boom():
         raise AssertionError("LLM must not be called when there are no hits")
 
-    monkeypatch.setattr("openrag.services.answer.get_llm", boom)
+    monkeypatch.setattr("lamplume.services.answer.get_llm", boom)
 
     payload = client.post(
         "/v1/answer", json={"kb_id": kb["id"], "query": "公司 CEO 是谁？"}
@@ -58,7 +58,7 @@ def test_answer_refuses_when_knowledge_base_is_empty(client, kb, monkeypatch):
 def test_answer_marks_llm_refusal(client, kb, monkeypatch):
     upload(client, kb["id"], "E-201.md", SAMPLE)
     fake = FakeLLM("根据现有资料无法回答。")
-    monkeypatch.setattr("openrag.services.answer.get_llm", lambda: fake)
+    monkeypatch.setattr("lamplume.services.answer.get_llm", lambda: fake)
 
     payload = client.post(
         "/v1/answer", json={"kb_id": kb["id"], "query": "2026 年的营收目标是多少？"}
@@ -124,7 +124,7 @@ def test_answer_returns_503_when_llm_is_down(client, kb, monkeypatch):
     def unavailable():
         raise LLMUnavailable("LLM 调用失败：connection refused")
 
-    monkeypatch.setattr("openrag.services.answer.get_llm", unavailable)
+    monkeypatch.setattr("lamplume.services.answer.get_llm", unavailable)
 
     response = client.post(
         "/v1/answer", json={"kb_id": kb["id"], "query": "最大工作压力"}

@@ -5,9 +5,9 @@
 //! ``config.json``.  The Python service only receives them through environment
 //! variables at launch.
 
-pub const TARGET_EMBEDDING: &str = "open-rag.desktop/embedding-api-key";
-pub const TARGET_RERANK: &str = "open-rag.desktop/rerank-api-key";
-pub const TARGET_LLM: &str = "open-rag.desktop/llm-api-key";
+pub const TARGET_EMBEDDING: &str = "lamplume.desktop/embedding-api-key";
+pub const TARGET_RERANK: &str = "lamplume.desktop/rerank-api-key";
+pub const TARGET_LLM: &str = "lamplume.desktop/llm-api-key";
 
 #[cfg(windows)]
 mod imp {
@@ -79,7 +79,7 @@ mod imp {
             return delete_secret(target);
         }
         let target_wide = wide(target);
-        let mut username = wide("open-rag");
+        let mut username = wide("lamplume");
         let mut blob = value.as_bytes().to_vec();
         let mut credential: CREDENTIALW = unsafe { std::mem::zeroed() };
         credential.Type = CRED_TYPE_GENERIC;
@@ -115,7 +115,7 @@ mod imp {
 mod imp {
     use std::process::{Command, Output};
 
-    const ACCOUNT: &str = "open-rag";
+    const ACCOUNT: &str = "lamplume";
     // `security` exits with 44 when the requested item does not exist.
     const ERR_SEC_ITEM_NOT_FOUND: i32 = 44;
 
@@ -212,7 +212,7 @@ mod tests {
 
     #[test]
     fn credential_roundtrip() {
-        let target = format!("open-rag.desktop/test/{}", std::process::id());
+        let target = format!("lamplume.desktop/test/{}", std::process::id());
         store_secret(&target, "secret-123").expect("store secret");
         assert_eq!(load_secret(&target).expect("load secret").as_deref(), Some("secret-123"));
 

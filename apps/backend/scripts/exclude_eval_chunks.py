@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from openrag import db  # noqa: E402
+from lamplume import db  # noqa: E402
 
 PATTERN = "text LIKE '%测试问题%' AND text LIKE '%期望答案要点%'"
 

@@ -5,18 +5,18 @@ Phase 1 在 Phase 0 技术闭环之上补齐 V1 的后端契约：embedding 强�
 ## 1. Embedding 配置契约
 
 - V1 只接受 OpenAI 兼容 `/embeddings`：
-  - `OPENRAG_EMBEDDING_PROVIDER=openai`（`auto` 也解析为 `openai`）。
-  - 必须提供 `OPENRAG_EMBEDDING_BASE_URL` 与 `OPENRAG_EMBEDDING_MODEL`；`OPENRAG_EMBEDDING_API_KEY` 可为空（兼容本地 Ollama/vLLM）。
+  - `LAMPLUME_EMBEDDING_PROVIDER=openai`（`auto` 也解析为 `openai`）。
+  - 必须提供 `LAMPLUME_EMBEDDING_BASE_URL` 与 `LAMPLUME_EMBEDDING_MODEL`；`LAMPLUME_EMBEDDING_API_KEY` 可为空（兼容本地 Ollama/vLLM）。
   - 缺失配置时：
-    - `python -m openrag` 在启动前直接退出并提示未配置 embedding；
+    - `python -m lamplume` 在启动前直接退出并提示未配置 embedding；
     - FastAPI lifespan 也会拒绝启动（`require_embedding_configured()`）；
     - `/health/ready` 返回 `503` 且 `checks.embedding=false`；
     - `/v1/config` 的 `embedding.configured=false`。
-- `OpenAIEmbedder` 不再信任 `OPENRAG_EMBEDDING_DIM`：
+- `OpenAIEmbedder` 不再信任 `LAMPLUME_EMBEDDING_DIM`：
   - 第一次调用 `/embeddings` 时从响应矩阵自动探测真实维度并缓存；
   - `signature` 使用真实维度，例如 `openai:mock-embedding:512`；
   - 校验返回数量、向量有效性与批次维度一致性。
-- `hash` provider 仍然保留，但必须显式设置 `OPENRAG_EMBEDDING_PROVIDER=hash`，用于单元测试与离线开发；`sentence-transformers` 旧配置不再允许 V1 启动。
+- `hash` provider 仍然保留，但必须显式设置 `LAMPLUME_EMBEDDING_PROVIDER=hash`，用于单元测试与离线开发；`sentence-transformers` 旧配置不再允许 V1 启动。
 
 ## 2. 知识库 embedding 元数据
 
@@ -118,7 +118,7 @@ Phase 1 新增 `tests/test_phase1.py`，覆盖：
 
 - `pytest`：**115 个测试全部通过**。
 - 重新构建内置运行时（`scripts/build_runtime.py --force`，303.1 MiB）后，使用 `runtime/python.exe` + `scripts/mock_embedding_server.py` 重跑 Phase 0 smoke：`PHASE0_SMOKE_OK`（OpenAI 兼容 embedding 自动 512 维、SQLite 无向量 BLOB、Chroma 无文本副本、检索/重排正常）。
-- 重新执行 `desktop/` 的 `npm run tauri:build`：打包成功，安装包 72.20 MiB，打包后的 `runtime/` 可正常导入 Phase 1 新增模块（`openrag.services.conversation` / `ingestion`）。
+- 重新执行 `desktop/` 的 `npm run tauri:build`：打包成功，安装包 72.20 MiB，打包后的 `runtime/` 可正常导入 Phase 1 新增模块（`lamplume.services.conversation` / `ingestion`）。
 
 ## 6. 已知限制与后续 Phase
 

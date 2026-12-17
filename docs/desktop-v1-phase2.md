@@ -4,7 +4,7 @@ Phase 2 将 Phase 0 的最小 React 占位页替换为完整的 Vite + React 控
 
 ## 1. 控制台结构
 
-- 入口仍为 `/`（知识库管理 + 多轮问答）与 `/eval`（评测），由服务端按 `OPENRAG_ENABLE_KB_CONSOLE` / `OPENRAG_ENABLE_EVAL_CONSOLE` 决定是否挂载 SPA；`/docs` 不受影响。
+- 入口仍为 `/`（知识库管理 + 多轮问答）与 `/eval`（评测），由服务端按 `LAMPLUME_ENABLE_KB_CONSOLE` / `LAMPLUME_ENABLE_EVAL_CONSOLE` 决定是否挂载 SPA；`/docs` 不受影响。
 - 前端启动时读取 `/v1/config`：
   - 只展示并允许访问已开启的控制台；
   - 顶部展示当前 embedding 模型与 LLM 配置状态；
@@ -52,8 +52,8 @@ Phase 2 将 Phase 0 的最小 React 占位页替换为完整的 Vite + React 控
 
 ## 4. 服务端小调整
 
-- `OPENRAG_WEB_DIST` 未显式设置时，若仓库存在已构建的 `web/dist/index.html` 则优先使用 React 控制台，否则回退到 `openrag/web` 旧版零构建 UI；桌面端仍通过 `--web-dist` 显式指向打包资源。
-- 旧版 `openrag/web/app.js` 仅补充了 `indexed` 状态标签，作为回退界面继续可用。
+- `LAMPLUME_WEB_DIST` 未显式设置时，若仓库存在已构建的 `web/dist/index.html` 则优先使用 React 控制台，否则回退到 `lamplume/web` 旧版零构建 UI；桌面端仍通过 `--web-dist` 显式指向打包资源。
+- 旧版 `lamplume/web/app.js` 仅补充了 `indexed` 状态标签，作为回退界面继续可用。
 
 ## 5. 验证结果
 

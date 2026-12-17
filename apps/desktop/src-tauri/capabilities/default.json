@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Capabilities for the open-rag desktop launcher window.",
+  "description": "Capabilities for the Lamplume desktop launcher window.",
   "windows": ["main"],
   "permissions": ["core:default"]
 }

@@ -17,9 +17,9 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from openrag import db  # noqa: E402
-from openrag.services.answer_eval import evaluate_dataset  # noqa: E402
-from openrag.services.llm import LLMUnavailable  # noqa: E402
+from lamplume import db  # noqa: E402
+from lamplume.services.answer_eval import evaluate_dataset  # noqa: E402
+from lamplume.services.llm import LLMUnavailable  # noqa: E402
 
 
 def main() -> None:

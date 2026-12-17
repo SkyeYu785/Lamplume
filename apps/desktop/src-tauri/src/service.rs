@@ -205,7 +205,7 @@ fn build_command(
     command
         .arg("-B")
         .arg("-m")
-        .arg("openrag")
+        .arg("lamplume")
         .arg("--host")
         .arg("127.0.0.1")
         .arg("--port")
@@ -236,36 +236,36 @@ fn build_command(
         .env("PYTHONDONTWRITEBYTECODE", "1")
         .env("PYTHONUTF8", "1")
         .env("PYTHONIOENCODING", "utf-8")
-        .env("OPENRAG_VECTOR_STORE", "chroma")
-        .env("OPENRAG_CHROMA_PATH", "chroma")
-        .env("OPENRAG_EMBEDDING_PROVIDER", "openai")
+        .env("LAMPLUME_VECTOR_STORE", "chroma")
+        .env("LAMPLUME_CHROMA_PATH", "chroma")
+        .env("LAMPLUME_EMBEDDING_PROVIDER", "openai")
         .env(
-            "OPENRAG_EMBEDDING_BASE_URL",
+            "LAMPLUME_EMBEDDING_BASE_URL",
             config.embedding_base_url.trim(),
         )
-        .env("OPENRAG_EMBEDDING_MODEL", config.embedding_model.trim())
+        .env("LAMPLUME_EMBEDDING_MODEL", config.embedding_model.trim())
         .env(
-            "OPENRAG_EMBEDDING_API_KEY",
+            "LAMPLUME_EMBEDDING_API_KEY",
             config.embedding_api_key.trim(),
         )
         .env(
-            "OPENRAG_RERANK_PROVIDER",
+            "LAMPLUME_RERANK_PROVIDER",
             if config.rerank_enabled { "http" } else { "none" },
         )
-        .env("OPENRAG_RERANK_BASE_URL", config.rerank_base_url.trim())
-        .env("OPENRAG_RERANK_PATH", rerank_path)
-        .env("OPENRAG_RERANK_MODEL", config.rerank_model.trim())
-        .env("OPENRAG_RERANK_API_KEY", config.rerank_api_key.trim())
-        .env("OPENRAG_LLM_BASE_URL", config.llm_base_url.trim())
-        .env("OPENRAG_LLM_MODEL", config.llm_model.trim())
-        .env("OPENRAG_LLM_API_KEY", config.llm_api_key.trim())
+        .env("LAMPLUME_RERANK_BASE_URL", config.rerank_base_url.trim())
+        .env("LAMPLUME_RERANK_PATH", rerank_path)
+        .env("LAMPLUME_RERANK_MODEL", config.rerank_model.trim())
+        .env("LAMPLUME_RERANK_API_KEY", config.rerank_api_key.trim())
+        .env("LAMPLUME_LLM_BASE_URL", config.llm_base_url.trim())
+        .env("LAMPLUME_LLM_MODEL", config.llm_model.trim())
+        .env("LAMPLUME_LLM_API_KEY", config.llm_api_key.trim())
         .env(
-            "OPENRAG_CORS_ORIGINS",
+            "LAMPLUME_CORS_ORIGINS",
             format!("http://127.0.0.1:{port}"),
         )
         // Phase 0 uses the deterministic mock LLM, which cannot generate a
         // valid eval dataset.  Phase 1+ can re-enable automatic generation.
-        .env("OPENRAG_EVAL_AUTO_GENERATE", "false");
+        .env("LAMPLUME_EVAL_AUTO_GENERATE", "false");
     command
 }
 
@@ -365,7 +365,7 @@ fn runtime_python_relpath() -> PathBuf {
 
 fn resolve_python(app: &AppHandle) -> Result<PathBuf, String> {
     let mut candidates = Vec::new();
-    if let Ok(override_path) = std::env::var("OPENRAG_PYTHON") {
+    if let Ok(override_path) = std::env::var("LAMPLUME_PYTHON") {
         let trimmed = override_path.trim();
         if !trimmed.is_empty() {
             candidates.push(PathBuf::from(trimmed));
@@ -413,7 +413,7 @@ fn resolve_python(app: &AppHandle) -> Result<PathBuf, String> {
     }
 
     let hint = if cfg!(debug_assertions) {
-        "请在仓库根目录创建 .venv 开发环境，或通过 OPENRAG_PYTHON 指定解释器"
+        "请在仓库根目录创建 .venv 开发环境，或通过 LAMPLUME_PYTHON 指定解释器"
     } else {
         "请先运行 apps/backend/scripts/build_runtime.py 构建内置运行时"
     };
@@ -481,7 +481,7 @@ fn resolve_data_dir(app: &AppHandle, config: &AppConfig) -> Result<PathBuf, Stri
 
 fn ensure_writable(data_dir: &Path) -> Result<(), String> {
     fs::create_dir_all(data_dir).map_err(|exc| format!("无法创建数据目录 {}：{exc}", data_dir.display()))?;
-    let probe = data_dir.join(".openrag-write-test");
+    let probe = data_dir.join(".lamplume-write-test");
     OpenOptions::new()
         .create(true)
         .append(true)

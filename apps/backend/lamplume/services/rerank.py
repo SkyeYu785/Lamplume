@@ -196,7 +196,7 @@ def get_reranker() -> Reranker | None:
         return None
     if provider == "http":
         if not settings.rerank_base_url:
-            raise RuntimeError("OPENRAG_RERANK_BASE_URL is required for the http reranker")
+            raise RuntimeError("LAMPLUME_RERANK_BASE_URL is required for the http reranker")
         return HttpReranker(
             model=settings.rerank_model,
             base_url=settings.rerank_base_url,

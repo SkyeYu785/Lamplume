@@ -10,27 +10,27 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-os.environ["OPENRAG_DATA_DIR"] = tempfile.mkdtemp(prefix="openrag-test-")
-os.environ["OPENRAG_EMBEDDING_PROVIDER"] = "hash"
-os.environ["OPENRAG_EMBEDDING_DIM"] = "256"
-os.environ["OPENRAG_CHILD_TOKENS"] = "120"
-os.environ["OPENRAG_PARENT_TOKENS"] = "400"
-os.environ["OPENRAG_CHUNK_OVERLAP"] = "20"
-os.environ["OPENRAG_RERANK_PROVIDER"] = "none"
-os.environ["OPENRAG_VECTOR_STORE"] = "memory"
-os.environ["OPENRAG_MIN_SCORE"] = "0"
-os.environ["OPENRAG_RELATIVE_CUTOFF"] = "0"
-os.environ["OPENRAG_MAX_PER_DOC"] = "0"
-os.environ["OPENRAG_DEDUPE_PARENT"] = "true"
-os.environ["OPENRAG_LLM_BASE_URL"] = ""
-os.environ["OPENRAG_LLM_API_KEY"] = ""
-os.environ["OPENRAG_EVAL_AUTO_GENERATE"] = "false"
+os.environ["LAMPLUME_DATA_DIR"] = tempfile.mkdtemp(prefix="lamplume-test-")
+os.environ["LAMPLUME_EMBEDDING_PROVIDER"] = "hash"
+os.environ["LAMPLUME_EMBEDDING_DIM"] = "256"
+os.environ["LAMPLUME_CHILD_TOKENS"] = "120"
+os.environ["LAMPLUME_PARENT_TOKENS"] = "400"
+os.environ["LAMPLUME_CHUNK_OVERLAP"] = "20"
+os.environ["LAMPLUME_RERANK_PROVIDER"] = "none"
+os.environ["LAMPLUME_VECTOR_STORE"] = "memory"
+os.environ["LAMPLUME_MIN_SCORE"] = "0"
+os.environ["LAMPLUME_RELATIVE_CUTOFF"] = "0"
+os.environ["LAMPLUME_MAX_PER_DOC"] = "0"
+os.environ["LAMPLUME_DEDUPE_PARENT"] = "true"
+os.environ["LAMPLUME_LLM_BASE_URL"] = ""
+os.environ["LAMPLUME_LLM_API_KEY"] = ""
+os.environ["LAMPLUME_EVAL_AUTO_GENERATE"] = "false"
 
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
-from openrag import db  # noqa: E402
-from openrag.main import app  # noqa: E402
+from lamplume import db  # noqa: E402
+from lamplume.main import app  # noqa: E402
 
 TABLES = (
     "messages",

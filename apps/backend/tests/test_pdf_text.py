@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from openrag.services.pdf_text import (
+from lamplume.services.pdf_text import (
     clean_text,
     detect_boilerplate,
     heading_key,
@@ -8,7 +8,7 @@ from openrag.services.pdf_text import (
     reflow,
     strip_boilerplate,
 )
-from openrag.services.text import normalize
+from lamplume.services.text import normalize
 
 
 def test_normalize_replaces_control_characters_with_spaces():

@@ -1,4 +1,4 @@
-"""open-rag: a minimal, self-hosted RAG backend."""
+"""Lamplume: a minimal, self-hosted RAG backend."""
 
 from .config import VERSION
 

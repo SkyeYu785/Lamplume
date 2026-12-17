@@ -142,7 +142,7 @@ class ChromaVectorStore(VectorStore):
             import chromadb
         except ImportError as exc:  # pragma: no cover
             raise RuntimeError(
-                "OPENRAG_VECTOR_STORE=chroma 需要安装 chromadb：pip install 'open-rag[chroma]'"
+                "LAMPLUME_VECTOR_STORE=chroma 需要安装 chromadb：pip install 'lamplume[chroma]'"
             ) from exc
 
         if url:

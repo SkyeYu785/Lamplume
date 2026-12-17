@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from openrag.services.chunking import chunk_sections
-from openrag.services.parsing import ParseError, parse_file
+from lamplume.services.chunking import chunk_sections
+from lamplume.services.parsing import ParseError, parse_file
 
 ROOT = Path(__file__).resolve().parents[1]
 

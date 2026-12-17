@@ -1,7 +1,7 @@
 """Build the self-contained Python runtime for the desktop app.
 
 The runtime is a python-build-standalone CPython distribution (downloaded by
-``uv``) plus every Python dependency of open-rag (including Chroma) installed
+``uv``) plus every Python dependency of Lamplume (including Chroma) installed
 into its site-packages.  Tauri ships the resulting ``runtime/`` folder as a
 resource, so the installed app never needs a system Python or pip.
 
@@ -16,7 +16,7 @@ Usage (from the repo root):
 
 By default the script is incremental: an existing ``runtime/`` reuses the
 Python distribution, and only reinstalls dependencies when ``pyproject.toml``
-changed; otherwise it just refreshes the local ``openrag`` package.  Pass
+changed; otherwise it just refreshes the local ``lamplume`` package.  Pass
 ``--force`` to rebuild the runtime from scratch.
 """
 
@@ -33,7 +33,7 @@ from pathlib import Path
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
 REPO_ROOT = BACKEND_ROOT.parents[1]
 RUNTIME = REPO_ROOT / "apps" / "desktop" / "runtime"
-STATE_FILE = RUNTIME / ".openrag-runtime-state.json"
+STATE_FILE = RUNTIME / ".lamplume-runtime-state.json"
 PYTHON_SERIES = "3.12"
 IS_WINDOWS = sys.platform == "win32"
 PYTHON_EXE = Path("python.exe") if IS_WINDOWS else Path("bin") / "python3"
@@ -44,7 +44,7 @@ SITE_PACKAGES = (
 )
 
 # Chroma declares these as hard dependencies, but the embedded PersistentClient
-# path used by open-rag never imports them (they only serve server-side
+# path used by Lamplume never imports them (they only serve server-side
 # kubernetes discovery, Chroma's bundled ONNX default embedder, and
 # HuggingFace embedding functions).  Keep the list here so it is easy to audit.
 TRIM_SITE_PACKAGES = (
@@ -175,13 +175,13 @@ def main() -> int:
             not copied_distribution
             and state.get("pyproject_sha256") == fingerprint
             and state.get("python_series") == PYTHON_SERIES
-            and (site_packages / "openrag").is_dir()
+            and (site_packages / "lamplume").is_dir()
             and (site_packages / "fastapi").is_dir()
         )
 
         if deps_ready:
-            print("dependencies unchanged; refreshing openrag package only ...", flush=True)
-            remove_paths(site_packages, ("openrag", "open_rag-*.dist-info", "open_rag-*.egg-info"))
+            print("dependencies unchanged; refreshing lamplume package only ...", flush=True)
+            remove_paths(site_packages, ("lamplume", "lamplume-*.dist-info", "lamplume-*.egg-info"))
             run(
                 [
                     uv,
@@ -193,7 +193,7 @@ def main() -> int:
                     str(site_packages),
                     "--no-deps",
                     "--reinstall-package",
-                    "open-rag",
+                    "lamplume",
                     "--link-mode",
                     "copy",
                     "--compile-bytecode",
@@ -205,7 +205,7 @@ def main() -> int:
             if site_packages.exists():
                 shutil.rmtree(site_packages)
             site_packages.mkdir(parents=True, exist_ok=True)
-            # ``--target`` installs the built open-rag wheel and its dependencies at
+            # ``--target`` installs the built Lamplume wheel and its dependencies at
             # the top level, which is already on the standalone interpreter's
             # sys.path.  No PYTHONPATH or pip is needed at runtime.
             run(

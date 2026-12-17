@@ -1,8 +1,8 @@
 {
   "$schema": "../../../node_modules/@tauri-apps/cli/config.schema.json",
-  "productName": "open-rag",
+  "productName": "Lamplume",
   "version": "0.1.0",
-  "identifier": "com.openrag.desktop",
+  "identifier": "com.lamplume.desktop",
   "build": {
     "beforeDevCommand": "pnpm run dev",
     "devUrl": "http://localhost:5175",
@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "open-rag",
+        "title": "灯翎 Lamplume",
         "width": 1080,
         "height": 780,
         "minWidth": 860,

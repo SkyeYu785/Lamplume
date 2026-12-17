@@ -5,8 +5,8 @@ import csv
 import docx
 from openpyxl import Workbook
 
-from openrag.services.chunking import chunk_sections
-from openrag.services.parsing import parse_file
+from lamplume.services.chunking import chunk_sections
+from lamplume.services.parsing import parse_file
 
 
 def _write_docx(path):

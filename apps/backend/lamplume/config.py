@@ -112,72 +112,72 @@ def _resolve_web_dists() -> tuple[Path, Path]:
     repo_root = Path(__file__).resolve().parents[3]
     apps_root = repo_root / "apps"
     return (
-        _resolve_dist("OPENRAG_WEB_DIST", apps_root / "web-kb" / "dist"),
-        _resolve_dist("OPENRAG_EVAL_WEB_DIST", apps_root / "web-eval" / "dist"),
+        _resolve_dist("LAMPLUME_WEB_DIST", apps_root / "web-kb" / "dist"),
+        _resolve_dist("LAMPLUME_EVAL_WEB_DIST", apps_root / "web-eval" / "dist"),
     )
 
 
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
-    data_dir = Path(_str("OPENRAG_DATA_DIR", "data")).expanduser()
+    data_dir = Path(_str("LAMPLUME_DATA_DIR", "data")).expanduser()
     if not data_dir.is_absolute():
         data_dir = (Path.cwd() / data_dir).resolve()
 
-    origins = tuple(o.strip() for o in _str("OPENRAG_CORS_ORIGINS", "*").split(",") if o.strip())
+    origins = tuple(o.strip() for o in _str("LAMPLUME_CORS_ORIGINS", "*").split(",") if o.strip())
     web_dist, eval_web_dist = _resolve_web_dists()
 
-    # OPENRAG_CHUNK_SIZE is the pre-v0.2 name and is kept as an alias.
-    child_tokens = max(48, _int("OPENRAG_CHILD_TOKENS", _int("OPENRAG_CHUNK_SIZE", 320)))
-    parent_tokens = max(child_tokens * 2, _int("OPENRAG_PARENT_TOKENS", 1400))
-    overlap_tokens = max(0, min(_int("OPENRAG_CHUNK_OVERLAP", 48), child_tokens // 3))
+    # LAMPLUME_CHUNK_SIZE is the pre-v0.2 name and is kept as an alias.
+    child_tokens = max(48, _int("LAMPLUME_CHILD_TOKENS", _int("LAMPLUME_CHUNK_SIZE", 320)))
+    parent_tokens = max(child_tokens * 2, _int("LAMPLUME_PARENT_TOKENS", 1400))
+    overlap_tokens = max(0, min(_int("LAMPLUME_CHUNK_OVERLAP", 48), child_tokens // 3))
 
     settings = Settings(
         data_dir=data_dir,
-        db_path=data_dir / "openrag.db",
+        db_path=data_dir / "lamplume.db",
         upload_dir=data_dir / "uploads",
-        embedding_provider=_str("OPENRAG_EMBEDDING_PROVIDER", "openai").lower(),
-        embedding_model=_str("OPENRAG_EMBEDDING_MODEL", ""),
-        embedding_base_url=_str("OPENRAG_EMBEDDING_BASE_URL", "").rstrip("/"),
-        embedding_api_key=_str("OPENRAG_EMBEDDING_API_KEY"),
+        embedding_provider=_str("LAMPLUME_EMBEDDING_PROVIDER", "openai").lower(),
+        embedding_model=_str("LAMPLUME_EMBEDDING_MODEL", ""),
+        embedding_base_url=_str("LAMPLUME_EMBEDDING_BASE_URL", "").rstrip("/"),
+        embedding_api_key=_str("LAMPLUME_EMBEDDING_API_KEY"),
         # Only the explicit hash provider uses a fixed dimension; OpenAI
         # compatible endpoints are probed and the real dimension is persisted
         # on each knowledge base.
-        embedding_dim=_int("OPENRAG_EMBEDDING_DIM", 512),
+        embedding_dim=_int("LAMPLUME_EMBEDDING_DIM", 512),
         child_tokens=child_tokens,
         parent_tokens=parent_tokens,
         overlap_tokens=overlap_tokens,
-        max_upload_mb=max(1, _int("OPENRAG_MAX_UPLOAD_MB", 50)),
-        rerank_provider=_str("OPENRAG_RERANK_PROVIDER", "none").lower(),
-        rerank_model=_str("OPENRAG_RERANK_MODEL", "BAAI/bge-reranker-v2-m3"),
-        rerank_base_url=_str("OPENRAG_RERANK_BASE_URL", "http://127.0.0.1:8082/v1").rstrip("/"),
-        rerank_path=_str("OPENRAG_RERANK_PATH", "/rerank"),
-        rerank_api_key=_str("OPENRAG_RERANK_API_KEY"),
-        rerank_timeout=_float("OPENRAG_RERANK_TIMEOUT", 30.0),
-        rerank_candidates=max(1, _int("OPENRAG_RERANK_CANDIDATES", 30)),
-        min_score=_float("OPENRAG_MIN_SCORE", 0.01),
-        relative_cutoff=min(1.0, max(0.0, _float("OPENRAG_RELATIVE_CUTOFF", 0.0))),
-        max_per_doc=max(0, _int("OPENRAG_MAX_PER_DOC", 0)),
-        dedupe_parent=_bool("OPENRAG_DEDUPE_PARENT", True),
-        pdf_engine=_str("OPENRAG_PDF_ENGINE", "auto").lower(),
-        strip_boilerplate=_bool("OPENRAG_STRIP_BOILERPLATE", True),
-        pdf_table_fallback=_bool("OPENRAG_PDF_TABLE_FALLBACK", True),
-        vector_store=_str("OPENRAG_VECTOR_STORE", "memory").lower(),
-        chroma_path=data_dir / _str("OPENRAG_CHROMA_PATH", "chroma"),
-        chroma_url=_str("OPENRAG_CHROMA_URL"),
-        chroma_collection=_str("OPENRAG_CHROMA_COLLECTION", "openrag_chunks"),
-        chroma_search_ef=max(10, _int("OPENRAG_CHROMA_SEARCH_EF", 100)),
-        llm_base_url=_str("OPENRAG_LLM_BASE_URL"),
-        llm_model=_str("OPENRAG_LLM_MODEL", "local-model"),
-        llm_api_key=_str("OPENRAG_LLM_API_KEY"),
-        llm_timeout=_float("OPENRAG_LLM_TIMEOUT", 120.0),
-        llm_max_tokens=max(64, _int("OPENRAG_LLM_MAX_TOKENS", 512)),
-        llm_temperature=min(1.5, max(0.0, _float("OPENRAG_LLM_TEMPERATURE", 0.2))),
-        eval_auto_generate=_bool("OPENRAG_EVAL_AUTO_GENERATE", True),
-        eval_cases_per_doc=max(0, _int("OPENRAG_EVAL_CASES_PER_DOC", 20)),
+        max_upload_mb=max(1, _int("LAMPLUME_MAX_UPLOAD_MB", 50)),
+        rerank_provider=_str("LAMPLUME_RERANK_PROVIDER", "none").lower(),
+        rerank_model=_str("LAMPLUME_RERANK_MODEL", "BAAI/bge-reranker-v2-m3"),
+        rerank_base_url=_str("LAMPLUME_RERANK_BASE_URL", "http://127.0.0.1:8082/v1").rstrip("/"),
+        rerank_path=_str("LAMPLUME_RERANK_PATH", "/rerank"),
+        rerank_api_key=_str("LAMPLUME_RERANK_API_KEY"),
+        rerank_timeout=_float("LAMPLUME_RERANK_TIMEOUT", 30.0),
+        rerank_candidates=max(1, _int("LAMPLUME_RERANK_CANDIDATES", 30)),
+        min_score=_float("LAMPLUME_MIN_SCORE", 0.01),
+        relative_cutoff=min(1.0, max(0.0, _float("LAMPLUME_RELATIVE_CUTOFF", 0.0))),
+        max_per_doc=max(0, _int("LAMPLUME_MAX_PER_DOC", 0)),
+        dedupe_parent=_bool("LAMPLUME_DEDUPE_PARENT", True),
+        pdf_engine=_str("LAMPLUME_PDF_ENGINE", "auto").lower(),
+        strip_boilerplate=_bool("LAMPLUME_STRIP_BOILERPLATE", True),
+        pdf_table_fallback=_bool("LAMPLUME_PDF_TABLE_FALLBACK", True),
+        vector_store=_str("LAMPLUME_VECTOR_STORE", "memory").lower(),
+        chroma_path=data_dir / _str("LAMPLUME_CHROMA_PATH", "chroma"),
+        chroma_url=_str("LAMPLUME_CHROMA_URL"),
+        chroma_collection=_str("LAMPLUME_CHROMA_COLLECTION", "lamplume_chunks"),
+        chroma_search_ef=max(10, _int("LAMPLUME_CHROMA_SEARCH_EF", 100)),
+        llm_base_url=_str("LAMPLUME_LLM_BASE_URL"),
+        llm_model=_str("LAMPLUME_LLM_MODEL", "local-model"),
+        llm_api_key=_str("LAMPLUME_LLM_API_KEY"),
+        llm_timeout=_float("LAMPLUME_LLM_TIMEOUT", 120.0),
+        llm_max_tokens=max(64, _int("LAMPLUME_LLM_MAX_TOKENS", 512)),
+        llm_temperature=min(1.5, max(0.0, _float("LAMPLUME_LLM_TEMPERATURE", 0.2))),
+        eval_auto_generate=_bool("LAMPLUME_EVAL_AUTO_GENERATE", True),
+        eval_cases_per_doc=max(0, _int("LAMPLUME_EVAL_CASES_PER_DOC", 20)),
         web_dist=web_dist,
         eval_web_dist=eval_web_dist,
-        enable_kb_console=_bool("OPENRAG_ENABLE_KB_CONSOLE", True),
-        enable_eval_console=_bool("OPENRAG_ENABLE_EVAL_CONSOLE", True),
+        enable_kb_console=_bool("LAMPLUME_ENABLE_KB_CONSOLE", True),
+        enable_eval_console=_bool("LAMPLUME_ENABLE_EVAL_CONSOLE", True),
         cors_origins=origins or ("*",),
     )
     settings.ensure_dirs()

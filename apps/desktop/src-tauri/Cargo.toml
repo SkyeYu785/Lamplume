@@ -1,12 +1,12 @@
 [package]
-name = "open-rag-desktop"
+name = "lamplume-desktop"
 version = "0.1.0"
-description = "open-rag desktop launcher"
-authors = ["open-rag contributors"]
+description = "Lamplume desktop launcher"
+authors = ["Lamplume contributors"]
 edition = "2021"
 
 [lib]
-name = "open_rag_desktop_lib"
+name = "lamplume_desktop_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]

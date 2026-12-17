@@ -3,8 +3,8 @@ from __future__ import annotations
 import pytest
 from conftest import SAMPLE, upload
 
-from openrag.services import rerank as rerank_module
-from openrag.services.retrieval import Filters, _apply_filters
+from lamplume.services import rerank as rerank_module
+from lamplume.services.retrieval import Filters, _apply_filters
 
 
 @pytest.fixture(autouse=True)
@@ -83,7 +83,7 @@ class FakeReranker:
 
 def test_reranker_reorders_and_filters(client, kb, monkeypatch):
     upload(client, kb["id"], "E-201.md", SAMPLE)
-    monkeypatch.setattr("openrag.services.retrieval.get_reranker", lambda: FakeReranker())
+    monkeypatch.setattr("lamplume.services.retrieval.get_reranker", lambda: FakeReranker())
 
     payload = client.post(
         "/v1/retrieve",
@@ -117,7 +117,7 @@ def test_broken_reranker_falls_back_to_hybrid(client, kb, monkeypatch):
         def rerank(self, query: str, documents: list[str]) -> list[float]:
             raise RuntimeError("service down")
 
-    monkeypatch.setattr("openrag.services.retrieval.get_reranker", lambda: BrokenReranker())
+    monkeypatch.setattr("lamplume.services.retrieval.get_reranker", lambda: BrokenReranker())
 
     payload = client.post(
         "/v1/retrieve", json={"kb_id": kb["id"], "query": "机械密封", "top_k": 3}
@@ -137,7 +137,7 @@ def test_degenerate_rerank_scores_fall_back(client, kb, monkeypatch):
         def rerank(self, query: str, documents: list[str]) -> list[float]:
             return [1e-9 for _ in documents]
 
-    monkeypatch.setattr("openrag.services.retrieval.get_reranker", lambda: ZeroReranker())
+    monkeypatch.setattr("lamplume.services.retrieval.get_reranker", lambda: ZeroReranker())
 
     payload = client.post(
         "/v1/retrieve", json={"kb_id": kb["id"], "query": "机械密封", "top_k": 3}
@@ -162,7 +162,7 @@ def test_trusted_reranker_with_no_match_returns_no_hits(client, kb, monkeypatch)
                 return [0.99]
             return [1e-6 for _ in documents]
 
-    monkeypatch.setattr("openrag.services.retrieval.get_reranker", lambda: LowScoreReranker())
+    monkeypatch.setattr("lamplume.services.retrieval.get_reranker", lambda: LowScoreReranker())
 
     payload = client.post(
         "/v1/retrieve",

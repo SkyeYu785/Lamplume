@@ -1,9 +1,9 @@
 """Phase 0 end-to-end smoke test.
 
-Assumes the mock model API and open-rag are already running:
+Assumes the mock model API and Lamplume are already running:
 
     python scripts/mock_embedding_server.py --port 18081
-    OPENRAG_VECTOR_STORE=chroma ... python -m openrag --port 17800 --data-dir <dir>
+    LAMPLUME_VECTOR_STORE=chroma ... python -m lamplume --port 17800 --data-dir <dir>
 
 Then:
 
@@ -101,7 +101,7 @@ def main() -> int:
             },
         )
 
-    db_path = data_dir / "openrag.db"
+    db_path = data_dir / "lamplume.db"
     conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row
     rows = conn.execute(
@@ -122,7 +122,7 @@ def main() -> int:
         import chromadb
 
         client = chromadb.PersistentClient(path=str(data_dir / "chroma"))
-        collection = client.get_collection("openrag_chunks")
+        collection = client.get_collection("lamplume_chunks")
         stored = collection.get(where={"doc_id": doc_id}, include=["documents", "metadatas"])
         count = len(stored.get("ids") or [])
         docs = stored.get("documents")

@@ -40,7 +40,7 @@ function ConsoleApp() {
           <span className="logo" aria-hidden="true">
             ◈
           </span>
-          <span>open-rag</span>
+          <span>灯翎</span>
         </a>
         <nav className="tabs" aria-label="主导航">
           {config?.web.kb_console ? <a href="/">知识库 + 问答</a> : null}
@@ -72,13 +72,13 @@ function ConsoleApp() {
       <main id="view" className="view" aria-live="polite">
         {loading && !config ? (
           <div className="card">
-            <EmptyState icon="◈" title="加载中…" text="正在连接本地 open-rag 服务" />
+            <EmptyState icon="◈" title="加载中…" text="正在连接本地灯翎服务" />
           </div>
         ) : error && !config ? (
           <div className="card">
             <EmptyState
               icon="!"
-              title="无法连接 open-rag 服务"
+              title="无法连接灯翎服务"
               text={error}
               action={
                 <button type="button" className="btn primary" onClick={() => void load()}>

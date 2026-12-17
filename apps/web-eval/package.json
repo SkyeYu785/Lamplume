@@ -1,5 +1,5 @@
 {
-  "name": "@openrag/eval-web",
+  "name": "@lamplume/eval-web",
   "private": true,
   "version": "0.1.0",
   "type": "module",

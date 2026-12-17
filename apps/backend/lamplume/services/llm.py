@@ -54,7 +54,7 @@ class LLMClient:
         temperature: float | None = None,
     ) -> str:
         if not self.base_url:
-            raise LLMUnavailable("未配置 OPENRAG_LLM_BASE_URL")
+            raise LLMUnavailable("未配置 LAMPLUME_LLM_BASE_URL")
 
         import httpx
 
@@ -91,7 +91,7 @@ class LLMClient:
 def get_llm() -> LLMClient:
     settings = get_settings()
     if not settings.llm_base_url:
-        raise LLMUnavailable("未配置 OPENRAG_LLM_BASE_URL，无法生成回答")
+        raise LLMUnavailable("未配置 LAMPLUME_LLM_BASE_URL，无法生成回答")
     return LLMClient(
         base_url=settings.llm_base_url,
         model=settings.llm_model,

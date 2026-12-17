@@ -8,7 +8,7 @@ cheap estimate, so the default counter is a heuristic calibrated on the two:
 * every 4 latin/digit characters count as 1 token,
 * whitespace is free.
 
-If ``tiktoken`` is installed and ``OPENRAG_TOKENIZER=tiktoken`` is set, the
+If ``tiktoken`` is installed and ``LAMPLUME_TOKENIZER=tiktoken`` is set, the
 cl100k_base tokenizer is used instead (useful for OpenAI embedding models).
 """
 
@@ -50,7 +50,7 @@ def count_tokens(text: str) -> int:
     """Estimate the number of tokens in ``text``."""
     if not text:
         return 0
-    if os.getenv("OPENRAG_TOKENIZER", "").strip().lower() == "tiktoken":
+    if os.getenv("LAMPLUME_TOKENIZER", "").strip().lower() == "tiktoken":
         encoder = _tiktoken_encoder()
         if encoder is not None:
             return len(encoder.encode(text))

@@ -188,7 +188,7 @@ pub fn run() {
             open_target
         ])
         .build(tauri::generate_context!())
-        .expect("error while building open-rag desktop")
+        .expect("error while building Lamplume desktop")
         .run(|app_handle, event| {
             if let RunEvent::Exit = event {
                 app_handle.state::<ServiceManager>().stop();

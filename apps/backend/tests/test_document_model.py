@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from openrag.services.document import (
+from lamplume.services.document import (
     ParsedDocument,
     Section,
     Table,

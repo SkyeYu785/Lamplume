@@ -1,5 +1,5 @@
 {
-  "name": "@openrag/shared",
+  "name": "@lamplume/shared",
   "private": true,
   "version": "0.1.0",
   "type": "module",

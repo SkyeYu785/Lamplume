@@ -207,7 +207,7 @@ function App() {
         <div className="brand">
           <span className="logo" aria-hidden="true">◈</span>
           <div>
-            <strong>open-rag</strong>
+            <strong>灯翎 Lamplume</strong>
             <span>本地 RAG 引擎 · 桌面版</span>
           </div>
         </div>
@@ -287,7 +287,7 @@ function App() {
               placeholder="留空则使用应用本地数据目录"
             />
             <p className="hint">
-              数据目录包含 <code>openrag.db</code>、<code>uploads/</code>、<code>chroma/</code>。
+              数据目录包含 <code>lamplume.db</code>、<code>uploads/</code>、<code>chroma/</code>。
             </p>
           </section>
 

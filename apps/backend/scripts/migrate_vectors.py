@@ -2,8 +2,8 @@
 
 Usage::
 
-    pip install "open-rag[chroma]"
-    # 环境变量: OPENRAG_VECTOR_STORE=chroma
+    pip install "lamplume[chroma]"
+    # 环境变量: LAMPLUME_VECTOR_STORE=chroma
     python scripts/migrate_vectors.py
     python scripts/migrate_vectors.py --kb <kb_id> --reset
 """
@@ -20,9 +20,9 @@ if str(ROOT) not in sys.path:
 
 import numpy as np  # noqa: E402
 
-from openrag import db  # noqa: E402
-from openrag.config import get_settings  # noqa: E402
-from openrag.services.vector_store import (  # noqa: E402
+from lamplume import db  # noqa: E402
+from lamplume.config import get_settings  # noqa: E402
+from lamplume.services.vector_store import (  # noqa: E402
     ChromaVectorStore,
     VectorRecord,
     get_vector_store,
@@ -38,7 +38,7 @@ def main() -> None:
 
     settings = get_settings()
     if settings.vector_store != "chroma":
-        print("OPENRAG_VECTOR_STORE 不是 chroma，当前配置为:", settings.vector_store)
+        print("LAMPLUME_VECTOR_STORE 不是 chroma，当前配置为:", settings.vector_store)
         return
 
     store = get_vector_store()

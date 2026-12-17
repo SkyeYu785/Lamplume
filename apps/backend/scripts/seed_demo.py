@@ -18,9 +18,9 @@ if str(ROOT) not in sys.path:
 
 from openpyxl import Workbook  # noqa: E402
 
-from openrag import db  # noqa: E402
-from openrag.config import get_settings  # noqa: E402
-from openrag.services import ingestion  # noqa: E402
+from lamplume import db  # noqa: E402
+from lamplume.config import get_settings  # noqa: E402
+from lamplume.services import ingestion  # noqa: E402
 
 KB_NAME = "演示 · 工厂设备资料"
 
@@ -168,7 +168,7 @@ def main() -> None:
         )
 
     print(f"已创建评测集「设备问答 · 冒烟测试」，共 {len(CASES)} 条用例。")
-    print("启动服务：python -m openrag  →  http://127.0.0.1:8000")
+    print("启动服务：python -m lamplume  →  http://127.0.0.1:8000")
 
 
 if __name__ == "__main__":

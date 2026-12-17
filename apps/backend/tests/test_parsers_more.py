@@ -6,7 +6,7 @@ from openpyxl import Workbook
 from pptx import Presentation
 from pptx.util import Inches
 
-from openrag.services.parsing import (
+from lamplume.services.parsing import (
     SUPPORTED_EXTENSIONS,
     detect_extension,
     is_table_continuation,

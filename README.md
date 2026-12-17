@@ -1,6 +1,6 @@
-# open-rag
+# 灯翎 Lamplume
 
-一个最小可用的**自托管 RAG 检索后端**：上传文档 → 解析分块 → 混合检索 → 检索评测。自带 Web UI，单进程、零外部依赖即可跑起来。
+灯翎（Lamplume）是一个最小可用的**自托管 RAG 检索后端**：上传文档 → 解析分块 → 混合检索 → 检索评测。自带 Web UI，单进程、零外部依赖即可跑起来。
 
 > 检索链路不依赖任何 LLM，既能被 Dify / LangChain / 自研 Agent 直接当检索层用，也能独立做召回质量评测。配置 LLM 后，额外提供可选问答，并在文档入库时自动生成评测集。
 
@@ -53,18 +53,18 @@
 
 ```bash
 # 1. 环境（Python 3.10+）
-conda create -n open-rag python=3.12 -y
-conda activate open-rag
+conda create -n lamplume python=3.12 -y
+conda activate lamplume
 pip install -e "./apps/backend[dev]"
 
 # 2. 配置 embedding（V1 仅支持 OpenAI 兼容 /embeddings，未配置时服务拒绝启动）
-export OPENRAG_EMBEDDING_PROVIDER=openai
-export OPENRAG_EMBEDDING_BASE_URL=http://localhost:11434/v1
-export OPENRAG_EMBEDDING_MODEL=bge-m3
-# 离线开发/测试可改用：export OPENRAG_EMBEDDING_PROVIDER=hash
+export LAMPLUME_EMBEDDING_PROVIDER=openai
+export LAMPLUME_EMBEDDING_BASE_URL=http://localhost:11434/v1
+export LAMPLUME_EMBEDDING_MODEL=bge-m3
+# 离线开发/测试可改用：export LAMPLUME_EMBEDDING_PROVIDER=hash
 
 # 3. 启动
-python -m openrag
+python -m lamplume
 # → http://127.0.0.1:8000        Web UI
 # → http://127.0.0.1:8000/docs    OpenAPI 文档
 
@@ -78,8 +78,8 @@ macOS / Linux 不使用 conda 时，可用仓库内虚拟环境：
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -e "./apps/backend[dev]"
-# 按需导出上面的 OPENRAG_EMBEDDING_* 环境变量后启动
-python -m openrag
+# 按需导出上面的 LAMPLUME_EMBEDDING_* 环境变量后启动
+python -m lamplume
 ```
 
 Web 控制台与桌面配置页本地开发（根目录 pnpm workspace）：
@@ -106,9 +106,9 @@ pnpm tauri:dev                                                      # 本地开�
 pnpm tauri:build                                                    # 打包（自动构建前端并增量更新 runtime）
 ```
 
-`build_runtime.py` 默认增量执行：复用已有 `runtime/` 中的 Python 解释器；`pyproject.toml` 未变化时只重新安装本地 `openrag` 包（不重装第三方依赖），依赖变化时才全量重装依赖。需要彻底重建运行时（例如切换 Python 版本或运行时损坏）时再加 `--force`。
+`build_runtime.py` 默认增量执行：复用已有 `runtime/` 中的 Python 解释器；`pyproject.toml` 未变化时只重新安装本地 `lamplume` 包（不重装第三方依赖），依赖变化时才全量重装依赖。需要彻底重建运行时（例如切换 Python 版本或运行时损坏）时再加 `--force`。
 
-本地开发（debug 构建）只使用仓库 `.venv/bin/python3` 与 PATH 中的 `python3`，不会使用 `runtime/`；也可通过 `OPENRAG_PYTHON=/path/to/python` 指定解释器。桌面启动器默认使用嵌入式 Chroma，开发环境需安装 `pip install -e "./apps/backend[chroma]"`。
+本地开发（debug 构建）只使用仓库 `.venv/bin/python3` 与 PATH 中的 `python3`，不会使用 `runtime/`；也可通过 `LAMPLUME_PYTHON=/path/to/python` 指定解释器。桌面启动器默认使用嵌入式 Chroma，开发环境需安装 `pip install -e "./apps/backend[chroma]"`。
 
 构建步骤、Phase 0 实测结果与已知限制见 [`docs/desktop-v1-phase0.md`](docs/desktop-v1-phase0.md)；Phase 1 的数据层改造（embedding 强制配置、KB 元数据、入库状态机、Chroma 补写、多轮会话与查询改写）见 [`docs/desktop-v1-phase1.md`](docs/desktop-v1-phase1.md)；Phase 2 的完整 React Web 控制台（知识库管理、多轮问答、检索评测）见 [`docs/desktop-v1-phase2.md`](docs/desktop-v1-phase2.md)；Phase 3 的答案级评测见 [`docs/desktop-v1-phase3.md`](docs/desktop-v1-phase3.md)；Phase 4 的 Windows 凭据库与发布收尾见 [`docs/desktop-v1-phase4.md`](docs/desktop-v1-phase4.md)；发布前剩余事项与后续技术债见 [`docs/desktop-v1-remaining.md`](docs/desktop-v1-remaining.md)。
 
@@ -124,12 +124,12 @@ V1 默认 `openai`：通过任意 OpenAI 兼容 `/embeddings` 接口获取向量
 
 ```bash
 # 复用已有的 OpenAI 兼容模型服务
-export OPENRAG_EMBEDDING_PROVIDER=openai
-export OPENRAG_EMBEDDING_BASE_URL=http://localhost:11434/v1
-export OPENRAG_EMBEDDING_MODEL=bge-m3
-export OPENRAG_EMBEDDING_API_KEY=        # 本地服务通常留空
+export LAMPLUME_EMBEDDING_PROVIDER=openai
+export LAMPLUME_EMBEDDING_BASE_URL=http://localhost:11434/v1
+export LAMPLUME_EMBEDDING_MODEL=bge-m3
+export LAMPLUME_EMBEDDING_API_KEY=        # 本地服务通常留空
 
-python -m openrag
+python -m lamplume
 ```
 
 > ⚠️ 同一个知识库必须始终使用同一个 embedding 模型。模型不一致时检索/入库会明确报错（而不是静默返回错误结果）；知识库可通过 `POST /v1/knowledge-bases/{id}/rebuild-vectors` 在当前模型一致的前提下重建向量索引。
@@ -223,10 +223,10 @@ curl -s -X POST localhost:8000/v1/retrieve \
 配置任意 OpenAI 兼容的 `/v1/chat/completions` 端点后，`/v1/answer` 会在检索结果上生成带引用的回答：
 
 ```bash
-OPENRAG_LLM_BASE_URL=http://127.0.0.1:8082
-OPENRAG_LLM_MODEL=Qwen2.5-7B-Instruct-q4_k_m-admin-4bc7F5.gguf
-OPENRAG_LLM_MAX_TOKENS=512
-OPENRAG_LLM_TEMPERATURE=0.2
+LAMPLUME_LLM_BASE_URL=http://127.0.0.1:8082
+LAMPLUME_LLM_MODEL=Qwen2.5-7B-Instruct-q4_k_m-admin-4bc7F5.gguf
+LAMPLUME_LLM_MAX_TOKENS=512
+LAMPLUME_LLM_TEMPERATURE=0.2
 ```
 
 ```bash
@@ -272,9 +272,9 @@ python apps/backend/scripts/answer_eval.py --dataset "E-201离心泵手册 · �
 
 ### 自动生成（推荐）
 
-配置了 `OPENRAG_LLM_BASE_URL` 后，每篇文档解析完成时，系统会自动：
+配置了 `LAMPLUME_LLM_BASE_URL` 后，每篇文档解析完成时，系统会自动：
 
-1. 从该文档的子分块中抽取样本（默认每篇最多 20 个，`OPENRAG_EVAL_CASES_PER_DOC`；设 `0` 表示全部分块）；
+1. 从该文档的子分块中抽取样本（默认每篇最多 20 个，`LAMPLUME_EVAL_CASES_PER_DOC`；设 `0` 表示全部分块）；
 2. 调 LLM 为每个分块提取一个简洁问题和答案（限制问题/答案长度，表格分块也能出题，目录和页眉会被跳过）；
 3. 建立名为 `<文档名> · 自动评测集` 的评测集，参考分块就是该分块本身。
 
@@ -312,7 +312,7 @@ python apps/backend/scripts/eval_baseline.py --dataset "E-201离心泵手册 · 
 
 `docs/evaluation-p0.md` 记录了早期手工标注语料上的 baseline 结果和结论。
 
-建议先用 **20–50 条真实问题**建立起基线，再调 `OPENRAG_CHILD_TOKENS`、`top_k`、embedding 模型。指标不动就不要继续加功能。
+建议先用 **20–50 条真实问题**建立起基线，再调 `LAMPLUME_CHILD_TOKENS`、`top_k`、embedding 模型。指标不动就不要继续加功能。
 
 ## 配置
 
@@ -320,47 +320,47 @@ python apps/backend/scripts/eval_baseline.py --dataset "E-201离心泵手册 · 
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
-| `OPENRAG_DATA_DIR` | `data` | 数据目录（SQLite、上传文件） |
-| `OPENRAG_EMBEDDING_PROVIDER` | `openai` | `openai`；`hash` 仅用于测试/离线开发 |
-| `OPENRAG_EMBEDDING_MODEL` | –（必填） | OpenAI 兼容模型名 |
-| `OPENRAG_EMBEDDING_BASE_URL` | –（必填） | OpenAI 兼容服务地址（如 `http://localhost:11434/v1`） |
-| `OPENRAG_EMBEDDING_API_KEY` | – | Bearer token（本地服务通常留空） |
-| `OPENRAG_EMBEDDING_DIM` | `512` | 仅 `hash` provider 的维度；`openai` 自动探测 |
-| `OPENRAG_CHILD_TOKENS` | `320` | 检索单元（child）目标长度，token |
-| `OPENRAG_PARENT_TOKENS` | `1400` | 父块（parent）目标长度，token |
-| `OPENRAG_CHUNK_OVERLAP` | `48` | 相邻 child 的重叠 token 数 |
-| `OPENRAG_MAX_UPLOAD_MB` | `50` | 单文件大小上限 |
-| `OPENRAG_RERANK_PROVIDER` | `none` | `none` / `http` / `local` |
-| `OPENRAG_RERANK_BASE_URL` | `http://127.0.0.1:8082/v1` | rerank 服务地址 |
-| `OPENRAG_RERANK_PATH` | `/rerank` | rerank 路径 |
-| `OPENRAG_RERANK_MODEL` | `BAAI/bge-reranker-v2-m3` | 模型名 |
-| `OPENRAG_RERANK_API_KEY` | – | Bearer token |
-| `OPENRAG_RERANK_CANDIDATES` | `30` | 送入 rerank 的候选数 |
-| `OPENRAG_MIN_SCORE` | `0.01` | 绝对分阈值，低于该值的分块丢弃 |
-| `OPENRAG_RELATIVE_CUTOFF` | `0` | 低于 `top × 该值` 的结果丢弃；0 关闭，建议用评测集标定 |
-| `OPENRAG_MAX_PER_DOC` | `0` | 每文档最多返回的分块数，0 不限 |
-| `OPENRAG_DEDUPE_PARENT` | `true` | 同一父块只保留最高分子块 |
-| `OPENRAG_VECTOR_STORE` | `memory` | `memory` / `chroma` |
-| `OPENRAG_CHROMA_PATH` | `chroma` | 相对 `OPENRAG_DATA_DIR` 的本地目录 |
-| `OPENRAG_CHROMA_URL` | – | 设置后改用 Chroma server |
-| `OPENRAG_CHROMA_COLLECTION` | `openrag_chunks` | collection 名称 |
-| `OPENRAG_CHROMA_SEARCH_EF` | `100` | HNSW 搜索宽度，越大召回越高、越慢 |
-| `OPENRAG_LLM_BASE_URL` | – | OpenAI 兼容端点，留空则禁用 `/v1/answer` |
-| `OPENRAG_LLM_MODEL` | `local-model` | 模型名 |
-| `OPENRAG_LLM_API_KEY` | – | Bearer token（本地服务通常留空） |
-| `OPENRAG_LLM_MAX_TOKENS` | `512` | 回答长度上限 |
-| `OPENRAG_LLM_TEMPERATURE` | `0.2` | 采样温度 |
-| `OPENRAG_EVAL_AUTO_GENERATE` | `true` | 文档解析完成后自动生成评测集（需配置 LLM） |
-| `OPENRAG_EVAL_CASES_PER_DOC` | `20` | 每篇文档最多生成多少条用例；`0` 表示所有分块 |
-| `OPENRAG_PDF_ENGINE` | `auto` | `auto` / `pdfplumber` / `pypdf` |
-| `OPENRAG_STRIP_BOILERPLATE` | `true` | 去除跨页重复的页眉页脚/水印/页码 |
-| `OPENRAG_PDF_TABLE_FALLBACK` | `true` | 无框线表格的文本策略回退 |
-| `OPENRAG_HOST` / `OPENRAG_PORT` | `127.0.0.1` / `8000` | 监听地址 |
-| `OPENRAG_CORS_ORIGINS` | `*` | 逗号分隔的允许来源 |
-| `OPENRAG_WEB_DIST` | `apps/web-kb/dist` | 知识库+问答控制台静态产物目录（桌面端指向打包的 `web/kb/`） |
-| `OPENRAG_EVAL_WEB_DIST` | `apps/web-eval/dist` | 评测控制台静态产物目录（桌面端指向打包的 `web/eval/`） |
-| `OPENRAG_ENABLE_KB_CONSOLE` | `true` | 挂载知识库+问答控制台（`/`） |
-| `OPENRAG_ENABLE_EVAL_CONSOLE` | `true` | 挂载评测页面（`/eval`） |
+| `LAMPLUME_DATA_DIR` | `data` | 数据目录（SQLite、上传文件） |
+| `LAMPLUME_EMBEDDING_PROVIDER` | `openai` | `openai`；`hash` 仅用于测试/离线开发 |
+| `LAMPLUME_EMBEDDING_MODEL` | –（必填） | OpenAI 兼容模型名 |
+| `LAMPLUME_EMBEDDING_BASE_URL` | –（必填） | OpenAI 兼容服务地址（如 `http://localhost:11434/v1`） |
+| `LAMPLUME_EMBEDDING_API_KEY` | – | Bearer token（本地服务通常留空） |
+| `LAMPLUME_EMBEDDING_DIM` | `512` | 仅 `hash` provider 的维度；`openai` 自动探测 |
+| `LAMPLUME_CHILD_TOKENS` | `320` | 检索单元（child）目标长度，token |
+| `LAMPLUME_PARENT_TOKENS` | `1400` | 父块（parent）目标长度，token |
+| `LAMPLUME_CHUNK_OVERLAP` | `48` | 相邻 child 的重叠 token 数 |
+| `LAMPLUME_MAX_UPLOAD_MB` | `50` | 单文件大小上限 |
+| `LAMPLUME_RERANK_PROVIDER` | `none` | `none` / `http` / `local` |
+| `LAMPLUME_RERANK_BASE_URL` | `http://127.0.0.1:8082/v1` | rerank 服务地址 |
+| `LAMPLUME_RERANK_PATH` | `/rerank` | rerank 路径 |
+| `LAMPLUME_RERANK_MODEL` | `BAAI/bge-reranker-v2-m3` | 模型名 |
+| `LAMPLUME_RERANK_API_KEY` | – | Bearer token |
+| `LAMPLUME_RERANK_CANDIDATES` | `30` | 送入 rerank 的候选数 |
+| `LAMPLUME_MIN_SCORE` | `0.01` | 绝对分阈值，低于该值的分块丢弃 |
+| `LAMPLUME_RELATIVE_CUTOFF` | `0` | 低于 `top × 该值` 的结果丢弃；0 关闭，建议用评测集标定 |
+| `LAMPLUME_MAX_PER_DOC` | `0` | 每文档最多返回的分块数，0 不限 |
+| `LAMPLUME_DEDUPE_PARENT` | `true` | 同一父块只保留最高分子块 |
+| `LAMPLUME_VECTOR_STORE` | `memory` | `memory` / `chroma` |
+| `LAMPLUME_CHROMA_PATH` | `chroma` | 相对 `LAMPLUME_DATA_DIR` 的本地目录 |
+| `LAMPLUME_CHROMA_URL` | – | 设置后改用 Chroma server |
+| `LAMPLUME_CHROMA_COLLECTION` | `lamplume_chunks` | collection 名称 |
+| `LAMPLUME_CHROMA_SEARCH_EF` | `100` | HNSW 搜索宽度，越大召回越高、越慢 |
+| `LAMPLUME_LLM_BASE_URL` | – | OpenAI 兼容端点，留空则禁用 `/v1/answer` |
+| `LAMPLUME_LLM_MODEL` | `local-model` | 模型名 |
+| `LAMPLUME_LLM_API_KEY` | – | Bearer token（本地服务通常留空） |
+| `LAMPLUME_LLM_MAX_TOKENS` | `512` | 回答长度上限 |
+| `LAMPLUME_LLM_TEMPERATURE` | `0.2` | 采样温度 |
+| `LAMPLUME_EVAL_AUTO_GENERATE` | `true` | 文档解析完成后自动生成评测集（需配置 LLM） |
+| `LAMPLUME_EVAL_CASES_PER_DOC` | `20` | 每篇文档最多生成多少条用例；`0` 表示所有分块 |
+| `LAMPLUME_PDF_ENGINE` | `auto` | `auto` / `pdfplumber` / `pypdf` |
+| `LAMPLUME_STRIP_BOILERPLATE` | `true` | 去除跨页重复的页眉页脚/水印/页码 |
+| `LAMPLUME_PDF_TABLE_FALLBACK` | `true` | 无框线表格的文本策略回退 |
+| `LAMPLUME_HOST` / `LAMPLUME_PORT` | `127.0.0.1` / `8000` | 监听地址 |
+| `LAMPLUME_CORS_ORIGINS` | `*` | 逗号分隔的允许来源 |
+| `LAMPLUME_WEB_DIST` | `apps/web-kb/dist` | 知识库+问答控制台静态产物目录（桌面端指向打包的 `web/kb/`） |
+| `LAMPLUME_EVAL_WEB_DIST` | `apps/web-eval/dist` | 评测控制台静态产物目录（桌面端指向打包的 `web/eval/`） |
+| `LAMPLUME_ENABLE_KB_CONSOLE` | `true` | 挂载知识库+问答控制台（`/`） |
+| `LAMPLUME_ENABLE_EVAL_CONSOLE` | `true` | 挂载评测页面（`/eval`） |
 
 ### 分块与上下文（parent / child）
 
@@ -372,7 +372,7 @@ python apps/backend/scripts/eval_baseline.py --dataset "E-201离心泵手册 · 
 4. **父子回填**：只索引 child；检索命中后 `context` 返回 parent，检索精度和生成上下文两头都要；
 5. **可回溯**：每块带 `page`、标题路径和 `start_offset/end_offset`（相对所在解析段）。
 
-> `OPENRAG_CHUNK_SIZE` 仍作为 `OPENRAG_CHILD_TOKENS` 的别名保留，但语义已从「字符」改为「token」。
+> `LAMPLUME_CHUNK_SIZE` 仍作为 `LAMPLUME_CHILD_TOKENS` 的别名保留，但语义已从「字符」改为「token」。
 
 ### PDF 清洗与段落还原
 
@@ -392,7 +392,7 @@ PDF 是最容易"看起来能用、实际一团糟"的格式。解析时做了�
 跨页统计短行（≤80 字符）的出现次数，出现在 ≥60% 页面上的行判定为 running header/footer 或水印，直接删除；只由页码构成的行（`- 3 -`、`第 3 页`、`3 / 20`）也会清掉。删除条数记录在 `quality.boilerplate_lines`。
 
 ```bash
-OPENRAG_STRIP_BOILERPLATE=true   # 默认开启
+LAMPLUME_STRIP_BOILERPLATE=true   # 默认开启
 ```
 
 ### 表格增强
@@ -402,7 +402,7 @@ OPENRAG_STRIP_BOILERPLATE=true   # 默认开启
 - **无边框表格**：优先用框线识别；没有框线时回退到 `text` 策略，并要求至少 2 列、2 行、单元格填充率 ≥ 40%，避免把正文切成假表格。
 
 ```bash
-OPENRAG_PDF_TABLE_FALLBACK=true   # 默认开启
+LAMPLUME_PDF_TABLE_FALLBACK=true   # 默认开启
 ```
 
 ### 统一文档模型
@@ -413,7 +413,7 @@ OPENRAG_PDF_TABLE_FALLBACK=true   # 默认开启
 - `blocks`：带类型的结构，`heading / paragraph / table`，含 `page`、`level`、`bbox`。
 
 ```python
-from openrag.services.parsing import parse_file
+from lamplume.services.parsing import parse_file
 
 document = parse_file(path)
 for page in document.to_pages():
@@ -444,7 +444,7 @@ python apps/backend/scripts/make_test_docs.py --out testdata/p0
 
 ### 向量存储（memory / Chroma）
 
-向量层有两套实现，通过 `OPENRAG_VECTOR_STORE` 切换：
+向量层有两套实现，通过 `LAMPLUME_VECTOR_STORE` 切换：
 
 | | `memory`（默认） | `chroma` |
 | --- | --- | --- |
@@ -458,16 +458,16 @@ python apps/backend/scripts/make_test_docs.py --out testdata/p0
 pip install -e "./apps/backend[chroma]"
 
 # 环境变量
-OPENRAG_VECTOR_STORE=chroma
-OPENRAG_CHROMA_PATH=chroma
-OPENRAG_CHROMA_COLLECTION=openrag_chunks
-OPENRAG_CHROMA_SEARCH_EF=100
+LAMPLUME_VECTOR_STORE=chroma
+LAMPLUME_CHROMA_PATH=chroma
+LAMPLUME_CHROMA_COLLECTION=lamplume_chunks
+LAMPLUME_CHROMA_SEARCH_EF=100
 
 # 把已有 SQLite 向量回填到 Chroma（可重复执行）
 python apps/backend/scripts/migrate_vectors.py
 ```
 
-回滚只需把 `OPENRAG_VECTOR_STORE` 改回 `memory`——SQLite 里的向量一直都在。详细的改前/改后对比、基准数据和注意事项见 [`docs/chroma-migration.md`](docs/chroma-migration.md)。
+回滚只需把 `LAMPLUME_VECTOR_STORE` 改回 `memory`——SQLite 里的向量一直都在。详细的改前/改后对比、基准数据和注意事项见 [`docs/chroma-migration.md`](docs/chroma-migration.md)。
 
 > 注意：Chroma 只接管向量层，BM25 仍在进程内全量构建；要做到完全增量，下一步需要把 BM25 迁到 FTS5 或搜索引擎。
 
@@ -496,7 +496,7 @@ python apps/backend/scripts/migrate_vectors.py
 ### 扩展解析器
 
 ```python
-from openrag.services.parsing import ParsedDocument, ParserSpec, Section, register_parser
+from lamplume.services.parsing import ParsedDocument, ParserSpec, Section, register_parser
 
 
 def parse_jsonl(path):
@@ -513,7 +513,7 @@ register_parser(ParserSpec("jsonl", (".jsonl",), parse_jsonl, "JSON Lines"))
 
 `top_k` 只是上限，不代表一定返回 k 条。每次检索：
 
-1. **混合召回**（向量 + BM25，RRF），候选上限 `OPENRAG_RERANK_CANDIDATES`；
+1. **混合召回**（向量 + BM25，RRF），候选上限 `LAMPLUME_RERANK_CANDIDATES`；
 2. **rerank**（可选）：cross-encoder 对「问题 × 候选分块」逐条打分，把"同主题"和"能回答"分开；
 3. **过滤**：绝对分 `min_score`、相对分 `score < top × relative_cutoff`；
 4. **去重**：同一 parent 只保留最高分子块；可选每文档上限 `max_per_doc`；
@@ -523,26 +523,26 @@ register_parser(ParserSpec("jsonl", (".jsonl",), parse_jsonl, "JSON Lines"))
 
 ```bash
 # 任何实现该契约的服务都可以：Cohere / Jina / vLLM / Xinference / TEI / 自建
-OPENRAG_RERANK_PROVIDER=http
-OPENRAG_RERANK_BASE_URL=http://127.0.0.1:8082/v1
-OPENRAG_RERANK_PATH=/rerank
-OPENRAG_RERANK_MODEL=BAAI/bge-reranker-v2-m3
-OPENRAG_RERANK_API_KEY=
-OPENRAG_RERANK_CANDIDATES=30
+LAMPLUME_RERANK_PROVIDER=http
+LAMPLUME_RERANK_BASE_URL=http://127.0.0.1:8082/v1
+LAMPLUME_RERANK_PATH=/rerank
+LAMPLUME_RERANK_MODEL=BAAI/bge-reranker-v2-m3
+LAMPLUME_RERANK_API_KEY=
+LAMPLUME_RERANK_CANDIDATES=30
 ```
 
-请求体 `{"model","query","documents","top_n"}`，响应 `{"results":[{"index","relevance_score"}]}`（也兼容 TEI 的顶层数组）。服务返回 logits 时会自动 sigmoid 归一化，阈值才能通用。本地模型用 `OPENRAG_RERANK_PROVIDER=local` + `pip install -e "./apps/backend[local]"`。
+请求体 `{"model","query","documents","top_n"}`，响应 `{"results":[{"index","relevance_score"}]}`（也兼容 TEI 的顶层数组）。服务返回 logits 时会自动 sigmoid 归一化，阈值才能通用。本地模型用 `LAMPLUME_RERANK_PROVIDER=local` + `pip install -e "./apps/backend[local]"`。
 
 **分数异常排查**：系统在首次使用 reranker 时，会用一对**完全相同**的文本做自检（正常模型应接近 1.0）。自检不通过才会判定服务不可用并回退到混合检索，同时在 `rerank_warning` 和 UI 中提示。典型例子是 **llama.cpp 的 `/v1/rerank` 只实现 classification-head 重排模型**（bge-reranker-v2-m3 等），而 Qwen3-Reranker 是生成式 yes/no 打分，需要 vLLM / SGLang 部署。
 
-自检通过后，模型给低分就代表「真的不相关」：低于 `OPENRAG_MIN_SCORE`（默认 0.01）的结果会被过滤掉，可能返回 0 条，这是正确行为，不会被误判成服务故障。
+自检通过后，模型给低分就代表「真的不相关」：低于 `LAMPLUME_MIN_SCORE`（默认 0.01）的结果会被过滤掉，可能返回 0 条，这是正确行为，不会被误判成服务故障。
 
 ## 目录结构
 
 ```
 apps/
-  backend/             Python RAG 后端工程（`python -m openrag`）
-    openrag/
+  backend/             Python RAG 后端工程（`python -m lamplume`）
+    lamplume/
       main.py          FastAPI 应用与静态页面挂载
       config.py        环境变量配置
       db.py            SQLite schema 与访问层
@@ -591,7 +591,7 @@ cd apps/backend && pytest
 
 ## 设计取舍与已知限制
 
-- **单机 SQLite + 内存向量检索（默认）**：目标是单机 10 万级分块以内、开箱即用。更大的数据量请启用 `OPENRAG_VECTOR_STORE=chroma`，或替换为 Milvus / Qdrant / pgvector（`vector_store.py` 是唯一入口）
+- **单机 SQLite + 内存向量检索（默认）**：目标是单机 10 万级分块以内、开箱即用。更大的数据量请启用 `LAMPLUME_VECTOR_STORE=chroma`，或替换为 Milvus / Qdrant / pgvector（`vector_store.py` 是唯一入口）
 - **不做 OCR**：扫描件 PDF 会明确报错，而不是返回空结果
 - **PDF 解析依赖 pdfplumber**：有边框的表格会抽成结构化表格；无边框表格和多栏排版仍会退化成文本
 - **Markdown / HTML 里的表格**仍按普通文本处理

@@ -435,7 +435,7 @@ def generate_for_document(
         _set_status(doc_id, "")
         return None
     if llm is None and not settings.llm_base_url:
-        _set_status(doc_id, "disabled", "未配置 OPENRAG_LLM_BASE_URL")
+        _set_status(doc_id, "disabled", "未配置 LAMPLUME_LLM_BASE_URL")
         return None
     if doc["status"] != "ready":
         _set_status(doc_id, "failed", "文档还没有解析完成")

@@ -54,7 +54,7 @@ def lexical_score(query: str, text: str) -> float:
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "openrag-mock/0.1"
+    server_version = "lamplume-mock/0.1"
 
     def log_message(self, fmt: str, *args) -> None:  # noqa: A003
         print(f"[mock] {self.command} {self.path} {fmt % args}", flush=True)

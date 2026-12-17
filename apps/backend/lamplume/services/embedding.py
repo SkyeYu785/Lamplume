@@ -23,7 +23,7 @@ logger = logging.getLogger(__name__)
 
 EMBEDDING_MISSING_ERROR = (
     "未配置 embedding：请填写 OpenAI 兼容的 Base URL 与模型名"
-    "（OPENRAG_EMBEDDING_BASE_URL / OPENRAG_EMBEDDING_MODEL）"
+    "（LAMPLUME_EMBEDDING_BASE_URL / LAMPLUME_EMBEDDING_MODEL）"
 )
 
 
@@ -198,7 +198,7 @@ def embedding_config_status() -> dict[str, object]:
         return {
             "provider": "sentence-transformers",
             "configured": False,
-            "error": "V1 仅支持 OpenAI 兼容 /embeddings 接口，请配置 OPENRAG_EMBEDDING_PROVIDER=openai",
+            "error": "V1 仅支持 OpenAI 兼容 /embeddings 接口，请配置 LAMPLUME_EMBEDDING_PROVIDER=openai",
         }
     return {
         "provider": provider,

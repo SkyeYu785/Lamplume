@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from conftest import SAMPLE, upload
 
-from openrag.services.answer_eval import evaluate_dataset, parse_judgement
+from lamplume.services.answer_eval import evaluate_dataset, parse_judgement
 
 
 class FakeJudge:

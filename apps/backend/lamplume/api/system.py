@@ -24,7 +24,7 @@ def test_embedding() -> dict:
     started = time.perf_counter()
     try:
         embedder = get_embedder()
-        vector = embedder.embed_documents(["open-rag embedding connectivity test"])[0]
+        vector = embedder.embed_documents(["lamplume embedding connectivity test"])[0]
     except Exception as exc:  # noqa: BLE001 - reported to the desktop UI
         raise HTTPException(status_code=503, detail=f"embedding 不可用：{exc}") from exc
     return {
@@ -47,8 +47,8 @@ def test_rerank() -> dict:
         reranker = get_reranker()
         usable, warning = reranker_status(reranker)
         scores = reranker.rerank(
-            "open-rag rerank connectivity test",
-            ["open-rag rerank connectivity test", "unrelated text"],
+            "lamplume rerank connectivity test",
+            ["lamplume rerank connectivity test", "unrelated text"],
         )
     except Exception as exc:  # noqa: BLE001 - reported to the desktop UI
         raise HTTPException(status_code=503, detail=f"rerank 不可用：{exc}") from exc

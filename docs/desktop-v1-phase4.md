@@ -11,9 +11,9 @@ Phase 4 将桌面端的 embedding / rerank / LLM API Key 从本地 `config.json`
 
 | 配置项 | TargetName |
 | --- | --- |
-| Embedding API Key | `open-rag.desktop/embedding-api-key` |
-| Rerank API Key | `open-rag.desktop/rerank-api-key` |
-| LLM API Key | `open-rag.desktop/llm-api-key` |
+| Embedding API Key | `lamplume.desktop/embedding-api-key` |
+| Rerank API Key | `lamplume.desktop/rerank-api-key` |
+| LLM API Key | `lamplume.desktop/llm-api-key` |
 
 - 值以 UTF-8 字节写入 CredentialBlob；为空字符串时删除对应凭据，保存幂等。
 - 非 Windows 平台保留编译占位实现（本项目 V1 仅发布 Windows x64）。
@@ -28,7 +28,7 @@ Phase 4 将桌面端的 embedding / rerank / LLM API Key 从本地 `config.json`
   1. 读取 `config.json`；
   2. 如果发现 Phase 0–3 遗留的非空 API Key，写入 Windows 凭据库，并立即把 `config.json` 重写为不含密钥的版本；
   3. 从凭据库读取三个 API Key 注入内存中的配置，返回给桌面配置页；
-  4. 服务启动时仍只通过环境变量（`OPENRAG_EMBEDDING_API_KEY` / `OPENRAG_RERANK_API_KEY` / `OPENRAG_LLM_API_KEY`）传给 Python 子进程。
+  4. 服务启动时仍只通过环境变量（`LAMPLUME_EMBEDDING_API_KEY` / `LAMPLUME_RERANK_API_KEY` / `LAMPLUME_LLM_API_KEY`）传给 Python 子进程。
 
 ## 3. 发布形态收尾
 
@@ -54,11 +54,11 @@ Phase 4 将桌面端的 embedding / rerank / LLM API Key 从本地 `config.json`
 
 构造 Phase 0 风格 `config.json`（含明文 API Key）后启动 release 桌面程序：
 
-1. 加载后 `config.json` 中三个 `*_api_key` 字段均为空，`cmdkey /list` 可见三个 `open-rag.desktop/*-api-key` 凭据；
+1. 加载后 `config.json` 中三个 `*_api_key` 字段均为空，`cmdkey /list` 可见三个 `lamplume.desktop/*-api-key` 凭据；
 2. 配置页三个密码输入框回填了从凭据库读取的 Key；
 3. 修改 Key 并点击“保存配置”后重载页面，Key 从凭据库恢复，`config.json` 仍无密钥；
 4. 使用 mock 配置点击“启动服务”成功进入“运行中”，点击“停止”回到“已停止”；
-5. 清空三个 Key 并保存后重载页面输入框为空，`cmdkey /list` 中不再存在 `open-rag.desktop/*` 条目。
+5. 清空三个 Key 并保存后重载页面输入框为空，`cmdkey /list` 中不再存在 `lamplume.desktop/*` 条目。
 
 输出：**`PHASE4_CREDENTIAL_UI_OK`**。
 
