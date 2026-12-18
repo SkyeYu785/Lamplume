@@ -197,7 +197,7 @@ h3 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 12.5px;
 .tooltip-bubble {
   position: absolute;
   left: 0;
-  top: calc(100% + 8px);
+  bottom: calc(100% + 8px);
   z-index: 60;
   width: max-content;
   max-width: 300px;
@@ -213,7 +213,7 @@ h3 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 12.5px;
   text-align: left;
   opacity: 0;
   visibility: hidden;
-  transform: translateY(-3px);
+  transform: translateY(3px);
   transition: opacity 120ms, transform 120ms, visibility 120ms;
   pointer-events: none;
 }
