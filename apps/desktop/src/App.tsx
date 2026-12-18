@@ -670,7 +670,7 @@ function App() {
     !samePath(status?.data_dir ?? '', config.data_dir);
   const maskedApiKey = apiKey
     ? apiKey.length > 12
-      ? `${apiKey.slice(0, 8)}${'*'.repeat(8)}${apiKey.slice(-4)}`
+      ? `${apiKey.slice(0, 8)}${'*'.repeat(Math.max(4, Math.floor(apiKey.length / 2) - 12))}${apiKey.slice(-4)}`
       : `${apiKey.slice(0, 2)}${'*'.repeat(8)}`
     : '';
   const logs = status?.logs ?? [];
@@ -903,7 +903,7 @@ function App() {
                 </div>
                 {apiKey ? (
                   <div className="api-key-row">
-                    <code className="api-key-value masked">{maskedApiKey}</code>
+                    <code className="api-key-value">{maskedApiKey}</code>
                     <button
                       type="button"
                       className="icon-btn"
