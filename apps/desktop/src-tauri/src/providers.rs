@@ -198,7 +198,10 @@ fn post_json(
         .send_json(body)
         .map_err(|exc| format!("请求 {url} 失败：{exc}"))?;
     let status = response.status().as_u16();
-    let text = response.body_mut().read_to_string().unwrap_or_default();
+    let text = response
+        .body_mut()
+        .read_to_string()
+        .map_err(|exc| format!("读取 {url} 响应失败：{exc}"))?;
     let payload = serde_json::from_str(&text).unwrap_or(Value::String(text));
     Ok((status, payload))
 }
