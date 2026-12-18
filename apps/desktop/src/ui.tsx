@@ -109,6 +109,15 @@ export function ToastProvider({ children }: { children: ReactNode }) {
 }
 
 /* ------------------------------------------------------------------- modal */
+const FOCUSABLE_SELECTOR =
+  'button:not(:disabled), [href], input:not(:disabled):not([type="hidden"]), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';
+
+function getFocusable(root: HTMLElement): HTMLElement[] {
+  return Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
+    (el) => el.offsetParent !== null || el === document.activeElement,
+  );
+}
+
 export function Modal({
   title,
   onClose,
@@ -123,10 +132,58 @@ export function Modal({
   busy?: boolean;
 }) {
   const titleId = useId();
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const restoreRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    restoreRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const dialog = dialogRef.current;
+    if (dialog && !dialog.contains(document.activeElement)) {
+      const frame = window.requestAnimationFrame(() => {
+        if (!dialog.contains(document.activeElement)) {
+          const first = getFocusable(dialog)[0];
+          (first ?? dialog).focus();
+        }
+      });
+      return () => {
+        window.cancelAnimationFrame(frame);
+        const prev = restoreRef.current;
+        if (prev && document.contains(prev)) prev.focus();
+      };
+    }
+    return () => {
+      const prev = restoreRef.current;
+      if (prev && document.contains(prev)) prev.focus();
+    };
+  }, []);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !busy) onClose();
+      if (event.key === 'Escape') {
+        if (!busy) onClose();
+        return;
+      }
+      if (event.key !== 'Tab') return;
+      const dialog = dialogRef.current;
+      if (!dialog) return;
+      const focusables = getFocusable(dialog);
+      if (!focusables.length) {
+        event.preventDefault();
+        dialog.focus();
+        return;
+      }
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      const active = document.activeElement;
+      if (event.shiftKey) {
+        if (active === first || !dialog.contains(active)) {
+          event.preventDefault();
+          last.focus();
+        }
+      } else if (active === last || !dialog.contains(active)) {
+        event.preventDefault();
+        first.focus();
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -134,7 +191,14 @@ export function Modal({
 
   return createPortal(
     <div className="modal-backdrop">
-      <div className="modal" role="dialog" aria-modal="true" aria-labelledby={titleId}>
+      <div
+        className="modal"
+        ref={dialogRef}
+        tabIndex={-1}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+      >
         <div className="modal-head">
           <h3 id={titleId}>{title}</h3>
           <button
@@ -182,6 +246,7 @@ export function ConfirmDialog({
   busyText = '处理中…',
   danger = false,
   busy = false,
+  alternate,
   onConfirm,
   onCancel,
 }: {
@@ -192,6 +257,7 @@ export function ConfirmDialog({
   busyText?: string;
   danger?: boolean;
   busy?: boolean;
+  alternate?: { label: string; onClick: () => void };
   onConfirm: () => void;
   onCancel: () => void;
 }) {
@@ -205,6 +271,11 @@ export function ConfirmDialog({
           <button type="button" className="ghost" disabled={busy} onClick={onCancel} autoFocus>
             {cancelText}
           </button>
+          {alternate && (
+            <button type="button" className="secondary" disabled={busy} onClick={alternate.onClick}>
+              {alternate.label}
+            </button>
+          )}
           <button
             type="button"
             className={danger ? 'danger' : 'primary'}
