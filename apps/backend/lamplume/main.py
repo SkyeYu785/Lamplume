@@ -5,13 +5,14 @@ from __future__ import annotations
 import logging
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.openapi.utils import get_openapi
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import db
+from . import auth, db
 from .api import answer as answer_api
 from .api import conversations, documents, evaluation, knowledge_bases, retrieval, system
 from .config import get_settings
@@ -50,6 +51,17 @@ app = FastAPI(
     description=API_DESCRIPTION,
     lifespan=lifespan,
 )
+
+@app.middleware("http")
+async def api_key_guard(request: Request, call_next):
+    if auth.requires_api_key(request.method, request.url.path) and not auth.is_authorized(request):
+        return JSONResponse(
+            status_code=401,
+            content={"detail": "未授权：缺少或无效的 API Key"},
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return await call_next(request)
+
 
 app.add_middleware(
     CORSMiddleware,
@@ -177,6 +189,34 @@ for router in (
     system.router,
 ):
     app.include_router(router, prefix="/v1")
+app.include_router(auth.router)
+
+
+def custom_openapi():
+    if app.openapi_schema:
+        return app.openapi_schema
+    schema = get_openapi(
+        title=app.title,
+        version=app.version,
+        description=app.description,
+        routes=app.routes,
+    )
+    components = schema.setdefault("components", {})
+    components.setdefault("securitySchemes", {})["BearerAuth"] = {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "API Key",
+    }
+    schema["security"] = [{"BearerAuth": []}]
+    for public_path in auth.PUBLIC_PATHS:
+        for operation in schema.get("paths", {}).get(public_path, {}).values():
+            if isinstance(operation, dict):
+                operation["security"] = []
+    app.openapi_schema = schema
+    return schema
+
+
+app.openapi = custom_openapi
 
 
 class NoCacheStaticFiles(StaticFiles):

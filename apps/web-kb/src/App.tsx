@@ -1,14 +1,17 @@
 import { useCallback, useEffect, useState } from 'react';
-import { api } from '@shared/api';
+import { api, subscribeAuthState } from '@shared/api';
 import KnowledgePage from './KnowledgePage';
 import type { Config, Health } from '@shared/types';
-import { EmptyState, LogoMark, ToastProvider } from '@shared/ui';
+import { ApiKeyGate, EmptyState, LogoMark, ToastProvider } from '@shared/ui';
 
 function ConsoleApp() {
   const [config, setConfig] = useState<Config | null>(null);
   const [health, setHealth] = useState<Health | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
+  const [authRequired, setAuthRequired] = useState(false);
+
+  useEffect(() => subscribeAuthState(setAuthRequired), []);
 
   const load = useCallback(async () => {
     setError('');
@@ -70,7 +73,9 @@ function ConsoleApp() {
       </header>
 
       <main id="view" className="view" aria-live="polite">
-        {loading && !config ? (
+        {authRequired ? (
+          <ApiKeyGate onSubmitted={() => void load()} error={error} />
+        ) : loading && !config ? (
           <div className="card">
             <EmptyState icon="✦" title="加载中…" text="正在连接本地灯翎服务" />
           </div>

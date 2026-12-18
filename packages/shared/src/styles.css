@@ -677,6 +677,7 @@ table.table {
 }
 
 input[type="text"],
+input[type="password"],
 input[type="number"],
 input[type="search"],
 select,
@@ -1450,6 +1451,35 @@ textarea {
 
 .empty .btn {
   margin-top: 8px;
+}
+
+.auth-gate {
+  max-width: 520px;
+  margin: 48px auto;
+}
+
+.auth-gate .empty {
+  padding: 40px 24px;
+}
+
+.auth-gate-form {
+  width: 100%;
+  max-width: 420px;
+  margin-top: 10px;
+  align-items: center;
+}
+
+.auth-gate-form .field {
+  margin-bottom: 0;
+}
+
+.auth-gate-form input {
+  font-family: var(--mono);
+}
+
+.auth-gate-error {
+  color: var(--err);
+  font-size: 12.5px;
 }
 
 /* -------------------------------------------------------------------- utils */

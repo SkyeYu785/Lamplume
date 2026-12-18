@@ -6,9 +6,11 @@ import {
   useId,
   useRef,
   useState,
+  type FormEvent,
   type ReactNode,
 } from 'react';
 import { createPortal } from 'react-dom';
+import { setApiKey } from './api';
 
 /* ------------------------------------------------------------------ toasts */
 type ToastTone = '' | 'ok' | 'err' | 'warn';
@@ -331,6 +333,58 @@ export function EmptyState({
       <h2>{title}</h2>
       <p>{text}</p>
       {action}
+    </div>
+  );
+}
+
+export function ApiKeyGate({
+  onSubmitted,
+  error,
+}: {
+  onSubmitted: () => void;
+  error?: string;
+}) {
+  const [value, setValue] = useState('');
+  const [localError, setLocalError] = useState('');
+
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    const key = value.trim();
+    if (!key) {
+      setLocalError('请输入 API Key');
+      return;
+    }
+    setLocalError('');
+    setApiKey(key);
+    onSubmitted();
+  };
+
+  return (
+    <div className="card auth-gate">
+      <div className="empty">
+        <div className="empty-icon">✦</div>
+        <h2>需要 API Key</h2>
+        <p>
+          请输入桌面端启动页显示的 API Key。局域网访问时可在桌面端复制；本机浏览器通常会自动获取。
+        </p>
+        <form className="inline-form auth-gate-form" onSubmit={submit}>
+          <div className="field grow">
+            <input
+              type="password"
+              value={value}
+              onChange={(event) => setValue(event.target.value)}
+              placeholder="lmp_..."
+              autoFocus
+              spellCheck={false}
+              autoComplete="off"
+            />
+          </div>
+          <button type="submit" className="btn primary">
+            确认
+          </button>
+        </form>
+        {localError || error ? <p className="auth-gate-error">{localError || error}</p> : null}
+      </div>
     </div>
   );
 }
