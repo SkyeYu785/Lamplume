@@ -104,6 +104,10 @@ impl ServiceManager {
         logs.push_back(line);
     }
 
+    pub fn clear_logs(&self) {
+        self.logs.lock().unwrap().clear();
+    }
+
     pub fn stop(&self) {
         self.generation.fetch_add(1, Ordering::SeqCst);
         if let Some(job) = self.job.lock().unwrap().take() {

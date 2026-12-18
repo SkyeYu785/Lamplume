@@ -164,6 +164,12 @@ fn get_status(state: State<'_, ServiceManager>) -> ServiceSnapshot {
 }
 
 #[tauri::command]
+fn clear_logs(state: State<'_, ServiceManager>) -> ServiceSnapshot {
+    state.clear_logs();
+    state.snapshot()
+}
+
+#[tauri::command]
 async fn test_provider(
     config: AppConfig,
     kind: String,
@@ -251,6 +257,7 @@ pub fn run() {
             start_service,
             stop_service,
             get_status,
+            clear_logs,
             test_provider,
             open_target,
             open_data_dir,
