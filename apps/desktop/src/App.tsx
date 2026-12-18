@@ -804,7 +804,9 @@ function App() {
                 <div className="endpoint">
                   <div className="endpoint-row">
                     <span className="label">API Base URL</span>
-                    <code>{status?.api_base || '启动后显示'}</code>
+                    <code className={status?.api_base ? undefined : 'placeholder'}>
+                      {status?.api_base || '启动后显示'}
+                    </code>
                     <button
                       type="button"
                       className="icon-btn"
@@ -828,7 +830,7 @@ function App() {
                   {showLanEndpoint && (
                     <div className="endpoint-row">
                       <span className="label">局域网地址</span>
-                      <code>{lanEndpointValue}</code>
+                      <code className={lanActive ? undefined : 'placeholder'}>{lanEndpointValue}</code>
                       <button
                         type="button"
                         className="icon-btn"
@@ -852,7 +854,9 @@ function App() {
 
                   <div className="endpoint-row">
                     <span className="label">Web 控制台</span>
-                    <code>{consoleUrl || '启动后显示'}</code>
+                    <code className={consoleUrl ? undefined : 'placeholder'}>
+                      {consoleUrl || '启动后显示'}
+                    </code>
                     <button
                       type="button"
                       className="icon-btn"
@@ -870,7 +874,9 @@ function App() {
 
                   <div className="endpoint-row">
                     <span className="label">API 文档</span>
-                    <code>{docsUrl || '启动后显示'}</code>
+                    <code className={docsUrl ? undefined : 'placeholder'}>
+                      {docsUrl || '启动后显示'}
+                    </code>
                     <button
                       type="button"
                       className="icon-btn"
