@@ -323,7 +323,6 @@ function App() {
   const [cancelArmed, setCancelArmed] = useState(false);
   const startingRef = useRef(false);
   const [apiKey, setApiKey] = useState('');
-  const [showApiKey, setShowApiKey] = useState(false);
   const [regenPrompt, setRegenPrompt] = useState(false);
   const [regenerating, setRegenerating] = useState(false);
   const [configError, setConfigError] = useState('');
@@ -386,10 +385,6 @@ function App() {
     const timer = window.setTimeout(() => setCancelArmed(true), 700);
     return () => window.clearTimeout(timer);
   }, [status?.state]);
-
-  useEffect(() => {
-    setShowApiKey(false);
-  }, [apiKey, page]);
 
   useEffect(
     () => () => {
@@ -905,7 +900,10 @@ function App() {
                     </div>
                     <p className="muted">所有 /v1 接口需携带此 Key</p>
                   </div>
-                  <div className="actions">
+                </div>
+                {apiKey ? (
+                  <div className="api-key-row">
+                    <code className="api-key-value masked">{maskedApiKey}</code>
                     <button
                       type="button"
                       className="icon-btn"
@@ -918,34 +916,6 @@ function App() {
                         <path d="M16 10a6 6 0 1 1-1.8-4.3" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
                         <path d="M16 4.5V8h-3.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
                       </svg>
-                    </button>
-                  </div>
-                </div>
-                {apiKey ? (
-                  <div className="api-key-row">
-                    <code className={`api-key-value ${showApiKey ? '' : 'masked'}`}>
-                      {showApiKey ? apiKey : maskedApiKey}
-                    </code>
-                    <button
-                      type="button"
-                      className="icon-btn"
-                      title={showApiKey ? '隐藏 API Key' : '显示 API Key'}
-                      aria-label={showApiKey ? '隐藏 API Key' : '显示 API Key'}
-                      aria-pressed={showApiKey}
-                      onClick={() => setShowApiKey((value) => !value)}
-                    >
-                      {showApiKey ? (
-                        <svg width="15" height="15" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                          <path d="M3.5 3.5 16.5 16.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-                          <path d="M7.4 5.6A7.8 7.8 0 0 1 10 5.2c4.7 0 7.5 4.8 7.5 4.8a13 13 0 0 1-2.6 3.4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-                          <path d="M12.4 12.4A3.2 3.2 0 0 1 7.6 7.6M5.2 6.8A13.6 13.6 0 0 0 2.5 10s2.8 4.8 7.5 4.8c1 0 1.9-.2 2.7-.6" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-                        </svg>
-                      ) : (
-                        <svg width="15" height="15" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                          <path d="M2.5 10s2.8-4.8 7.5-4.8S17.5 10 17.5 10s-2.8 4.8-7.5 4.8S2.5 10 2.5 10Z" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" />
-                          <circle cx="10" cy="10" r="2.2" stroke="currentColor" strokeWidth="1.5" />
-                        </svg>
-                      )}
                     </button>
                     <button
                       type="button"
