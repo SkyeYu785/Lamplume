@@ -1,18 +1,18 @@
 mod config;
 mod http;
 mod job;
+mod providers;
 mod secrets;
 mod service;
 
 use std::fs;
 use std::path::PathBuf;
-use std::time::Duration;
 
 use tauri::{AppHandle, Manager, RunEvent, State};
 
 use config::AppConfig;
 use secrets::{TARGET_EMBEDDING, TARGET_LLM, TARGET_RERANK};
-use service::{service_request, ServiceManager, ServiceSnapshot};
+use service::{ServiceManager, ServiceSnapshot};
 
 fn config_path(app: &AppHandle) -> Result<PathBuf, String> {
     app.path()
@@ -120,25 +120,13 @@ fn get_status(state: State<'_, ServiceManager>) -> ServiceSnapshot {
 }
 
 #[tauri::command]
-fn test_provider(state: State<'_, ServiceManager>, kind: String) -> Result<serde_json::Value, String> {
-    let path = match kind.as_str() {
-        "embedding" => "/v1/system/test-embedding",
-        "rerank" => "/v1/system/test-rerank",
-        "llm" => "/v1/system/test-llm",
-        _ => return Err(format!("未知的连通性测试类型：{kind}")),
-    };
-    let (status, body) = service_request(&state, "POST", path, Duration::from_secs(150))?;
-    let value: serde_json::Value = serde_json::from_str(&body)
-        .unwrap_or_else(|_| serde_json::json!({"detail": body}));
-    if status >= 400 {
-        let detail = value
-            .get("detail")
-            .and_then(|item| item.as_str())
-            .map(str::to_string)
-            .unwrap_or_else(|| body.chars().take(500).collect());
-        return Err(detail);
-    }
-    Ok(value)
+async fn test_provider(
+    config: AppConfig,
+    kind: String,
+) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || providers::test_provider(&config, &kind))
+        .await
+        .map_err(|exc| format!("连通性测试执行失败：{exc}"))?
 }
 
 #[tauri::command]

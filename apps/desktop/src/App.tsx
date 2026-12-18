@@ -307,11 +307,12 @@ function App() {
   };
 
   const test = async (kind: 'embedding' | 'rerank' | 'llm') => {
+    if (!config) return;
     setTesting(kind);
     setTestOutput('');
     setError('');
     try {
-      const result = await invoke<Record<string, unknown>>('test_provider', { kind });
+      const result = await invoke<Record<string, unknown>>('test_provider', { config, kind });
       setTestOutput(JSON.stringify(result, null, 2));
     } catch (exc) {
       setTestOutput(`失败：${String(exc)}`);
@@ -525,7 +526,11 @@ function App() {
                     <button
                       type="button"
                       className="ghost small"
-                      disabled={!canOpen || testing !== ''}
+                      disabled={
+                        !config.embedding_base_url.trim() ||
+                        !config.embedding_model.trim() ||
+                        testing !== ''
+                      }
                       onClick={() => test('embedding')}
                     >
                       {testing === 'embedding' ? '测试中…' : '测试连接'}
@@ -565,7 +570,12 @@ function App() {
                     <button
                       type="button"
                       className="ghost small"
-                      disabled={!canOpen || !config.rerank_enabled || testing !== ''}
+                      disabled={
+                        !config.rerank_enabled ||
+                        !config.rerank_base_url.trim() ||
+                        !config.rerank_model.trim() ||
+                        testing !== ''
+                      }
                       onClick={() => test('rerank')}
                     >
                       {testing === 'rerank' ? '测试中…' : '测试连接'}
@@ -603,7 +613,11 @@ function App() {
                     <button
                       type="button"
                       className="ghost small"
-                      disabled={!canOpen || !config.llm_base_url.trim() || testing !== ''}
+                      disabled={
+                        !config.llm_base_url.trim() ||
+                        !config.llm_model.trim() ||
+                        testing !== ''
+                      }
                       onClick={() => test('llm')}
                     >
                       {testing === 'llm' ? '测试中…' : '测试连接'}

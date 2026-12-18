@@ -227,6 +227,21 @@ fn build_command(
         command.arg("--no-eval-console");
     }
 
+    apply_provider_env(&mut command, config);
+    command
+        .env("LAMPLUME_VECTOR_STORE", "chroma")
+        .env("LAMPLUME_CHROMA_PATH", "chroma")
+        .env(
+            "LAMPLUME_CORS_ORIGINS",
+            format!("http://127.0.0.1:{port}"),
+        )
+        // Phase 0 uses the deterministic mock LLM, which cannot generate a
+        // valid eval dataset.  Phase 1+ can re-enable automatic generation.
+        .env("LAMPLUME_EVAL_AUTO_GENERATE", "false");
+    command
+}
+
+fn apply_provider_env(command: &mut Command, config: &AppConfig) {
     let rerank_path = if config.rerank_path.trim().is_empty() {
         "/rerank"
     } else {
@@ -236,8 +251,6 @@ fn build_command(
         .env("PYTHONDONTWRITEBYTECODE", "1")
         .env("PYTHONUTF8", "1")
         .env("PYTHONIOENCODING", "utf-8")
-        .env("LAMPLUME_VECTOR_STORE", "chroma")
-        .env("LAMPLUME_CHROMA_PATH", "chroma")
         .env("LAMPLUME_EMBEDDING_PROVIDER", "openai")
         .env(
             "LAMPLUME_EMBEDDING_BASE_URL",
@@ -258,15 +271,7 @@ fn build_command(
         .env("LAMPLUME_RERANK_API_KEY", config.rerank_api_key.trim())
         .env("LAMPLUME_LLM_BASE_URL", config.llm_base_url.trim())
         .env("LAMPLUME_LLM_MODEL", config.llm_model.trim())
-        .env("LAMPLUME_LLM_API_KEY", config.llm_api_key.trim())
-        .env(
-            "LAMPLUME_CORS_ORIGINS",
-            format!("http://127.0.0.1:{port}"),
-        )
-        // Phase 0 uses the deterministic mock LLM, which cannot generate a
-        // valid eval dataset.  Phase 1+ can re-enable automatic generation.
-        .env("LAMPLUME_EVAL_AUTO_GENERATE", "false");
-    command
+        .env("LAMPLUME_LLM_API_KEY", config.llm_api_key.trim());
 }
 
 fn spawn_reader<R: Read + Send + 'static>(app: AppHandle, reader: Option<R>, label: &'static str) {
@@ -499,17 +504,4 @@ fn pick_port() -> Result<u16, String> {
         .map_err(|exc| format!("无法读取本地端口：{exc}"))?
         .port();
     Ok(port)
-}
-
-pub fn service_request(
-    state: &ServiceManager,
-    method: &str,
-    path: &str,
-    timeout: Duration,
-) -> Result<(u16, String), String> {
-    let snapshot = state.snapshot();
-    if snapshot.port == 0 || matches!(snapshot.state.as_str(), "stopped" | "starting" | "failed") {
-        return Err("服务尚未就绪，请等待状态变为 ready".into());
-    }
-    http::request(snapshot.port, method, path, timeout)
 }
