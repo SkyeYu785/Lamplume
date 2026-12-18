@@ -713,71 +713,65 @@ function App() {
                   </p>
                 </div>
                 <div className="actions">
-                  {!running && state !== 'starting' && (
+                  {!running && state !== 'starting' && state !== 'failed' && (
                     <button
-                      className="icon-btn lg primary"
+                      className="action-btn primary"
                       type="button"
-                      title="启动服务"
-                      aria-label="启动服务"
                       onClick={() => start()}
-                      disabled={state === 'starting'}
                     >
-                      <svg width="15" height="15" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                        <path d="M7 4.8v10.4l8-5.2-8-5.2Z" fill="currentColor" />
+                      <svg width="12" height="12" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                        <path d="M6.5 4.6v10.8l8.4-5.4-8.4-5.4Z" fill="currentColor" />
                       </svg>
+                      启动服务
                     </button>
                   )}
                   {running && (
                     <>
                       <button
-                        className="icon-btn lg primary"
+                        className="action-btn secondary"
                         type="button"
-                        title="重启服务"
-                        aria-label="重启服务"
                         onClick={() => start()}
                       >
-                        <svg width="15" height="15" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                          <path d="M16 10a6 6 0 1 1-1.8-4.3" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-                          <path d="M16 4.5V8h-3.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+                        <svg width="12" height="12" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                          <path d="M16 10a6 6 0 1 1-1.8-4.3" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+                          <path d="M16 4.5V8h-3.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
                         </svg>
+                        重启服务
                       </button>
                       <button
-                        className="icon-btn lg stop"
+                        className="action-btn danger-soft"
                         type="button"
-                        title="停止服务"
-                        aria-label="停止服务"
                         onClick={() => setStopPrompt(true)}
                       >
-                        <svg width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                          <rect x="4" y="4" width="12" height="12" rx="2.4" fill="currentColor" />
+                        <svg width="12" height="12" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                          <rect x="4.5" y="4.5" width="11" height="11" rx="2.2" fill="currentColor" />
                         </svg>
+                        停止服务
                       </button>
                     </>
                   )}
                   {state === 'starting' && (
                     <button
-                      className="icon-btn lg stop"
+                      className="action-btn danger-soft"
                       type="button"
-                      title="取消启动"
-                      aria-label="取消启动"
                       onClick={stop}
                     >
-                      <svg width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                        <rect x="4" y="4" width="12" height="12" rx="2.4" fill="currentColor" />
+                      <svg width="12" height="12" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                        <rect x="4.5" y="4.5" width="11" height="11" rx="2.2" fill="currentColor" />
                       </svg>
+                      取消启动
                     </button>
                   )}
                   {state === 'failed' && (
                     <button
-                      className="icon-btn lg primary"
+                      className="action-btn primary"
                       type="button"
-                      title="重试启动"
-                      aria-label="重试启动"
                       onClick={() => start()}
                     >
-                      <svg width="15" height="15" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                        <path d="M7 4.8v10.4l8-5.2-8-5.2Z" fill="currentColor" />
+                      <svg width="12" height="12" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                        <path d="M6.5 4.6v10.8l8.4-5.4-8.4-5.4Z" fill="currentColor" />
                       </svg>
+                      重试启动
                     </button>
                   )}
                 </div>

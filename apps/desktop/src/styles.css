@@ -360,11 +360,39 @@ button.small { padding: 4px 8px; font-size: 11.5px; }
   border-radius: 7px;
 }
 .icon-btn:hover:not(:disabled) { background: #eef2f7; color: #1b2430; }
-.icon-btn.lg { width: 32px; height: 32px; border-radius: 8px; }
-.icon-btn.primary { color: #fff; background: #3b63d0; border-color: transparent; }
-.icon-btn.primary:hover:not(:disabled) { background: #3255b8; }
-.icon-btn.stop { color: #a3392f; background: #fdeeed; border-color: #f3cbc7; }
-.icon-btn.stop:hover:not(:disabled) { background: #fae0dd; }
+.action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 11px;
+  font-size: 12px;
+  font-weight: 550;
+  border-radius: 7px;
+  white-space: nowrap;
+  transition: background 120ms, border-color 120ms, color 120ms, box-shadow 120ms;
+}
+.action-btn svg { flex: none; }
+.action-btn.primary {
+  color: #fff;
+  background: #3b63d0;
+  border-color: #3b63d0;
+  box-shadow: 0 1px 3px rgb(59 99 208 / 22%);
+}
+.action-btn.primary:hover:not(:disabled) { background: #3255b8; border-color: #3255b8; }
+.action-btn.secondary {
+  color: #3f4b5b;
+  background: #fff;
+  border-color: #d9e0ea;
+}
+.action-btn.secondary:hover:not(:disabled) { background: #f6f8fb; border-color: #c6d0dd; color: #1b2430; }
+.action-btn.danger-soft {
+  color: #a3392f;
+  background: #fdeeed;
+  border-color: #f3cbc7;
+}
+.action-btn.danger-soft:hover:not(:disabled) { background: #fae0dd; border-color: #efb9b4; }
 
 
 /* Launch page */
