@@ -1023,9 +1023,6 @@ function App() {
                 <div className="card-head">
                   <div className="title-row">
                     <h2>局域网访问</h2>
-                    <InfoTip label="查看局域网访问说明">
-                      关闭时仅监听 127.0.0.1；开启后监听 0.0.0.0，局域网其他设备可通过本机局域网 IP 访问。切换后需重启服务生效。开启后局域网设备可访问控制台页面与 /v1 接口；接口需携带 API Key，但 /docs 与静态页面仍公开。请仅在可信网络使用；如其他设备无法访问，请检查 Windows 防火墙是否放行。
-                    </InfoTip>
                   </div>
                   <Toggle checked={config.allow_lan} onChange={toggleAllowLan}>
                     允许局域网连接
