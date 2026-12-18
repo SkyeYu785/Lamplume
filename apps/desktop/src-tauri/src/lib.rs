@@ -8,6 +8,8 @@ mod service;
 use std::fs;
 use std::path::PathBuf;
 
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, RunEvent, State};
 
 use config::AppConfig;
@@ -170,6 +172,20 @@ fn clear_logs(state: State<'_, ServiceManager>) -> ServiceSnapshot {
 }
 
 #[tauri::command]
+fn quit_app(app: AppHandle, state: State<'_, ServiceManager>) {
+    state.stop();
+    app.exit(0);
+}
+
+fn show_main_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
+#[tauri::command]
 async fn test_provider(
     config: AppConfig,
     kind: String,
@@ -258,11 +274,44 @@ pub fn run() {
             stop_service,
             get_status,
             clear_logs,
+            quit_app,
             test_provider,
             open_target,
             open_data_dir,
             default_data_dir
         ])
+        .setup(|app| {
+            let show_item = MenuItem::with_id(app, "show", "显示主窗口", true, None::<&str>)?;
+            let quit_item = MenuItem::with_id(app, "quit", "停止服务并退出", true, None::<&str>)?;
+            let tray_menu = Menu::with_items(app, &[&show_item, &quit_item])?;
+            let mut tray_builder = TrayIconBuilder::new()
+                .menu(&tray_menu)
+                .show_menu_on_left_click(false)
+                .tooltip("灯翎 Lamplume")
+                .on_menu_event(|app, event| match event.id.as_ref() {
+                    "show" => show_main_window(app),
+                    "quit" => {
+                        app.state::<ServiceManager>().stop();
+                        app.exit(0);
+                    }
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        show_main_window(tray.app_handle());
+                    }
+                });
+            if let Some(icon) = app.default_window_icon() {
+                tray_builder = tray_builder.icon(icon.clone());
+            }
+            tray_builder.build(app)?;
+            Ok(())
+        })
         .build(tauri::generate_context!())
         .expect("error while building Lamplume desktop")
         .run(|app_handle, event| {
