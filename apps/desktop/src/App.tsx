@@ -900,7 +900,7 @@ function App() {
                     <div className="title-row">
                       <h2>API Key</h2>
                       <InfoTip label="查看 API Key 使用说明">
-                        外部调用请添加请求头 <code>Authorization: Bearer &lt;API Key&gt;</code>。本机浏览器打开控制台会自动获取 Key；局域网其他设备打开控制台时需输入此 Key。Key 保存在本机系统凭据库；默认脱敏显示（保留前 8 位与后 4 位），可用小眼睛切换完整值，复制按钮始终复制完整 Key。
+                        外部调用请添加请求头 <code>Authorization: Bearer &lt;API Key&gt;</code>。
                       </InfoTip>
                     </div>
                     <p className="muted">所有 /v1 接口需携带此 Key</p>
