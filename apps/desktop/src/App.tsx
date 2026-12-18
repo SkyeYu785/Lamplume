@@ -1,6 +1,7 @@
 import { FormEvent, ReactNode, useEffect, useId, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
+import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import { ConfirmDialog, InfoTip, useToast } from './ui';
 
 type AppConfig = {
@@ -44,6 +45,15 @@ const STATE_LABEL: Record<string, string> = {
   failed: '异常',
 };
 
+const isWindows = /Windows/i.test(navigator.userAgent);
+
+function samePath(a: string, b: string) {
+  const normalize = (value: string) => value.trim().replace(/\\/g, '/').replace(/\/+$/, '');
+  const left = normalize(a);
+  const right = normalize(b);
+  return isWindows ? left.toLowerCase() === right.toLowerCase() : left === right;
+}
+
 function Toggle({
   checked,
   onChange,
@@ -68,13 +78,15 @@ function Field({
   onChange,
   placeholder,
   secret,
+  readOnly,
   action,
 }: {
   label: string;
   value: string;
-  onChange: (value: string) => void;
+  onChange?: (value: string) => void;
   placeholder?: string;
   secret?: boolean;
+  readOnly?: boolean;
   action?: ReactNode;
 }) {
   const id = useId();
@@ -83,7 +95,8 @@ function Field({
       id={id}
       type={secret ? 'password' : 'text'}
       value={value}
-      onChange={(event) => onChange(event.target.value)}
+      readOnly={readOnly}
+      onChange={onChange ? (event) => onChange(event.target.value) : undefined}
       placeholder={placeholder}
       spellCheck={false}
     />
@@ -268,7 +281,11 @@ function App() {
   const [status, setStatus] = useState<ServiceSnapshot | null>(null);
   const [page, setPage] = useState<Page>('launch');
   const [lanPrompt, setLanPrompt] = useState(false);
-  const [restartingForLan, setRestartingForLan] = useState(false);
+  const [dataDirPrompt, setDataDirPrompt] = useState(false);
+  const [restartingService, setRestartingService] = useState(false);
+  const [defaultDataDir, setDefaultDataDir] = useState('');
+  const [resetDirPrompt, setResetDirPrompt] = useState(false);
+  const [resettingDataDir, setResettingDataDir] = useState(false);
   const [stopPrompt, setStopPrompt] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [apiKey, setApiKey] = useState('');
@@ -300,6 +317,9 @@ function App() {
       });
     invoke<string>('get_api_key')
       .then(setApiKey)
+      .catch((exc) => showError(String(exc)));
+    invoke<string>('default_data_dir')
+      .then(setDefaultDataDir)
       .catch((exc) => showError(String(exc)));
     let cancelled = false;
     const poll = () => {
@@ -450,6 +470,49 @@ function App() {
     }
   };
 
+  const applyDataDir = async (nextDir: string) => {
+    if (!config) return false;
+    if (!nextDir || samePath(nextDir, config.data_dir)) return true;
+    const nextConfig = { ...config, data_dir: nextDir };
+    setConfig(nextConfig);
+    try {
+      await invoke('save_config', { config: nextConfig });
+    } catch (exc) {
+      setConfig(config);
+      showError(String(exc));
+      return false;
+    }
+    setDataDirPrompt(
+      serviceActive && Boolean(status?.data_dir) && !samePath(status?.data_dir ?? '', nextDir),
+    );
+    return true;
+  };
+
+  const chooseDataDir = async () => {
+    if (!config) return;
+    try {
+      const selected = await openDialog({
+        title: '选择数据目录',
+        directory: true,
+        multiple: false,
+        defaultPath: config.data_dir || undefined,
+      });
+      if (typeof selected === 'string') await applyDataDir(selected);
+    } catch (exc) {
+      showError(String(exc));
+    }
+  };
+
+  const resetDataDir = async () => {
+    if (!defaultDataDir || resettingDataDir) return;
+    setResettingDataDir(true);
+    try {
+      if (await applyDataDir(defaultDataDir)) setResetDirPrompt(false);
+    } finally {
+      setResettingDataDir(false);
+    }
+  };
+
   const copyApi = async () => {
     if (!status?.api_base) return;
     try {
@@ -498,23 +561,25 @@ function App() {
   const state = status?.state ?? 'stopped';
   const serviceActive = state === 'starting' || state === 'ready' || state === 'not_ready';
 
-  const restartForLan = async () => {
-    if (!config || restartingForLan) return;
-    setRestartingForLan(true);
+  const restartService = async (notice: string) => {
+    if (!config || restartingService) return;
+    setRestartingService(true);
     try {
       const snapshot = await invoke<ServiceSnapshot>('start_service', { config });
       setStatus(snapshot);
       setLanPrompt(false);
-      showNotice('正在重启服务以应用局域网设置…');
+      setDataDirPrompt(false);
+      showNotice(notice);
     } catch (exc) {
       showError(String(exc));
     } finally {
-      setRestartingForLan(false);
+      setRestartingService(false);
     }
   };
 
-  const deferLanRestart = () => {
+  const deferRestart = () => {
     setLanPrompt(false);
+    setDataDirPrompt(false);
     showNotice('配置已保存，重启服务后生效。');
   };
 
@@ -550,6 +615,10 @@ function App() {
     serviceActive &&
     Boolean(status?.port) &&
     Boolean(status?.allow_lan) !== config.allow_lan;
+  const dataDirMismatch =
+    serviceActive &&
+    Boolean(status?.data_dir) &&
+    !samePath(status?.data_dir ?? '', config.data_dir);
   const maskedApiKey = apiKey
     ? apiKey.length > 12
       ? `${apiKey.slice(0, 8)}${'*'.repeat(8)}${apiKey.slice(-4)}`
@@ -807,28 +876,87 @@ function App() {
                 <Field
                   label="数据目录"
                   value={config.data_dir}
-                  onChange={(value) => update('data_dir', value)}
-                  placeholder="留空则使用应用本地数据目录"
+                  readOnly
                   action={
-                    <button
-                      type="button"
-                      className="icon-btn"
-                      title="打开数据目录"
-                      aria-label="打开数据目录"
-                      onClick={openDataDir}
-                    >
-                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                        <path
-                          d="m6 14 1.45-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.55 6a2 2 0 0 1-1.94 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.93a2 2 0 0 1 1.66.9l.82 1.2a2 2 0 0 0 1.66.9H18a2 2 0 0 1 2 2v2"
-                          stroke="currentColor"
-                          strokeWidth="1.8"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                        />
-                      </svg>
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        title="选择目录"
+                        aria-label="选择目录"
+                        onClick={chooseDataDir}
+                      >
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                          <path
+                            d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"
+                            stroke="currentColor"
+                            strokeWidth="1.8"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                          />
+                        </svg>
+                      </button>
+                      {defaultDataDir && !samePath(config.data_dir, defaultDataDir) && (
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          title="恢复默认目录"
+                          aria-label="恢复默认目录"
+                          onClick={() => setResetDirPrompt(true)}
+                        >
+                          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                            <path
+                              d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"
+                              stroke="currentColor"
+                              strokeWidth="1.8"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                            />
+                            <path
+                              d="M3 3v5h5"
+                              stroke="currentColor"
+                              strokeWidth="1.8"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                            />
+                          </svg>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        title="打开数据目录"
+                        aria-label="打开数据目录"
+                        onClick={openDataDir}
+                      >
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                          <path
+                            d="m6 14 1.45-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.55 6a2 2 0 0 1-1.94 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.93a2 2 0 0 1 1.66.9l.82 1.2a2 2 0 0 0 1.66.9H18a2 2 0 0 1 2 2v2"
+                            stroke="currentColor"
+                            strokeWidth="1.8"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                          />
+                        </svg>
+                      </button>
+                    </>
                   }
                 />
+                {!dataDirPrompt && dataDirMismatch && (
+                  <p className="hint warn">
+                    当前运行中的服务仍使用旧的数据目录，需重启服务后生效。
+                    <span className="hint-actions">
+                      <button
+                        type="button"
+                        className="ghost small"
+                        disabled={restartingService}
+                        onClick={() => restartService('正在重启服务以应用新数据目录…')}
+                      >
+                        {restartingService ? '重启中…' : '立即重启'}
+                      </button>
+                    </span>
+                  </p>
+                )}
                 <div className="toggles">
                   <Toggle checked={config.allow_lan} onChange={toggleAllowLan}>
                     允许局域网连接
@@ -849,10 +977,10 @@ function App() {
                       <button
                         type="button"
                         className="ghost small"
-                        disabled={restartingForLan}
-                        onClick={restartForLan}
+                        disabled={restartingService}
+                        onClick={() => restartService('正在重启服务以应用局域网设置…')}
                       >
-                        {restartingForLan ? '重启中…' : '立即重启'}
+                        {restartingService ? '重启中…' : '立即重启'}
                       </button>
                     </span>
                   </p>
@@ -1071,13 +1199,43 @@ function App() {
           confirmText="立即重启"
           cancelText="稍后"
           busyText="重启中…"
-          busy={restartingForLan}
+          busy={restartingService}
           onCancel={() => {
-            if (!restartingForLan) deferLanRestart();
+            if (!restartingService) deferRestart();
           }}
-          onConfirm={restartForLan}
+          onConfirm={() => restartService('正在重启服务以应用局域网设置…')}
         >
           切换局域网连接需要重启服务才能生效，是否立即重启？
+        </ConfirmDialog>
+      )}
+      {dataDirPrompt && dataDirMismatch && (
+        <ConfirmDialog
+          title="重启服务"
+          confirmText="立即重启"
+          cancelText="稍后"
+          busyText="重启中…"
+          busy={restartingService}
+          onCancel={() => {
+            if (!restartingService) deferRestart();
+          }}
+          onConfirm={() => restartService('正在重启服务以应用新数据目录…')}
+        >
+          切换数据目录需要重启服务才能生效，是否立即重启？
+        </ConfirmDialog>
+      )}
+      {resetDirPrompt && (
+        <ConfirmDialog
+          title="恢复默认数据目录"
+          confirmText="恢复默认"
+          cancelText="取消"
+          busyText="保存中…"
+          busy={resettingDataDir}
+          onCancel={() => {
+            if (!resettingDataDir) setResetDirPrompt(false);
+          }}
+          onConfirm={resetDataDir}
+        >
+          将数据目录恢复为应用默认数据目录。旧目录中的数据不会被删除或迁移；若服务正在运行，需要重启服务后生效。
         </ConfirmDialog>
       )}
       {stopPrompt && (

@@ -21,6 +21,13 @@ fn config_path(app: &AppHandle) -> Result<PathBuf, String> {
         .map_err(|exc| format!("无法确定配置目录：{exc}"))
 }
 
+fn default_data_dir_path(app: &AppHandle) -> Result<PathBuf, String> {
+    app.path()
+        .app_local_data_dir()
+        .map(|dir| dir.join("data"))
+        .map_err(|exc| format!("无法确定数据目录：{exc}"))
+}
+
 fn write_config_file(app: &AppHandle, config: &AppConfig) -> Result<(), String> {
     let path = config_path(app)?;
     if let Some(parent) = path.parent() {
@@ -83,13 +90,18 @@ fn load_config(app: AppHandle) -> Result<AppConfig, String> {
         .unwrap_or_default();
 
     if config.data_dir.trim().is_empty() {
-        let dir = app
-            .path()
-            .app_local_data_dir()
-            .map_err(|exc| format!("无法确定数据目录：{exc}"))?;
-        config.data_dir = dir.join("data").to_string_lossy().into_owned();
+        config.data_dir = default_data_dir_path(&app)?
+            .to_string_lossy()
+            .into_owned();
     }
     Ok(config)
+}
+
+#[tauri::command]
+fn default_data_dir(app: AppHandle) -> Result<String, String> {
+    Ok(default_data_dir_path(&app)?
+        .to_string_lossy()
+        .into_owned())
 }
 
 #[tauri::command]
@@ -179,10 +191,7 @@ fn open_target(state: State<'_, ServiceManager>, target: String) -> Result<(), S
 fn open_data_dir(app: AppHandle, data_dir: String) -> Result<(), String> {
     let raw = data_dir.trim();
     let path = if raw.is_empty() {
-        app.path()
-            .app_local_data_dir()
-            .map(|dir| dir.join("data"))
-            .map_err(|exc| format!("无法确定数据目录：{exc}"))?
+        default_data_dir_path(&app)?
     } else {
         PathBuf::from(raw)
     };
@@ -232,6 +241,7 @@ fn open_in_browser(url: &str) -> Result<(), String> {
 
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .manage(ServiceManager::new())
         .invoke_handler(tauri::generate_handler![
             load_config,
@@ -243,7 +253,8 @@ pub fn run() {
             get_status,
             test_provider,
             open_target,
-            open_data_dir
+            open_data_dir,
+            default_data_dir
         ])
         .build(tauri::generate_context!())
         .expect("error while building Lamplume desktop")
