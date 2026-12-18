@@ -124,24 +124,24 @@ code, pre { font-family: "SFMono-Regular", Consolas, monospace; }
   justify-content: space-between;
   gap: 4px;
 }
-.foot-scope {
+.foot-state {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   font-size: 10px;
+  font-weight: 600;
   color: #7d8897;
   white-space: nowrap;
 }
-.foot-scope::before {
-  content: "";
-  width: 5px;
-  height: 5px;
-  flex: none;
-  border-radius: 50%;
-  background: #abb5c2;
-}
-.foot-scope.lan { color: #946200; font-weight: 600; }
-.foot-scope.lan::before { background: #d99a1e; }
+.foot-state .dot { width: 6px; height: 6px; flex: none; border-radius: 50%; background: #9aa5b4; }
+.foot-state.ready { color: #18794e; }
+.foot-state.ready .dot { background: #2ea066; }
+.foot-state.starting { color: #946200; }
+.foot-state.starting .dot { background: #d99a1e; animation: pulse 1s infinite; }
+.foot-state.not_ready { color: #a35517; }
+.foot-state.not_ready .dot { background: #e08a3c; }
+.foot-state.failed { color: #a3392f; }
+.foot-state.failed .dot { background: #d4554a; }
 .foot-ver { flex: none; font-size: 10px; color: #96a1b0; letter-spacing: 0.2px; }
 
 .content {

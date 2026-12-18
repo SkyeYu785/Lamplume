@@ -254,7 +254,7 @@ function WindowControls({ platform }: { platform: 'mac' | 'other' }) {
   );
 }
 
-function Titlebar({ state, isMac }: { state: string; isMac: boolean }) {
+function Titlebar({ isMac }: { isMac: boolean }) {
   return (
     <header className="titlebar" data-tauri-drag-region>
       {isMac && <WindowControls platform="mac" />}
@@ -264,13 +264,11 @@ function Titlebar({ state, isMac }: { state: string; isMac: boolean }) {
         <span className="sep" data-tauri-drag-region />
         <span className="sub" data-tauri-drag-region>本地 RAG 引擎</span>
       </div>
-      <div className="titlebar-right">
-        <span className={`pill ${state}`}>
-          <span className="dot" />
-          {STATE_LABEL[state] ?? state}
-        </span>
-        {!isMac && <WindowControls platform="other" />}
-      </div>
+      {!isMac && (
+        <div className="titlebar-right">
+          <WindowControls platform="other" />
+        </div>
+      )}
     </header>
   );
 }
@@ -633,7 +631,7 @@ function App() {
   if (!config) {
     return (
       <div className="shell">
-        <Titlebar state={state} isMac={isMac} />
+        <Titlebar isMac={isMac} />
         <main className="loading">
           {configError ? <p className="error">加载配置失败：{configError}</p> : '加载桌面配置中…'}
         </main>
@@ -670,7 +668,7 @@ function App() {
 
   return (
     <div className="shell">
-      <Titlebar state={state} isMac={isMac} />
+      <Titlebar isMac={isMac} />
 
       <div className="body">
         <nav className="sidebar">
@@ -686,15 +684,9 @@ function App() {
             </button>
           ))}
           <div className="sidebar-foot">
-            <span
-              className={`foot-scope ${lanActive ? 'lan' : ''}`}
-              title={
-                lanActive
-                  ? '已开启局域网访问，局域网设备可连接控制台与 /v1 接口'
-                  : '仅监听 127.0.0.1，局域网设备无法访问'
-              }
-            >
-              {lanActive ? '局域网' : '仅本机'}
+            <span className={`foot-state ${state}`} title={status?.detail || STATE_LABEL[state] || state}>
+              <span className="dot" aria-hidden="true" />
+              {STATE_LABEL[state] ?? state}
             </span>
             <span className="foot-ver">v0.1.0</span>
           </div>
