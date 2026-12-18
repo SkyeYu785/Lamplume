@@ -318,6 +318,7 @@ function App() {
   const [defaultDataDir, setDefaultDataDir] = useState('');
   const [resetDirPrompt, setResetDirPrompt] = useState(false);
   const [resettingDataDir, setResettingDataDir] = useState(false);
+  const [restartPrompt, setRestartPrompt] = useState(false);
   const [stopPrompt, setStopPrompt] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [cancelArmed, setCancelArmed] = useState(false);
@@ -741,7 +742,7 @@ function App() {
                       <button
                         className="action-btn secondary"
                         type="button"
-                        onClick={() => start()}
+                        onClick={() => setRestartPrompt(true)}
                       >
                         <svg width="12" height="12" viewBox="0 0 20 20" fill="none" aria-hidden="true">
                           <path d="M16 10a6 6 0 1 1-1.8-4.3" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
@@ -1279,6 +1280,20 @@ function App() {
           onConfirm={resetDataDir}
         >
           将数据目录恢复为应用默认数据目录。旧目录中的数据不会被删除或迁移；若服务正在运行，需要重启服务后生效。
+        </ConfirmDialog>
+      )}
+      {restartPrompt && (
+        <ConfirmDialog
+          title="重启服务"
+          confirmText="重启服务"
+          cancelText="取消"
+          onCancel={() => setRestartPrompt(false)}
+          onConfirm={() => {
+            setRestartPrompt(false);
+            start();
+          }}
+        >
+          重启后将中断正在进行的入库、评测等任务，重启期间外部客户端也将无法访问服务。确定要重启服务吗？
         </ConfirmDialog>
       )}
       {stopPrompt && (
