@@ -172,8 +172,8 @@ function LogoMark({ size = 36, className }: { size?: number; className?: string 
     <svg className={className} width={size} height={size} viewBox="0 0 64 64" aria-hidden="true">
       <defs>
         <linearGradient id={tileId} x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0" stopColor="#2B1F15" />
-          <stop offset="1" stopColor="#120E0B" />
+          <stop offset="0" stopColor="#2A3442" />
+          <stop offset="1" stopColor="#121923" />
         </linearGradient>
         <linearGradient id={featherId} x1="0" y1="0" x2="0" y2="1">
           <stop offset="0" stopColor="#FDE8BC" />
