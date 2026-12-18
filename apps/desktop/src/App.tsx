@@ -1,4 +1,4 @@
-import { FormEvent, ReactNode, useEffect, useId, useRef, useState } from 'react';
+import { ReactNode, useEffect, useId, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
@@ -52,6 +52,66 @@ function samePath(a: string, b: string) {
   return isWindows ? left.toLowerCase() === right.toLowerCase() : left === right;
 }
 
+type ValidatedField =
+  | 'embedding_base_url'
+  | 'embedding_model'
+  | 'rerank_base_url'
+  | 'rerank_model'
+  | 'llm_base_url'
+  | 'llm_model';
+
+const VALIDATED_FIELDS: ValidatedField[] = [
+  'embedding_base_url',
+  'embedding_model',
+  'rerank_base_url',
+  'rerank_model',
+  'llm_base_url',
+  'llm_model',
+];
+
+function isHttpUrl(value: string) {
+  return /^https?:\/\//i.test(value.trim());
+}
+
+function filterLogs(lines: string[], query: string) {
+  const needle = query.trim().toLowerCase();
+  if (!needle) return lines;
+  return lines.filter((line) => line.toLowerCase().includes(needle));
+}
+
+function validateConfig(config: AppConfig): Partial<Record<ValidatedField, string>> {
+  const errors: Partial<Record<ValidatedField, string>> = {};
+  if (!config.embedding_base_url.trim()) {
+    errors.embedding_base_url = '请填写 Base URL';
+  } else if (!isHttpUrl(config.embedding_base_url)) {
+    errors.embedding_base_url = '需以 http:// 或 https:// 开头';
+  }
+  if (!config.embedding_model.trim()) {
+    errors.embedding_model = '请填写模型名';
+  }
+  if (config.rerank_enabled) {
+    if (!config.rerank_base_url.trim()) {
+      errors.rerank_base_url = '请填写 Base URL';
+    } else if (!isHttpUrl(config.rerank_base_url)) {
+      errors.rerank_base_url = '需以 http:// 或 https:// 开头';
+    }
+    if (!config.rerank_model.trim()) {
+      errors.rerank_model = '请填写模型名';
+    }
+  }
+  const llmUrl = config.llm_base_url.trim();
+  if (llmUrl) {
+    if (!isHttpUrl(llmUrl)) {
+      errors.llm_base_url = '需以 http:// 或 https:// 开头';
+    } else if (!config.llm_model.trim()) {
+      errors.llm_model = '填写 Base URL 后需同时填写模型名';
+    }
+  } else if (config.llm_model.trim()) {
+    errors.llm_model = '请先填写 LLM Base URL';
+  }
+  return errors;
+}
+
 function Toggle({
   checked,
   onChange,
@@ -77,7 +137,11 @@ function Field({
   placeholder,
   secret,
   readOnly,
+  wide,
+  disabled,
   action,
+  error,
+  onBlur,
 }: {
   label: string;
   value: string;
@@ -85,31 +149,74 @@ function Field({
   placeholder?: string;
   secret?: boolean;
   readOnly?: boolean;
+  wide?: boolean;
+  disabled?: boolean;
   action?: ReactNode;
+  error?: string;
+  onBlur?: () => void;
 }) {
   const id = useId();
+  const errorId = `${id}-error`;
+  const [revealed, setRevealed] = useState(false);
   const control = (
     <input
       id={id}
-      type={secret ? 'password' : 'text'}
+      type={secret && !revealed ? 'password' : 'text'}
       value={value}
       readOnly={readOnly}
+      disabled={disabled}
       title={readOnly ? value : undefined}
+      className={error ? 'invalid' : undefined}
+      aria-invalid={error ? true : undefined}
+      aria-describedby={error ? errorId : undefined}
+      onBlur={onBlur}
       onChange={onChange ? (event) => onChange(event.target.value) : undefined}
       placeholder={placeholder}
       spellCheck={false}
     />
   );
+  const body = secret ? (
+    <div className="secret-field">
+      {control}
+      <button
+        type="button"
+        className="secret-toggle"
+        aria-label={revealed ? '隐藏内容' : '显示内容'}
+        title={revealed ? '隐藏' : '显示'}
+        disabled={disabled}
+        onClick={() => setRevealed((current) => !current)}
+      >
+        {revealed ? (
+          <svg width="14" height="14" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+            <path d="M3 3l14 14M8.2 8.3a2.4 2.4 0 0 0 3.4 3.4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+            <path d="M6.3 5.6C4.9 6.6 3.9 8 3.4 10c1.1 3 3.6 5 6.6 5 1.3 0 2.5-.4 3.5-1M9.2 5.1c.3 0 .5-.1.8-.1 3 0 5.5 2 6.6 5-.3.9-.8 1.7-1.4 2.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        ) : (
+          <svg width="14" height="14" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+            <path d="M3.4 10c1.1-3 3.6-5 6.6-5s5.5 2 6.6 5c-1.1 3-3.6 5-6.6 5s-5.5-2-6.6-5Z" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" />
+            <circle cx="10" cy="10" r="2.2" stroke="currentColor" strokeWidth="1.5" />
+          </svg>
+        )}
+      </button>
+    </div>
+  ) : (
+    control
+  );
   return (
-    <div className="field">
+    <div className={`field${wide ? ' wide' : ''}`}>
       <label htmlFor={id}>{label}</label>
       {action ? (
         <div className="field-row">
-          {control}
+          {body}
           {action}
         </div>
       ) : (
-        control
+        body
+      )}
+      {error && (
+        <span className="field-error" id={errorId}>
+          {error}
+        </span>
       )}
     </div>
   );
@@ -145,9 +252,7 @@ function TestButton({
   return (
     <button
       type="button"
-      className="icon-btn"
-      title={label}
-      aria-label={label}
+      className="test-btn"
       disabled={disabled || testing !== ''}
       onClick={() => onTest(kind)}
     >
@@ -160,7 +265,23 @@ function TestButton({
           <path d="M11 2.5 4.5 11h4l-.5 6.5L14.5 9h-4l.5-6.5Z" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" />
         </svg>
       )}
+      <span>{label}</span>
     </button>
+  );
+}
+
+function TestFailure({ result, onCopy }: { result?: TestResult; onCopy: (detail: string) => void }) {
+  if (!result || result.ok) return null;
+  const detail = result.detail || '连接失败，未返回错误详情。';
+  return (
+    <div className="test-failure" role="alert">
+      <span className="test-failure-text">{detail}</span>
+      {result.detail && (
+        <button type="button" className="ghost small" onClick={() => onCopy(result.detail)}>
+          复制
+        </button>
+      )}
+    </div>
   );
 }
 
@@ -218,10 +339,10 @@ function LogoMark({ size = 36, className }: { size?: number; className?: string 
   );
 }
 
-function WindowControls({ platform }: { platform: 'mac' | 'other' }) {
+function WindowControls({ platform, onClose }: { platform: 'mac' | 'other'; onClose: () => void }) {
   const win = getCurrentWindow();
   const minimize = () => win.minimize();
-  const close = () => win.close();
+  const close = onClose;
 
   if (platform === 'mac') {
     return (
@@ -255,10 +376,10 @@ function WindowControls({ platform }: { platform: 'mac' | 'other' }) {
   );
 }
 
-function Titlebar({ isMac }: { isMac: boolean }) {
+function Titlebar({ isMac, onClose }: { isMac: boolean; onClose: () => void }) {
   return (
     <header className="titlebar" data-tauri-drag-region>
-      {isMac && <WindowControls platform="mac" />}
+      {isMac && <WindowControls platform="mac" onClose={onClose} />}
       <div className="titlebar-brand" data-tauri-drag-region>
         <LogoMark className="logo" size={22} />
         <strong data-tauri-drag-region>灯翎 Lamplume</strong>
@@ -267,7 +388,7 @@ function Titlebar({ isMac }: { isMac: boolean }) {
       </div>
       {!isMac && (
         <div className="titlebar-right">
-          <WindowControls platform="other" />
+          <WindowControls platform="other" onClose={onClose} />
         </div>
       )}
     </header>
@@ -329,10 +450,23 @@ function App() {
   const [configError, setConfigError] = useState('');
   const [testing, setTesting] = useState<ProviderKind | ''>('');
   const [testResults, setTestResults] = useState<Partial<Record<ProviderKind, TestResult>>>({});
+  const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
+  const [dirty, setDirty] = useState(false);
+  const [providerRestartNeeded, setProviderRestartNeeded] = useState(false);
+  const [followLogs, setFollowLogs] = useState(true);
+  const [closePrompt, setClosePrompt] = useState(false);
+  const [closing, setClosing] = useState(false);
+  const [touchedFields, setTouchedFields] = useState<Partial<Record<ValidatedField, boolean>>>({});
+  const [logQuery, setLogQuery] = useState('');
   const testTimers = useRef<Partial<Record<ProviderKind, number>>>({});
   const logRef = useRef<HTMLPreElement>(null);
+  const configRef = useRef<AppConfig | null>(null);
+  const saveRevRef = useRef(0);
+  const serviceActiveRef = useRef(false);
+  const followRef = useRef(true);
   const isMac = /Mac/i.test(navigator.userAgent);
   const toast = useToast();
+  configRef.current = config;
 
   const showError = (text: string) => toast.error(text);
   const showNotice = (text: string) => toast.notice(text);
@@ -374,8 +508,31 @@ function App() {
   }, []);
 
   useEffect(() => {
+    if (!followRef.current) return;
     if (logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight;
-  }, [status?.logs.length, page]);
+  }, [status?.logs.length, logQuery, page]);
+
+  useEffect(() => {
+    if (!config || !dirty) return;
+    setSaveState('saving');
+    const revision = saveRevRef.current;
+    const timer = window.setTimeout(async () => {
+      setDirty(false);
+      const snapshot = configRef.current;
+      if (!snapshot) return;
+      try {
+        await invoke('save_config', { config: snapshot });
+        if (saveRevRef.current === revision) {
+          setSaveState('saved');
+          if (serviceActiveRef.current) setProviderRestartNeeded(true);
+        }
+      } catch (exc) {
+        setSaveState('error');
+        showError(`配置保存失败：${String(exc)}`);
+      }
+    }, 500);
+    return () => window.clearTimeout(timer);
+  }, [config, dirty]);
 
   useEffect(() => {
     if (status?.state !== 'starting') {
@@ -395,6 +552,29 @@ function App() {
     },
     [],
   );
+
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    let disposed = false;
+    getCurrentWindow()
+      .onCloseRequested((event) => {
+        event.preventDefault();
+        if (serviceActiveRef.current) {
+          setClosePrompt(true);
+        } else {
+          void invoke('quit_app').catch((exc) => showError(String(exc)));
+        }
+      })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
 
   const clearTestTimer = (kind: ProviderKind) => {
     const timer = testTimers.current[kind];
@@ -420,22 +600,49 @@ function App() {
     return null;
   };
 
+  const markTouched = (field: ValidatedField) => {
+    setTouchedFields((current) => (current[field] ? current : { ...current, [field]: true }));
+  };
+
   const update = <K extends keyof AppConfig>(key: K, value: AppConfig[K]) => {
     const kind = providerOfKey(key);
     if (kind) {
       clearTestTimer(kind);
       setTestResult(kind, null);
+      saveRevRef.current += 1;
+      setDirty(true);
     }
+    if ((VALIDATED_FIELDS as string[]).includes(key)) markTouched(key as ValidatedField);
     setConfig((current) => (current ? { ...current, [key]: value } : current));
   };
 
-  const start = async (event?: FormEvent) => {
-    event?.preventDefault();
+  const retrySave = () => {
+    saveRevRef.current += 1;
+    setDirty(true);
+  };
+
+  const start = async () => {
     if (!config || startingRef.current) return;
+    const errors = validateConfig(config);
+    const firstError = Object.values(errors)[0];
+    if (firstError) {
+      setPage('config');
+      setTouchedFields({
+        embedding_base_url: true,
+        embedding_model: true,
+        rerank_base_url: true,
+        rerank_model: true,
+        llm_base_url: true,
+        llm_model: true,
+      });
+      showError(firstError);
+      return;
+    }
     startingRef.current = true;
     try {
       const snapshot = await invoke<ServiceSnapshot>('start_service', { config });
       setStatus(snapshot);
+      setProviderRestartNeeded(false);
       try {
         setApiKey(await invoke<string>('get_api_key'));
       } catch {
@@ -454,21 +661,12 @@ function App() {
     try {
       setStatus(await invoke<ServiceSnapshot>('stop_service'));
       setStopPrompt(false);
+      setProviderRestartNeeded(false);
       showNotice('服务已停止。');
     } catch (exc) {
       showError(String(exc));
     } finally {
       setStopping(false);
-    }
-  };
-
-  const save = async () => {
-    if (!config) return;
-    try {
-      await invoke('save_config', { config });
-      showNotice('配置已保存。运行中的服务需要重启后生效。');
-    } catch (exc) {
-      showError(String(exc));
     }
   };
 
@@ -586,6 +784,61 @@ function App() {
     }
   };
 
+  const copyDetail = async (detail: string) => {
+    if (!detail) return;
+    try {
+      await navigator.clipboard.writeText(detail);
+      showSuccess('已复制错误详情');
+    } catch {
+      showError('复制失败，请手动选择错误文本复制');
+    }
+  };
+
+  const copyLogs = async () => {
+    const lines = filterLogs(status?.logs ?? [], logQuery);
+    if (!lines.length) return;
+    try {
+      await navigator.clipboard.writeText(lines.join('\n'));
+      showSuccess(logQuery.trim() ? `已复制 ${lines.length} 条匹配日志` : '已复制全部日志');
+    } catch {
+      showError('复制失败，请手动选择日志文本复制');
+    }
+  };
+
+  const clearLogs = async () => {
+    try {
+      setStatus(await invoke<ServiceSnapshot>('clear_logs'));
+      setLogQuery('');
+      showNotice('日志已清空。');
+    } catch (exc) {
+      showError(String(exc));
+    }
+  };
+
+  const handleLogScroll = () => {
+    const el = logRef.current;
+    if (!el) return;
+    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+    followRef.current = nearBottom;
+    setFollowLogs((current) => (current === nearBottom ? current : nearBottom));
+  };
+
+  const followLogsNow = () => {
+    followRef.current = true;
+    setFollowLogs(true);
+    const el = logRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  };
+
+  const toggleFollowLogs = () => {
+    if (followLogs) {
+      followRef.current = false;
+      setFollowLogs(false);
+    } else {
+      followLogsNow();
+    }
+  };
+
   const regenerateApiKey = async () => {
     if (regenerating) return;
     setRegenerating(true);
@@ -603,20 +856,52 @@ function App() {
 
   const state = status?.state ?? 'stopped';
   const serviceActive = state === 'starting' || state === 'ready' || state === 'not_ready';
+  serviceActiveRef.current = serviceActive;
 
   const restartService = async (notice: string) => {
-    if (!config || restartingService) return;
+    if (!config || restartingService) return false;
     setRestartingService(true);
     try {
       const snapshot = await invoke<ServiceSnapshot>('start_service', { config });
       setStatus(snapshot);
       setLanPrompt(false);
       setDataDirPrompt(false);
+      setProviderRestartNeeded(false);
       showNotice(notice);
+      return true;
     } catch (exc) {
       showError(String(exc));
+      return false;
     } finally {
       setRestartingService(false);
+    }
+  };
+
+  const requestClose = () => {
+    if (serviceActiveRef.current) {
+      setClosePrompt(true);
+      return;
+    }
+    void invoke('quit_app').catch((exc) => showError(String(exc)));
+  };
+
+  const minimizeToTray = async () => {
+    setClosePrompt(false);
+    try {
+      await getCurrentWindow().hide();
+    } catch (exc) {
+      showError(String(exc));
+    }
+  };
+
+  const confirmClose = async () => {
+    if (closing) return;
+    setClosing(true);
+    try {
+      await invoke('quit_app');
+    } catch (exc) {
+      showError(String(exc));
+      setClosing(false);
     }
   };
 
@@ -643,7 +928,7 @@ function App() {
   if (!config) {
     return (
       <div className="shell">
-        <Titlebar isMac={isMac} />
+        <Titlebar isMac={isMac} onClose={requestClose} />
         <main className="loading">
           {configError ? <p className="error">加载配置失败：{configError}</p> : '加载桌面配置中…'}
         </main>
@@ -675,12 +960,18 @@ function App() {
       : `${apiKey.slice(0, 2)}${'*'.repeat(8)}`
     : '';
   const logs = status?.logs ?? [];
+  const searchingLogs = Boolean(logQuery.trim());
+  const visibleLogs = filterLogs(logs, logQuery);
   const consoleUrl = status?.api_base ? `${status.api_base}/` : '';
   const docsUrl = status?.api_base ? `${status.api_base}/docs` : '';
+  const configErrors = validateConfig(config);
+  const embeddingReady = !configErrors.embedding_base_url && !configErrors.embedding_model;
+  const rerankReady = !configErrors.rerank_base_url && !configErrors.rerank_model;
+  const llmReady = !configErrors.llm_base_url && !configErrors.llm_model;
 
   return (
     <div className="shell">
-      <Titlebar isMac={isMac} />
+      <Titlebar isMac={isMac} onClose={requestClose} />
 
       <div className="body">
         <nav className="sidebar">
@@ -689,6 +980,7 @@ function App() {
               key={item.id}
               type="button"
               className={`nav-item ${page === item.id ? 'active' : ''}`}
+              aria-current={page === item.id ? 'page' : undefined}
               onClick={() => setPage(item.id)}
             >
               {item.icon}
@@ -696,10 +988,15 @@ function App() {
             </button>
           ))}
           <div className="sidebar-foot">
-            <span className={`foot-state ${state}`} title={status?.detail || STATE_LABEL[state] || state}>
+            <button
+              type="button"
+              className={`foot-state ${state}`}
+              title={`${status?.detail || STATE_LABEL[state] || state} · 点击${state === 'failed' || state === 'not_ready' ? '查看日志' : '前往启动页'}`}
+              onClick={() => setPage(state === 'failed' || state === 'not_ready' ? 'logs' : 'launch')}
+            >
               <span className="dot" aria-hidden="true" />
               {STATE_LABEL[state] ?? state}
-            </span>
+            </button>
             <span className="foot-ver">v0.1.0</span>
           </div>
         </nav>
@@ -714,15 +1011,42 @@ function App() {
                 </p>
               </div>
 
+              <div className="card readiness">
+                <div className="readiness-info">
+                  <span className="readiness-title">配置就绪</span>
+                  <span className={`ready-chip ${embeddingReady ? 'ok' : 'missing'}`}>
+                    Embedding {embeddingReady ? '已配置' : '未配置 · 必需'}
+                  </span>
+                  <span className={`ready-chip ${config.rerank_enabled ? (rerankReady ? 'ok' : 'missing') : 'off'}`}>
+                    Rerank {config.rerank_enabled ? (rerankReady ? '已启用' : '已启用 · 未配置') : '未启用'}
+                  </span>
+                  <span className={`ready-chip ${llmReady ? 'ok' : 'off'}`}>
+                    LLM {llmReady ? '已配置' : '未配置 · 问答禁用'}
+                  </span>
+                </div>
+                {!embeddingReady && (
+                  <button type="button" className="action-btn secondary" onClick={() => setPage('config')}>
+                    去配置
+                  </button>
+                )}
+              </div>
+
               <div className="card launch-card">
                 <div className="launch-info">
                   <span className={`state-badge ${state}`}>
                     <span className="dot" />
                     {STATE_LABEL[state] ?? state}
                   </span>
-                  <p className={`detail ${state}`}>
-                    {status?.detail || (running ? '服务已就绪' : '点击右侧按钮，一键拉起本地引擎')}
-                  </p>
+                  <div className="detail-row">
+                    <p className={`detail ${state}`}>
+                      {status?.detail || (running ? '服务已就绪' : '点击右侧按钮，一键拉起本地引擎')}
+                    </p>
+                    {(state === 'failed' || state === 'not_ready') && (
+                      <button type="button" className="link-btn" onClick={() => setPage('logs')}>
+                        查看日志
+                      </button>
+                    )}
+                  </div>
                 </div>
                 <div className="actions">
                   {!running && state !== 'starting' && state !== 'failed' && (
@@ -772,7 +1096,7 @@ function App() {
                       <svg width="12" height="12" viewBox="0 0 20 20" fill="none" aria-hidden="true">
                         <rect x="4.5" y="4.5" width="11" height="11" rx="2.2" fill="currentColor" />
                       </svg>
-                      取消启动
+                      {cancelArmed ? '取消启动' : '启动中…'}
                     </button>
                   )}
                   {state === 'failed' && (
@@ -944,10 +1268,26 @@ function App() {
           )}
 
           {page === 'config' && (
-            <form className="page" onSubmit={start}>
-              <div className="page-head">
-                <h1>配置</h1>
-                <p className="muted">修改配置后需重启服务生效</p>
+            <div className="page">
+              <div className="page-head row">
+                <div>
+                  <h1>配置</h1>
+                  <p className="muted">修改后自动保存，服务运行中需重启后生效</p>
+                </div>
+                {saveState !== 'idle' && (
+                  <span className={`save-state ${saveState}`} role="status">
+                    {saveState === 'saving' && '保存中…'}
+                    {saveState === 'saved' && '已自动保存'}
+                    {saveState === 'error' && (
+                      <>
+                        保存失败
+                        <button type="button" className="link-btn" onClick={retrySave}>
+                          重试
+                        </button>
+                      </>
+                    )}
+                  </span>
+                )}
               </div>
 
               <div className="card">
@@ -1077,10 +1417,22 @@ function App() {
                   <div>
                     <h2>外部模型 API</h2>
                   </div>
-                  <button className="ghost small" type="button" onClick={save}>
-                    保存配置
-                  </button>
                 </div>
+                {providerRestartNeeded && serviceActive && !lanPrompt && !dataDirPrompt && (
+                  <p className="hint warn top">
+                    外部模型配置已更新，运行中的服务需重启后生效。
+                    <span className="hint-actions">
+                      <button
+                        type="button"
+                        className="ghost small"
+                        disabled={restartingService}
+                        onClick={() => restartService('正在重启服务以应用模型配置…')}
+                      >
+                        {restartingService ? '重启中…' : '立即重启'}
+                      </button>
+                    </span>
+                  </p>
+                )}
 
                 <div className="provider">
                   <div className="provider-head">
@@ -1095,18 +1447,23 @@ function App() {
                       />
                     </div>
                   </div>
+                  <TestFailure result={testResults.embedding} onCopy={copyDetail} />
                   <div className="fields two">
                     <Field
                       label="Base URL"
                       value={config.embedding_base_url}
                       onChange={(value) => update('embedding_base_url', value)}
                       placeholder="https://api.example.com/v1"
+                      error={touchedFields.embedding_base_url ? configErrors.embedding_base_url : undefined}
+                      onBlur={() => markTouched('embedding_base_url')}
                     />
                     <Field
                       label="模型"
                       value={config.embedding_model}
                       onChange={(value) => update('embedding_model', value)}
                       placeholder="text-embedding-3-small"
+                      error={touchedFields.embedding_model ? configErrors.embedding_model : undefined}
+                      onBlur={() => markTouched('embedding_model')}
                     />
                     <Field
                       label="API Key（可选）"
@@ -1114,6 +1471,7 @@ function App() {
                       onChange={(value) => update('embedding_api_key', value)}
                       placeholder="本地 Ollama / vLLM 可留空"
                       secret
+                      wide
                     />
                   </div>
                 </div>
@@ -1140,28 +1498,40 @@ function App() {
                       />
                     </div>
                   </div>
-                  <div className="fields two">
+                  <TestFailure result={testResults.rerank} onCopy={copyDetail} />
+                  <div className={`fields two${config.rerank_enabled ? '' : ' dimmed'}`}>
                     <Field
                       label="Base URL"
                       value={config.rerank_base_url}
                       onChange={(value) => update('rerank_base_url', value)}
+                      placeholder="https://api.example.com/v1"
+                      disabled={!config.rerank_enabled}
+                      error={touchedFields.rerank_base_url ? configErrors.rerank_base_url : undefined}
+                      onBlur={() => markTouched('rerank_base_url')}
                     />
                     <Field
                       label="模型"
                       value={config.rerank_model}
                       onChange={(value) => update('rerank_model', value)}
+                      placeholder="bge-reranker-v2-m3"
+                      disabled={!config.rerank_enabled}
+                      error={touchedFields.rerank_model ? configErrors.rerank_model : undefined}
+                      onBlur={() => markTouched('rerank_model')}
                     />
                     <Field
                       label="路径"
                       value={config.rerank_path}
                       onChange={(value) => update('rerank_path', value)}
                       placeholder="/rerank"
+                      disabled={!config.rerank_enabled}
                     />
                     <Field
                       label="API Key（可选）"
                       value={config.rerank_api_key}
                       onChange={(value) => update('rerank_api_key', value)}
+                      placeholder="本地服务可留空"
                       secret
+                      disabled={!config.rerank_enabled}
                     />
                   </div>
                 </div>
@@ -1179,28 +1549,35 @@ function App() {
                       />
                     </div>
                   </div>
+                  <TestFailure result={testResults.llm} onCopy={copyDetail} />
                   <div className="fields two">
                     <Field
                       label="Base URL"
                       value={config.llm_base_url}
                       onChange={(value) => update('llm_base_url', value)}
                       placeholder="http://127.0.0.1:11434/v1"
+                      error={touchedFields.llm_base_url ? configErrors.llm_base_url : undefined}
+                      onBlur={() => markTouched('llm_base_url')}
                     />
                     <Field
                       label="模型"
                       value={config.llm_model}
                       onChange={(value) => update('llm_model', value)}
+                      placeholder="qwen2.5:7b"
+                      error={touchedFields.llm_model ? configErrors.llm_model : undefined}
+                      onBlur={() => markTouched('llm_model')}
                     />
                     <Field
                       label="API Key（可选）"
                       value={config.llm_api_key}
+                      wide
                       onChange={(value) => update('llm_api_key', value)}
                       secret
                     />
                   </div>
                 </div>
               </div>
-            </form>
+            </div>
           )}
 
           {page === 'logs' && (
@@ -1210,11 +1587,63 @@ function App() {
                   <h1>服务日志</h1>
                   <p className="muted">stdout / stderr 实时输出，最多保留 800 行</p>
                 </div>
-                <span className="muted">{logs.length} 行</span>
+                <span className="muted">
+                  {searchingLogs ? `${visibleLogs.length} / ${logs.length} 行` : `${logs.length} 行`}
+                </span>
+              </div>
+              <div className="logs-toolbar">
+                <div className="logs-search">
+                  <svg width="14" height="14" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                    <circle cx="9" cy="9" r="5.5" stroke="currentColor" strokeWidth="1.5" />
+                    <path d="m13.2 13.2 3.3 3.3" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+                  </svg>
+                  <input
+                    type="text"
+                    value={logQuery}
+                    onChange={(event) => setLogQuery(event.target.value)}
+                    placeholder="搜索日志关键词…"
+                    aria-label="搜索日志"
+                    spellCheck={false}
+                  />
+                  {logQuery && (
+                    <button
+                      type="button"
+                      className="logs-search-clear"
+                      aria-label="清空搜索"
+                      onClick={() => setLogQuery('')}
+                    >
+                      ×
+                    </button>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  className={`ghost small${followLogs ? '' : ' off'}`}
+                  aria-pressed={followLogs}
+                  disabled={!visibleLogs.length}
+                  onClick={toggleFollowLogs}
+                >
+                  {followLogs ? '跟随最新' : '回到最新'}
+                </button>
+                <button
+                  type="button"
+                  className="ghost small"
+                  disabled={!visibleLogs.length}
+                  onClick={copyLogs}
+                >
+                  {searchingLogs ? '复制匹配' : '复制全部'}
+                </button>
+                <button type="button" className="ghost small" disabled={!logs.length} onClick={clearLogs}>
+                  清空
+                </button>
               </div>
               <div className="logs-frame">
-                <pre className="logs" ref={logRef}>
-                  {logs.length ? logs.join('\n') : '尚未启动服务。'}
+                <pre className="logs" ref={logRef} onScroll={handleLogScroll}>
+                  {visibleLogs.length
+                    ? visibleLogs.join('\n')
+                    : logs.length
+                      ? '没有匹配的日志。'
+                      : '尚未启动服务。'}
                 </pre>
               </div>
             </section>
@@ -1287,10 +1716,14 @@ function App() {
           title="重启服务"
           confirmText="重启服务"
           cancelText="取消"
-          onCancel={() => setRestartPrompt(false)}
-          onConfirm={() => {
-            setRestartPrompt(false);
-            start();
+          busyText="重启中…"
+          busy={restartingService}
+          onCancel={() => {
+            if (!restartingService) setRestartPrompt(false);
+          }}
+          onConfirm={async () => {
+            const ok = await restartService('服务已重启。');
+            if (ok) setRestartPrompt(false);
           }}
         >
           重启后将中断正在进行的入库、评测等任务，重启期间外部客户端也将无法访问服务。确定要重启服务吗？
@@ -1310,6 +1743,23 @@ function App() {
           onConfirm={stop}
         >
           停止后将中断正在进行的入库、评测等任务，外部客户端也将无法访问服务。确定要停止服务吗？
+        </ConfirmDialog>
+      )}
+      {closePrompt && (
+        <ConfirmDialog
+          title="退出应用"
+          confirmText="停止服务并退出"
+          cancelText="取消"
+          busyText="正在退出…"
+          danger
+          busy={closing}
+          alternate={{ label: '最小化到托盘', onClick: minimizeToTray }}
+          onCancel={() => {
+            if (!closing) setClosePrompt(false);
+          }}
+          onConfirm={confirmClose}
+        >
+          退出应用会停止正在运行的本地服务，正在进行的入库、评测等任务将中断，外部客户端也将无法访问。也可以最小化到托盘，让服务继续在后台运行。
         </ConfirmDialog>
       )}
     </div>
