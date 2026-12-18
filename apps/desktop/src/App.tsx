@@ -68,24 +68,38 @@ function Field({
   onChange,
   placeholder,
   secret,
+  action,
 }: {
   label: string;
   value: string;
   onChange: (value: string) => void;
   placeholder?: string;
   secret?: boolean;
+  action?: ReactNode;
 }) {
+  const id = useId();
+  const control = (
+    <input
+      id={id}
+      type={secret ? 'password' : 'text'}
+      value={value}
+      onChange={(event) => onChange(event.target.value)}
+      placeholder={placeholder}
+      spellCheck={false}
+    />
+  );
   return (
-    <label className="field">
-      <span>{label}</span>
-      <input
-        type={secret ? 'password' : 'text'}
-        value={value}
-        onChange={(event) => onChange(event.target.value)}
-        placeholder={placeholder}
-        spellCheck={false}
-      />
-    </label>
+    <div className="field">
+      <label htmlFor={id}>{label}</label>
+      {action ? (
+        <div className="field-row">
+          {control}
+          {action}
+        </div>
+      ) : (
+        control
+      )}
+    </div>
   );
 }
 
@@ -422,6 +436,15 @@ function App() {
   const open = async (target: 'console' | 'docs') => {
     try {
       await invoke('open_target', { target });
+    } catch (exc) {
+      showError(String(exc));
+    }
+  };
+
+  const openDataDir = async () => {
+    if (!config) return;
+    try {
+      await invoke('open_data_dir', { dataDir: config.data_dir });
     } catch (exc) {
       showError(String(exc));
     }
@@ -786,6 +809,25 @@ function App() {
                   value={config.data_dir}
                   onChange={(value) => update('data_dir', value)}
                   placeholder="留空则使用应用本地数据目录"
+                  action={
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      title="打开数据目录"
+                      aria-label="打开数据目录"
+                      onClick={openDataDir}
+                    >
+                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                        <path
+                          d="m6 14 1.45-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.55 6a2 2 0 0 1-1.94 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.93a2 2 0 0 1 1.66.9l.82 1.2a2 2 0 0 0 1.66.9H18a2 2 0 0 1 2 2v2"
+                          stroke="currentColor"
+                          strokeWidth="1.8"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                      </svg>
+                    </button>
+                  }
                 />
                 <div className="toggles">
                   <Toggle checked={config.allow_lan} onChange={toggleAllowLan}>

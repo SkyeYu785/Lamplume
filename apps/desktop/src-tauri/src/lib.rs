@@ -175,6 +175,41 @@ fn open_target(state: State<'_, ServiceManager>, target: String) -> Result<(), S
     open_in_browser(&url)
 }
 
+#[tauri::command]
+fn open_data_dir(app: AppHandle, data_dir: String) -> Result<(), String> {
+    let raw = data_dir.trim();
+    let path = if raw.is_empty() {
+        app.path()
+            .app_local_data_dir()
+            .map(|dir| dir.join("data"))
+            .map_err(|exc| format!("无法确定数据目录：{exc}"))?
+    } else {
+        PathBuf::from(raw)
+    };
+    fs::create_dir_all(&path).map_err(|exc| format!("无法创建数据目录 {}：{exc}", path.display()))?;
+    open_in_file_manager(&path)
+}
+
+fn open_in_file_manager(path: &std::path::Path) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        std::process::Command::new("explorer")
+            .arg(path)
+            .spawn()
+            .map(|_| ())
+            .map_err(|exc| format!("无法打开数据目录：{exc}"))
+    }
+    #[cfg(not(windows))]
+    {
+        let program = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+        std::process::Command::new(program)
+            .arg(path)
+            .spawn()
+            .map(|_| ())
+            .map_err(|exc| format!("无法打开数据目录：{exc}"))
+    }
+}
+
 fn open_in_browser(url: &str) -> Result<(), String> {
     #[cfg(windows)]
     {
@@ -207,7 +242,8 @@ pub fn run() {
             stop_service,
             get_status,
             test_provider,
-            open_target
+            open_target,
+            open_data_dir
         ])
         .build(tauri::generate_context!())
         .expect("error while building Lamplume desktop")
