@@ -1,6 +1,7 @@
 import { FormEvent, ReactNode, useEffect, useId, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
+import { ConfirmDialog, InfoTip, useToast } from './ui';
 
 type AppConfig = {
   embedding_base_url: string;
@@ -16,6 +17,7 @@ type AppConfig = {
   llm_api_key: string;
   enable_kb_console: boolean;
   enable_eval_console: boolean;
+  allow_lan: boolean;
   data_dir: string;
 };
 
@@ -23,6 +25,8 @@ type ServiceSnapshot = {
   state: 'stopped' | 'starting' | 'ready' | 'not_ready' | 'failed' | string;
   port: number;
   api_base: string;
+  allow_lan: boolean;
+  lan_base: string;
   detail: string;
   data_dir: string;
   logs: string[];
@@ -249,45 +253,39 @@ function App() {
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [status, setStatus] = useState<ServiceSnapshot | null>(null);
   const [page, setPage] = useState<Page>('launch');
-  const [toast, setToast] = useState<{ kind: 'error' | 'notice'; text: string; seq: number } | null>(null);
-  const toastSeq = useRef(0);
-  const toastTimer = useRef<number | null>(null);
+  const [lanPrompt, setLanPrompt] = useState(false);
+  const [restartingForLan, setRestartingForLan] = useState(false);
+  const [stopPrompt, setStopPrompt] = useState(false);
+  const [stopping, setStopping] = useState(false);
+  const [apiKey, setApiKey] = useState('');
+  const [showApiKey, setShowApiKey] = useState(false);
+  const [regenPrompt, setRegenPrompt] = useState(false);
+  const [regenerating, setRegenerating] = useState(false);
+  const [configError, setConfigError] = useState('');
   const [testing, setTesting] = useState<ProviderKind | ''>('');
   const [testResults, setTestResults] = useState<Partial<Record<ProviderKind, TestResult>>>({});
   const testTimers = useRef<Partial<Record<ProviderKind, number>>>({});
   const logRef = useRef<HTMLPreElement>(null);
   const isMac = /Mac/i.test(navigator.userAgent);
+  const toast = useToast();
 
-  const dismissToast = () => {
-    if (toastTimer.current) {
-      window.clearTimeout(toastTimer.current);
-      toastTimer.current = null;
-    }
-    setToast(null);
-  };
-
-  const showToast = (kind: 'error' | 'notice', text: string) => {
-    if (toastTimer.current) {
-      window.clearTimeout(toastTimer.current);
-      toastTimer.current = null;
-    }
-    toastSeq.current += 1;
-    const seq = toastSeq.current;
-    setToast({ kind, text, seq });
-    if (kind === 'notice') {
-      toastTimer.current = window.setTimeout(() => {
-        toastTimer.current = null;
-        setToast((current) => (current?.seq === seq ? null : current));
-      }, 2600);
-    }
-  };
-
-  const showError = (text: string) => showToast('error', text);
-  const showNotice = (text: string) => showToast('notice', text);
+  const showError = (text: string) => toast.error(text);
+  const showNotice = (text: string) => toast.notice(text);
+  const showSuccess = (text: string) => toast.success(text);
 
   useEffect(() => {
     invoke<AppConfig>('load_config')
-      .then(setConfig)
+      .then((next) => {
+        setConfigError('');
+        setConfig(next);
+      })
+      .catch((exc) => {
+        const text = String(exc);
+        setConfigError(text);
+        showError(text);
+      });
+    invoke<string>('get_api_key')
+      .then(setApiKey)
       .catch((exc) => showError(String(exc)));
     let cancelled = false;
     const poll = () => {
@@ -311,12 +309,15 @@ function App() {
     if (logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight;
   }, [status?.logs.length, page]);
 
+  useEffect(() => {
+    setShowApiKey(false);
+  }, [apiKey, page]);
+
   useEffect(
     () => () => {
       Object.values(testTimers.current).forEach((timer) => {
         if (timer) window.clearTimeout(timer);
       });
-      if (toastTimer.current) window.clearTimeout(toastTimer.current);
     },
     [],
   );
@@ -357,27 +358,35 @@ function App() {
   const start = async (event?: FormEvent) => {
     event?.preventDefault();
     if (!config) return;
-    dismissToast();
     try {
       const snapshot = await invoke<ServiceSnapshot>('start_service', { config });
       setStatus(snapshot);
+      try {
+        setApiKey(await invoke<string>('get_api_key'));
+      } catch {
+        // Key display will refresh on next app launch.
+      }
     } catch (exc) {
       showError(String(exc));
     }
   };
 
   const stop = async () => {
-    dismissToast();
+    if (stopping) return;
+    setStopping(true);
     try {
       setStatus(await invoke<ServiceSnapshot>('stop_service'));
+      setStopPrompt(false);
+      showNotice('服务已停止。');
     } catch (exc) {
       showError(String(exc));
+    } finally {
+      setStopping(false);
     }
   };
 
   const save = async () => {
     if (!config) return;
-    dismissToast();
     try {
       await invoke('save_config', { config });
       showNotice('配置已保存。运行中的服务需要重启后生效。');
@@ -391,7 +400,6 @@ function App() {
     clearTestTimer(kind);
     setTestResult(kind, null);
     setTesting(kind);
-    dismissToast();
     try {
       await invoke<Record<string, unknown>>('test_provider', { config, kind });
       setTestResult(kind, { ok: true, detail: '' });
@@ -412,7 +420,6 @@ function App() {
   };
 
   const open = async (target: 'console' | 'docs') => {
-    dismissToast();
     try {
       await invoke('open_target', { target });
     } catch (exc) {
@@ -430,14 +437,84 @@ function App() {
     }
   };
 
+  const copyLan = async () => {
+    if (!status?.lan_base) return;
+    try {
+      await navigator.clipboard.writeText(status.lan_base);
+      showNotice(`已复制局域网地址：${status.lan_base}`);
+    } catch {
+      showNotice(`局域网地址：${status.lan_base}`);
+    }
+  };
+
+  const copyApiKey = async () => {
+    if (!apiKey) return;
+    try {
+      await navigator.clipboard.writeText(apiKey);
+      showSuccess('已复制 API Key');
+    } catch {
+      showError('复制失败，请手动选择 API Key 文本复制');
+    }
+  };
+
+  const regenerateApiKey = async () => {
+    if (regenerating) return;
+    setRegenerating(true);
+    try {
+      const nextKey = await invoke<string>('regenerate_api_key');
+      setApiKey(nextKey);
+      setRegenPrompt(false);
+      showSuccess('API Key 已重新生成，旧 Key 已立即失效。');
+    } catch (exc) {
+      showError(String(exc));
+    } finally {
+      setRegenerating(false);
+    }
+  };
+
   const state = status?.state ?? 'stopped';
+  const serviceActive = state === 'starting' || state === 'ready' || state === 'not_ready';
+
+  const restartForLan = async () => {
+    if (!config || restartingForLan) return;
+    setRestartingForLan(true);
+    try {
+      const snapshot = await invoke<ServiceSnapshot>('start_service', { config });
+      setStatus(snapshot);
+      setLanPrompt(false);
+      showNotice('正在重启服务以应用局域网设置…');
+    } catch (exc) {
+      showError(String(exc));
+    } finally {
+      setRestartingForLan(false);
+    }
+  };
+
+  const deferLanRestart = () => {
+    setLanPrompt(false);
+    showNotice('配置已保存，重启服务后生效。');
+  };
+
+  const toggleAllowLan = async (value: boolean) => {
+    if (!config) return;
+    const nextConfig = { ...config, allow_lan: value };
+    setConfig(nextConfig);
+    try {
+      await invoke('save_config', { config: nextConfig });
+    } catch (exc) {
+      setConfig(config);
+      showError(String(exc));
+      return;
+    }
+    setLanPrompt(serviceActive && value !== Boolean(status?.allow_lan));
+  };
 
   if (!config) {
     return (
       <div className="shell">
         <Titlebar state={state} isMac={isMac} />
         <main className="loading">
-          {toast?.kind === 'error' ? <p className="error">加载配置失败：{toast.text}</p> : '加载桌面配置中…'}
+          {configError ? <p className="error">加载配置失败：{configError}</p> : '加载桌面配置中…'}
         </main>
       </div>
     );
@@ -445,20 +522,21 @@ function App() {
 
   const running = state === 'ready' || state === 'not_ready';
   const canOpen = Boolean(status?.port) && !['stopped', 'starting', 'failed'].includes(state);
+  const lanActive = Boolean(status?.allow_lan) && ['starting', 'ready', 'not_ready'].includes(state);
+  const lanMismatch =
+    serviceActive &&
+    Boolean(status?.port) &&
+    Boolean(status?.allow_lan) !== config.allow_lan;
+  const maskedApiKey = apiKey
+    ? apiKey.length > 12
+      ? `${apiKey.slice(0, 8)}${'*'.repeat(8)}${apiKey.slice(-4)}`
+      : `${apiKey.slice(0, 2)}${'*'.repeat(8)}`
+    : '';
   const logs = status?.logs ?? [];
 
   return (
     <div className="shell">
       <Titlebar state={state} isMac={isMac} />
-      {toast && (
-        <div
-          className={`toast ${toast.kind}`}
-          role={toast.kind === 'error' ? 'alert' : 'status'}
-          onClick={dismissToast}
-        >
-          {toast.text}
-        </div>
-      )}
 
       <div className="body">
         <nav className="sidebar">
@@ -474,7 +552,7 @@ function App() {
             </button>
           ))}
           <div className="sidebar-foot">
-            <span>仅监听 127.0.0.1</span>
+            <span>{lanActive ? '允许局域网访问' : '仅监听 127.0.0.1'}</span>
             <span>v0.1.0</span>
           </div>
         </nav>
@@ -484,7 +562,9 @@ function App() {
             <section className="page">
               <div className="page-head">
                 <h1>一键启动</h1>
-                <p className="muted">内置 Python 运行时 · 嵌入式 Chroma · 仅监听 127.0.0.1</p>
+                <p className="muted">
+                  内置 Python 运行时 · 嵌入式 Chroma · {lanActive ? '允许局域网访问' : '仅监听 127.0.0.1'}
+                </p>
               </div>
 
               <div className="card launch-card">
@@ -499,28 +579,70 @@ function App() {
                 </div>
                 <div className="actions">
                   {!running && state !== 'starting' && (
-                    <button className="primary" type="submit" onClick={() => start()} disabled={state === 'starting'}>
-                      启动服务
+                    <button
+                      className="icon-btn lg primary"
+                      type="button"
+                      title="启动服务"
+                      aria-label="启动服务"
+                      onClick={() => start()}
+                      disabled={state === 'starting'}
+                    >
+                      <svg width="15" height="15" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                        <path d="M7 4.8v10.4l8-5.2-8-5.2Z" fill="currentColor" />
+                      </svg>
                     </button>
                   )}
                   {running && (
                     <>
-                      <button className="primary" type="button" onClick={() => start()}>
-                        重启服务
+                      <button
+                        className="icon-btn lg primary"
+                        type="button"
+                        title="重启服务"
+                        aria-label="重启服务"
+                        onClick={() => start()}
+                      >
+                        <svg width="15" height="15" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                          <path d="M16 10a6 6 0 1 1-1.8-4.3" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+                          <path d="M16 4.5V8h-3.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+                        </svg>
                       </button>
-                      <button className="ghost" type="button" onClick={stop}>
-                        停止
+                      <button
+                        className="icon-btn lg stop"
+                        type="button"
+                        title="停止服务"
+                        aria-label="停止服务"
+                        onClick={() => setStopPrompt(true)}
+                      >
+                        <svg width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                          <rect x="4" y="4" width="12" height="12" rx="2.4" fill="currentColor" />
+                        </svg>
                       </button>
                     </>
                   )}
                   {state === 'starting' && (
-                    <button className="ghost" type="button" onClick={stop}>
-                      取消启动
+                    <button
+                      className="icon-btn lg stop"
+                      type="button"
+                      title="取消启动"
+                      aria-label="取消启动"
+                      onClick={stop}
+                    >
+                      <svg width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                        <rect x="4" y="4" width="12" height="12" rx="2.4" fill="currentColor" />
+                      </svg>
                     </button>
                   )}
                   {state === 'failed' && (
-                    <button className="ghost" type="button" onClick={() => start()}>
-                      重试启动
+                    <button
+                      className="icon-btn lg primary"
+                      type="button"
+                      title="重试启动"
+                      aria-label="重试启动"
+                      onClick={() => start()}
+                    >
+                      <svg width="15" height="15" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                        <path d="M7 4.8v10.4l8-5.2-8-5.2Z" fill="currentColor" />
+                      </svg>
                     </button>
                   )}
                 </div>
@@ -534,14 +656,29 @@ function App() {
                   </div>
                 </div>
                 <div className="endpoint">
-                  <div>
-                    <span className="label">API Base URL</span>
-                    <code>{status?.api_base || '启动后显示'}</code>
+                  <div className="endpoint-info">
+                    <div>
+                      <span className="label">API Base URL</span>
+                      <code>{status?.api_base || '启动后显示'}</code>
+                    </div>
+                    {lanActive && (
+                      <div>
+                        <span className="label">局域网地址</span>
+                        <code>
+                          {status?.lan_base || `本机局域网 IP:${status?.port ?? ''}`}
+                        </code>
+                      </div>
+                    )}
                   </div>
                   <div className="endpoint-actions">
                     <button type="button" className="ghost small" disabled={!status?.api_base} onClick={copyApi}>
                       复制地址
                     </button>
+                    {lanActive && status?.lan_base && (
+                      <button type="button" className="ghost small" onClick={copyLan}>
+                        复制局域网地址
+                      </button>
+                    )}
                     <button type="button" className="ghost small" disabled={!canOpen} onClick={() => open('console')}>
                       打开控制台
                     </button>
@@ -550,6 +687,82 @@ function App() {
                     </button>
                   </div>
                 </div>
+              </div>
+
+              <div className="card">
+                <div className="card-head">
+                  <div>
+                    <div className="title-row">
+                      <h2>API Key</h2>
+                      <InfoTip label="查看 API Key 使用说明">
+                        外部调用请添加请求头 <code>Authorization: Bearer &lt;API Key&gt;</code>。本机浏览器打开控制台会自动获取 Key；局域网其他设备打开控制台时需输入此 Key。Key 保存在本机系统凭据库；默认脱敏显示（保留前 8 位与后 4 位），可用小眼睛切换完整值，复制按钮始终复制完整 Key。
+                      </InfoTip>
+                    </div>
+                    <p className="muted">所有 /v1 接口需携带此 Key</p>
+                  </div>
+                  <div className="actions">
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      title="重新生成 API Key"
+                      aria-label="重新生成 API Key"
+                      disabled={!apiKey || state === 'starting' || regenerating}
+                      onClick={() => setRegenPrompt(true)}
+                    >
+                      <svg width="14" height="14" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                        <path d="M16 10a6 6 0 1 1-1.8-4.3" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+                        <path d="M16 4.5V8h-3.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+                      </svg>
+                    </button>
+                  </div>
+                </div>
+                {apiKey ? (
+                  <div className="api-key-row">
+                    <code className={`api-key-value ${showApiKey ? '' : 'masked'}`}>
+                      {showApiKey ? apiKey : maskedApiKey}
+                    </code>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      title={showApiKey ? '隐藏 API Key' : '显示 API Key'}
+                      aria-label={showApiKey ? '隐藏 API Key' : '显示 API Key'}
+                      aria-pressed={showApiKey}
+                      onClick={() => setShowApiKey((value) => !value)}
+                    >
+                      {showApiKey ? (
+                        <svg width="15" height="15" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                          <path d="M3.5 3.5 16.5 16.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+                          <path d="M7.4 5.6A7.8 7.8 0 0 1 10 5.2c4.7 0 7.5 4.8 7.5 4.8a13 13 0 0 1-2.6 3.4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+                          <path d="M12.4 12.4A3.2 3.2 0 0 1 7.6 7.6M5.2 6.8A13.6 13.6 0 0 0 2.5 10s2.8 4.8 7.5 4.8c1 0 1.9-.2 2.7-.6" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+                        </svg>
+                      ) : (
+                        <svg width="15" height="15" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                          <path d="M2.5 10s2.8-4.8 7.5-4.8S17.5 10 17.5 10s-2.8 4.8-7.5 4.8S2.5 10 2.5 10Z" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" />
+                          <circle cx="10" cy="10" r="2.2" stroke="currentColor" strokeWidth="1.5" />
+                        </svg>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      title="复制 API Key"
+                      aria-label="复制 API Key"
+                      onClick={copyApiKey}
+                    >
+                      <svg width="14" height="14" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                        <rect x="7" y="7" width="9" height="10" rx="2" stroke="currentColor" strokeWidth="1.5" />
+                        <path
+                          d="M13 7V5.5A1.5 1.5 0 0 0 11.5 4h-6A1.5 1.5 0 0 0 4 5.5v8A1.5 1.5 0 0 0 5.5 15H7"
+                          stroke="currentColor"
+                          strokeWidth="1.5"
+                          strokeLinecap="round"
+                        />
+                      </svg>
+                    </button>
+                  </div>
+                ) : (
+                  <p className="muted">首次启动服务时自动生成 API Key</p>
+                )}
               </div>
             </section>
           )}
@@ -574,6 +787,34 @@ function App() {
                   onChange={(value) => update('data_dir', value)}
                   placeholder="留空则使用应用本地数据目录"
                 />
+                <div className="toggles">
+                  <Toggle checked={config.allow_lan} onChange={toggleAllowLan}>
+                    允许局域网连接
+                  </Toggle>
+                </div>
+                <p className="hint">
+                  关闭时仅监听 127.0.0.1；开启后监听 0.0.0.0，局域网其他设备可通过本机局域网 IP 访问。切换后需重启服务生效。
+                </p>
+                {config.allow_lan && (
+                  <p className="hint warn">
+                    安全提示：开启后局域网设备可访问控制台页面与 /v1 接口；接口需携带 API Key，但 /docs 与静态页面仍公开。请仅在可信网络使用；如其他设备无法访问，请检查 Windows 防火墙是否放行。
+                  </p>
+                )}
+                {!lanPrompt && lanMismatch && (
+                  <p className="hint warn">
+                    当前运行中的服务仍使用旧的监听设置，需重启服务后生效。
+                    <span className="hint-actions">
+                      <button
+                        type="button"
+                        className="ghost small"
+                        disabled={restartingForLan}
+                        onClick={restartForLan}
+                      >
+                        {restartingForLan ? '重启中…' : '立即重启'}
+                      </button>
+                    </span>
+                  </p>
+                )}
               </div>
 
               <div className="card">
@@ -764,6 +1005,53 @@ function App() {
           )}
         </main>
       </div>
+
+      {regenPrompt && (
+        <ConfirmDialog
+          title="重新生成 API Key"
+          confirmText="确认重新生成"
+          busyText="生成中…"
+          danger
+          busy={regenerating}
+          onCancel={() => {
+            if (!regenerating) setRegenPrompt(false);
+          }}
+          onConfirm={regenerateApiKey}
+        >
+          重新生成后旧 Key 会立即失效。本机控制台会自动换用新 Key；局域网控制台与外部客户端需要重新输入或配置。
+        </ConfirmDialog>
+      )}
+      {lanPrompt && lanMismatch && (
+        <ConfirmDialog
+          title="重启服务"
+          confirmText="立即重启"
+          cancelText="稍后"
+          busyText="重启中…"
+          busy={restartingForLan}
+          onCancel={() => {
+            if (!restartingForLan) deferLanRestart();
+          }}
+          onConfirm={restartForLan}
+        >
+          切换局域网连接需要重启服务才能生效，是否立即重启？
+        </ConfirmDialog>
+      )}
+      {stopPrompt && (
+        <ConfirmDialog
+          title="停止服务"
+          confirmText="停止服务"
+          cancelText="取消"
+          busyText="停止中…"
+          danger
+          busy={stopping}
+          onCancel={() => {
+            if (!stopping) setStopPrompt(false);
+          }}
+          onConfirm={stop}
+        >
+          停止后将中断正在进行的入库、评测等任务，外部客户端也将无法访问服务。确定要停止服务吗？
+        </ConfirmDialog>
+      )}
     </div>
   );
 }
