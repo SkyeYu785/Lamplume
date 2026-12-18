@@ -128,6 +128,41 @@ function TestIndicator({ result }: { result?: TestResult }) {
   );
 }
 
+function TestButton({
+  kind,
+  testing,
+  disabled,
+  onTest,
+}: {
+  kind: ProviderKind;
+  testing: ProviderKind | '';
+  disabled: boolean;
+  onTest: (kind: ProviderKind) => void;
+}) {
+  const busy = testing === kind;
+  const label = busy ? '测试中…' : '测试连接';
+  return (
+    <button
+      type="button"
+      className="icon-btn"
+      title={label}
+      aria-label={label}
+      disabled={disabled || testing !== ''}
+      onClick={() => onTest(kind)}
+    >
+      {busy ? (
+        <svg className="spin" width="14" height="14" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+          <path d="M10 3a7 7 0 1 0 7 7" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+        </svg>
+      ) : (
+        <svg width="14" height="14" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+          <path d="M11 2.5 4.5 11h4l-.5 6.5L14.5 9h-4l.5-6.5Z" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" />
+        </svg>
+      )}
+    </button>
+  );
+}
+
 function LogoMark({ size = 36, className }: { size?: number; className?: string }) {
   const uid = useId().replace(/:/g, '');
   const tileId = `${uid}-tile`;
@@ -1063,18 +1098,12 @@ function App() {
                     <h3>Embedding <span className="required">启动必需</span></h3>
                     <div className="provider-actions">
                       <TestIndicator result={testResults.embedding} />
-                      <button
-                        type="button"
-                        className="ghost small"
-                        disabled={
-                          !config.embedding_base_url.trim() ||
-                          !config.embedding_model.trim() ||
-                          testing !== ''
-                        }
-                        onClick={() => test('embedding')}
-                      >
-                        {testing === 'embedding' ? '测试中…' : '测试连接'}
-                      </button>
+                      <TestButton
+                        kind="embedding"
+                        testing={testing}
+                        disabled={!config.embedding_base_url.trim() || !config.embedding_model.trim()}
+                        onTest={test}
+                      />
                     </div>
                   </div>
                   <div className="fields two">
@@ -1110,19 +1139,16 @@ function App() {
                     </h3>
                     <div className="provider-actions">
                       <TestIndicator result={testResults.rerank} />
-                      <button
-                        type="button"
-                        className="ghost small"
+                      <TestButton
+                        kind="rerank"
+                        testing={testing}
                         disabled={
                           !config.rerank_enabled ||
                           !config.rerank_base_url.trim() ||
-                          !config.rerank_model.trim() ||
-                          testing !== ''
+                          !config.rerank_model.trim()
                         }
-                        onClick={() => test('rerank')}
-                      >
-                        {testing === 'rerank' ? '测试中…' : '测试连接'}
-                      </button>
+                        onTest={test}
+                      />
                     </div>
                   </div>
                   <div className="fields two">
@@ -1156,18 +1182,12 @@ function App() {
                     <h3>LLM <span className="optional">未配置时问答禁用</span></h3>
                     <div className="provider-actions">
                       <TestIndicator result={testResults.llm} />
-                      <button
-                        type="button"
-                        className="ghost small"
-                        disabled={
-                          !config.llm_base_url.trim() ||
-                          !config.llm_model.trim() ||
-                          testing !== ''
-                        }
-                        onClick={() => test('llm')}
-                      >
-                        {testing === 'llm' ? '测试中…' : '测试连接'}
-                      </button>
+                      <TestButton
+                        kind="llm"
+                        testing={testing}
+                        disabled={!config.llm_base_url.trim() || !config.llm_model.trim()}
+                        onTest={test}
+                      />
                     </div>
                   </div>
                   <div className="fields two">
