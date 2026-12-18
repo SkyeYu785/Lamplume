@@ -58,7 +58,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   const push = useCallback(
     (kind: ToastKind, text: string, options?: { duration?: number }) => {
       const id = ++seq.current;
-      const duration = options?.duration ?? (kind === 'error' ? 0 : 2600);
+      const duration = options?.duration ?? (kind === 'error' ? 4000 : 2600);
       setItems((current) => {
         const next = [...current, { id, kind, text }];
         return next.length > 3 ? next.slice(next.length - 3) : next;
