@@ -176,9 +176,28 @@ h3 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 12.5px;
 .hint.warn { color: #8a5a0a; background: #fbf4df; border: 1px solid #ebd9a8; border-radius: 8px; padding: 8px 10px; }
 .error { color: #b93a2e; }
 
-.banner { padding: 8px 10px; border-radius: 9px; font-size: 12px; line-height: 1.45; }
-.banner.error { color: #8f2c22; background: #fceeeb; border: 1px solid #f2c9c1; }
-.banner.notice { color: #8c3712; background: #fbede4; border: 1px solid #f1d9c6; }
+.toast {
+  position: fixed;
+  top: 50px;
+  left: 50%;
+  z-index: 50;
+  max-width: calc(100% - 40px);
+  padding: 8px 14px;
+  font-size: 12px;
+  line-height: 1.4;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  box-shadow: 0 6px 18px rgb(43 31 21 / 16%);
+  transform: translateX(-50%);
+  animation: toast-in 160ms ease-out;
+  cursor: pointer;
+}
+.toast.notice { color: #8c3712; background: #fbede4; border-color: #f1d9c6; }
+.toast.error { color: #8f2c22; background: #fceeeb; border-color: #f2c9c1; }
+@keyframes toast-in {
+  from { opacity: 0; transform: translate(-50%, -6px); }
+  to { opacity: 1; transform: translate(-50%, 0); }
+}
 
 .actions { display: flex; gap: 7px; flex-shrink: 0; }
 button {
@@ -276,7 +295,13 @@ button.small { padding: 4px 8px; font-size: 11.5px; }
 .required { color: #8c3712; background: #f7e2d1; }
 .optional { color: #7a6c5d; background: #f5efe7; }
 
-.test-output { margin: 4px 0 0; padding: 10px 12px; font-size: 11.5px; line-height: 1.5; white-space: pre-wrap; word-break: break-word; color: #241c15; background: #faf6f0; border: 1px solid #e8dfd2; border-radius: 8px; }
+.provider-actions { display: flex; align-items: center; gap: 8px; flex: none; }
+.test-indicator { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; font-weight: 500; white-space: nowrap; }
+.test-indicator .dot { width: 7px; height: 7px; border-radius: 50%; }
+.test-indicator.ok { color: #2f7d57; }
+.test-indicator.ok .dot { background: #3fae78; box-shadow: 0 0 0 3px rgb(63 174 120 / 18%); }
+.test-indicator.error { color: #a33a2f; cursor: help; }
+.test-indicator.error .dot { background: #d4554a; box-shadow: 0 0 0 3px rgb(212 85 74 / 18%); }
 
 /* Logs page */
 .logs {

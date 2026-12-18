@@ -29,6 +29,8 @@ type ServiceSnapshot = {
 };
 
 type Page = 'launch' | 'config' | 'logs';
+type ProviderKind = 'embedding' | 'rerank' | 'llm';
+type TestResult = { ok: boolean; detail: string };
 
 const STATE_LABEL: Record<string, string> = {
   stopped: '已停止',
@@ -80,6 +82,20 @@ function Field({
         spellCheck={false}
       />
     </label>
+  );
+}
+
+function TestIndicator({ result }: { result?: TestResult }) {
+  if (!result) return null;
+  return (
+    <span
+      className={`test-indicator ${result.ok ? 'ok' : 'error'}`}
+      title={result.ok ? undefined : result.detail}
+      role="status"
+    >
+      <span className="dot" aria-hidden="true" />
+      {result.ok ? '连接成功' : '连接失败'}
+    </span>
   );
 }
 
@@ -233,17 +249,46 @@ function App() {
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [status, setStatus] = useState<ServiceSnapshot | null>(null);
   const [page, setPage] = useState<Page>('launch');
-  const [error, setError] = useState('');
-  const [notice, setNotice] = useState('');
-  const [testing, setTesting] = useState('');
-  const [testOutput, setTestOutput] = useState('');
+  const [toast, setToast] = useState<{ kind: 'error' | 'notice'; text: string; seq: number } | null>(null);
+  const toastSeq = useRef(0);
+  const toastTimer = useRef<number | null>(null);
+  const [testing, setTesting] = useState<ProviderKind | ''>('');
+  const [testResults, setTestResults] = useState<Partial<Record<ProviderKind, TestResult>>>({});
+  const testTimers = useRef<Partial<Record<ProviderKind, number>>>({});
   const logRef = useRef<HTMLPreElement>(null);
   const isMac = /Mac/i.test(navigator.userAgent);
+
+  const dismissToast = () => {
+    if (toastTimer.current) {
+      window.clearTimeout(toastTimer.current);
+      toastTimer.current = null;
+    }
+    setToast(null);
+  };
+
+  const showToast = (kind: 'error' | 'notice', text: string) => {
+    if (toastTimer.current) {
+      window.clearTimeout(toastTimer.current);
+      toastTimer.current = null;
+    }
+    toastSeq.current += 1;
+    const seq = toastSeq.current;
+    setToast({ kind, text, seq });
+    if (kind === 'notice') {
+      toastTimer.current = window.setTimeout(() => {
+        toastTimer.current = null;
+        setToast((current) => (current?.seq === seq ? null : current));
+      }, 2600);
+    }
+  };
+
+  const showError = (text: string) => showToast('error', text);
+  const showNotice = (text: string) => showToast('notice', text);
 
   useEffect(() => {
     invoke<AppConfig>('load_config')
       .then(setConfig)
-      .catch((exc) => setError(String(exc)));
+      .catch((exc) => showError(String(exc)));
     let cancelled = false;
     const poll = () => {
       invoke<ServiceSnapshot>('get_status')
@@ -251,7 +296,7 @@ function App() {
           if (!cancelled) setStatus(next);
         })
         .catch((exc) => {
-          if (!cancelled) setError(String(exc));
+          if (!cancelled) showError(String(exc));
         });
     };
     poll();
@@ -266,67 +311,112 @@ function App() {
     if (logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight;
   }, [status?.logs.length, page]);
 
+  useEffect(
+    () => () => {
+      Object.values(testTimers.current).forEach((timer) => {
+        if (timer) window.clearTimeout(timer);
+      });
+      if (toastTimer.current) window.clearTimeout(toastTimer.current);
+    },
+    [],
+  );
+
+  const clearTestTimer = (kind: ProviderKind) => {
+    const timer = testTimers.current[kind];
+    if (timer) {
+      window.clearTimeout(timer);
+      delete testTimers.current[kind];
+    }
+  };
+
+  const setTestResult = (kind: ProviderKind, result: TestResult | null) => {
+    setTestResults((current) => {
+      const next = { ...current };
+      if (result) next[kind] = result;
+      else delete next[kind];
+      return next;
+    });
+  };
+
+  const providerOfKey = (key: keyof AppConfig): ProviderKind | null => {
+    if (key.startsWith('embedding_')) return 'embedding';
+    if (key.startsWith('rerank_')) return 'rerank';
+    if (key.startsWith('llm_')) return 'llm';
+    return null;
+  };
+
   const update = <K extends keyof AppConfig>(key: K, value: AppConfig[K]) => {
+    const kind = providerOfKey(key);
+    if (kind) {
+      clearTestTimer(kind);
+      setTestResult(kind, null);
+    }
     setConfig((current) => (current ? { ...current, [key]: value } : current));
   };
 
   const start = async (event?: FormEvent) => {
     event?.preventDefault();
     if (!config) return;
-    setError('');
-    setNotice('');
-    setTestOutput('');
+    dismissToast();
     try {
       const snapshot = await invoke<ServiceSnapshot>('start_service', { config });
       setStatus(snapshot);
     } catch (exc) {
-      setError(String(exc));
+      showError(String(exc));
     }
   };
 
   const stop = async () => {
-    setError('');
-    setNotice('');
+    dismissToast();
     try {
       setStatus(await invoke<ServiceSnapshot>('stop_service'));
     } catch (exc) {
-      setError(String(exc));
+      showError(String(exc));
     }
   };
 
   const save = async () => {
     if (!config) return;
-    setError('');
-    setNotice('');
+    dismissToast();
     try {
       await invoke('save_config', { config });
-      setNotice('配置已保存。运行中的服务需要重启后生效。');
+      showNotice('配置已保存。运行中的服务需要重启后生效。');
     } catch (exc) {
-      setError(String(exc));
+      showError(String(exc));
     }
   };
 
-  const test = async (kind: 'embedding' | 'rerank' | 'llm') => {
+  const test = async (kind: ProviderKind) => {
     if (!config) return;
+    clearTestTimer(kind);
+    setTestResult(kind, null);
     setTesting(kind);
-    setTestOutput('');
-    setError('');
+    dismissToast();
     try {
-      const result = await invoke<Record<string, unknown>>('test_provider', { config, kind });
-      setTestOutput(JSON.stringify(result, null, 2));
+      await invoke<Record<string, unknown>>('test_provider', { config, kind });
+      setTestResult(kind, { ok: true, detail: '' });
+      testTimers.current[kind] = window.setTimeout(() => {
+        delete testTimers.current[kind];
+        setTestResults((current) => {
+          if (!current[kind]?.ok) return current;
+          const next = { ...current };
+          delete next[kind];
+          return next;
+        });
+      }, 3000);
     } catch (exc) {
-      setTestOutput(`失败：${String(exc)}`);
+      setTestResult(kind, { ok: false, detail: String(exc) });
     } finally {
       setTesting('');
     }
   };
 
   const open = async (target: 'console' | 'docs') => {
-    setError('');
+    dismissToast();
     try {
       await invoke('open_target', { target });
     } catch (exc) {
-      setError(String(exc));
+      showError(String(exc));
     }
   };
 
@@ -334,9 +424,9 @@ function App() {
     if (!status?.api_base) return;
     try {
       await navigator.clipboard.writeText(status.api_base);
-      setNotice(`已复制 API 地址：${status.api_base}`);
+      showNotice(`已复制 API 地址：${status.api_base}`);
     } catch {
-      setNotice(`API 地址：${status.api_base}`);
+      showNotice(`API 地址：${status.api_base}`);
     }
   };
 
@@ -347,7 +437,7 @@ function App() {
       <div className="shell">
         <Titlebar state={state} isMac={isMac} />
         <main className="loading">
-          {error ? <p className="error">加载配置失败：{error}</p> : '加载桌面配置中…'}
+          {toast?.kind === 'error' ? <p className="error">加载配置失败：{toast.text}</p> : '加载桌面配置中…'}
         </main>
       </div>
     );
@@ -360,6 +450,15 @@ function App() {
   return (
     <div className="shell">
       <Titlebar state={state} isMac={isMac} />
+      {toast && (
+        <div
+          className={`toast ${toast.kind}`}
+          role={toast.kind === 'error' ? 'alert' : 'status'}
+          onClick={dismissToast}
+        >
+          {toast.text}
+        </div>
+      )}
 
       <div className="body">
         <nav className="sidebar">
@@ -381,12 +480,6 @@ function App() {
         </nav>
 
         <main className={`content ${page === 'logs' ? 'logs-view' : ''}`}>
-          {(error || notice) && (
-            <div className={`banner ${error ? 'error' : 'notice'}`} role="status">
-              {error || notice}
-            </div>
-          )}
-
           {page === 'launch' && (
             <section className="page">
               <div className="page-head">
@@ -513,7 +606,6 @@ function App() {
                 <div className="card-head">
                   <div>
                     <h2>外部模型 API</h2>
-                    <p className="muted">不内置模型权重；API Key 保存在系统凭据库，仅通过环境变量传给本地服务</p>
                   </div>
                   <button className="ghost small" type="button" onClick={save}>
                     保存配置
@@ -523,18 +615,21 @@ function App() {
                 <div className="provider">
                   <div className="provider-head">
                     <h3>Embedding <span className="required">启动必需</span></h3>
-                    <button
-                      type="button"
-                      className="ghost small"
-                      disabled={
-                        !config.embedding_base_url.trim() ||
-                        !config.embedding_model.trim() ||
-                        testing !== ''
-                      }
-                      onClick={() => test('embedding')}
-                    >
-                      {testing === 'embedding' ? '测试中…' : '测试连接'}
-                    </button>
+                    <div className="provider-actions">
+                      <TestIndicator result={testResults.embedding} />
+                      <button
+                        type="button"
+                        className="ghost small"
+                        disabled={
+                          !config.embedding_base_url.trim() ||
+                          !config.embedding_model.trim() ||
+                          testing !== ''
+                        }
+                        onClick={() => test('embedding')}
+                      >
+                        {testing === 'embedding' ? '测试中…' : '测试连接'}
+                      </button>
+                    </div>
                   </div>
                   <div className="fields two">
                     <Field
@@ -567,19 +662,22 @@ function App() {
                         启用
                       </Toggle>
                     </h3>
-                    <button
-                      type="button"
-                      className="ghost small"
-                      disabled={
-                        !config.rerank_enabled ||
-                        !config.rerank_base_url.trim() ||
-                        !config.rerank_model.trim() ||
-                        testing !== ''
-                      }
-                      onClick={() => test('rerank')}
-                    >
-                      {testing === 'rerank' ? '测试中…' : '测试连接'}
-                    </button>
+                    <div className="provider-actions">
+                      <TestIndicator result={testResults.rerank} />
+                      <button
+                        type="button"
+                        className="ghost small"
+                        disabled={
+                          !config.rerank_enabled ||
+                          !config.rerank_base_url.trim() ||
+                          !config.rerank_model.trim() ||
+                          testing !== ''
+                        }
+                        onClick={() => test('rerank')}
+                      >
+                        {testing === 'rerank' ? '测试中…' : '测试连接'}
+                      </button>
+                    </div>
                   </div>
                   <div className="fields two">
                     <Field
@@ -610,18 +708,21 @@ function App() {
                 <div className="provider">
                   <div className="provider-head">
                     <h3>LLM <span className="optional">未配置时问答禁用</span></h3>
-                    <button
-                      type="button"
-                      className="ghost small"
-                      disabled={
-                        !config.llm_base_url.trim() ||
-                        !config.llm_model.trim() ||
-                        testing !== ''
-                      }
-                      onClick={() => test('llm')}
-                    >
-                      {testing === 'llm' ? '测试中…' : '测试连接'}
-                    </button>
+                    <div className="provider-actions">
+                      <TestIndicator result={testResults.llm} />
+                      <button
+                        type="button"
+                        className="ghost small"
+                        disabled={
+                          !config.llm_base_url.trim() ||
+                          !config.llm_model.trim() ||
+                          testing !== ''
+                        }
+                        onClick={() => test('llm')}
+                      >
+                        {testing === 'llm' ? '测试中…' : '测试连接'}
+                      </button>
+                    </div>
                   </div>
                   <div className="fields two">
                     <Field
@@ -643,12 +744,6 @@ function App() {
                     />
                   </div>
                 </div>
-
-                {testOutput && <pre className="test-output">{testOutput}</pre>}
-                <p className="hint warn">
-                  API Key 保存在系统凭据库（Windows 凭据管理器 / macOS 钥匙串），不写入 <code>config.json</code>；未配置
-                  embedding 时无法启动。修改任何配置后需要重启服务生效。
-                </p>
               </div>
             </form>
           )}
