@@ -1,49 +1,38 @@
-# runtime data
-data/
-*.db
-*.db-wal
-*.db-shm
-uploads/
+# 本地环境变量（Vite 约定）
+.env*
+!.env.example
 
-# node (only present if a JS scaffold exists in the repo)
+# 运行时数据（LAMPLUME_DATA_DIR 默认 ./data，含 lamplume.db、uploads/、chroma/）
+data/
+
+# Node / pnpm monorepo（apps/*、packages/*）
 node_modules/
 dist/
-!apps/web-kb/dist/
-!apps/web-eval/dist/
-apps/web-kb/dist/*
-apps/web-eval/dist/*
-!apps/web-kb/dist/.gitkeep
-!apps/web-eval/dist/.gitkeep
-npm-debug.log*
+pnpm-debug.log*
+vite.config.*.timestamp-*
+# Web 控制台的 dist 仅保留 .gitkeep（Tauri 打包资源 / 后端托管）
+!apps/*/dist/
+apps/*/dist/*
+!apps/*/dist/.gitkeep
 
-# python
-__pycache__/
-*.py[cod]
-*.egg-info/
-build/
-.pytest_cache/
-.coverage
-htmlcov/
-.venv/
-venv/
-
-# desktop build artefacts (runtime/ is produced by apps/backend/scripts/build_runtime.py)
+# 桌面端（Tauri v2）
+# runtime/ 由 apps/backend/scripts/build_runtime.py 生成
 apps/desktop/runtime/*
 !apps/desktop/runtime/.gitkeep
 apps/desktop/src-tauri/gen/
 apps/desktop/src-tauri/target/
-.screenshots/
 
-# editors / os
+# Python 后端（apps/backend）
+__pycache__/
+*.egg-info/
+.pytest_cache/
+.venv/
+
+# 测试素材
+testdata/
+
+# 编辑器 / 系统
 .idea/
 .vscode/
 .DS_Store
 Thumbs.db
-
-# test artefacts
-testdata/
-
-# models
-models/
-.cache/
-
