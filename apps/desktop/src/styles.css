@@ -135,15 +135,64 @@ code, pre { font-family: "SFMono-Regular", Consolas, monospace; }
 .nav-item svg { width: 15px; height: 15px; flex: none; }
 .nav-item:hover { background: #f2e9dd; color: #3a2d21; }
 .nav-item.active { background: #fbe6d5; color: #8c3712; }
-.sidebar-foot {
-  margin-top: auto;
+.sidebar-foot { margin-top: auto; padding-top: 8px; }
+.foot-card {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  padding: 6px 9px;
-  color: #9b8b79;
-  font-size: 10.5px;
+  gap: 6px;
+  padding: 8px 8px 7px;
+  background: #fffdf9;
+  border: 1px solid #e8dfd2;
+  border-radius: 10px;
+  box-shadow: 0 2px 8px rgb(43 31 21 / 5%);
 }
+.foot-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 650;
+  color: #6b5d4e;
+}
+.foot-state .dot { width: 7px; height: 7px; flex: none; border-radius: 50%; background: #a69786; }
+.foot-state.ready { color: #1f7a4d; }
+.foot-state.ready .dot { background: #2fae6b; }
+.foot-state.starting { color: #8a5a0a; }
+.foot-state.starting .dot { background: #d99a1e; animation: pulse 1s infinite; }
+.foot-state.not_ready { color: #9a4a12; }
+.foot-state.not_ready .dot { background: #e08a3c; }
+.foot-state.failed { color: #8f2c22; }
+.foot-state.failed .dot { background: #d4554a; }
+.foot-addr {
+  display: block;
+  font-family: "SFMono-Regular", Consolas, monospace;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.4;
+  letter-spacing: 0.1px;
+  color: #3a2d21;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.foot-addr.idle { color: #a3937f; font-weight: 500; }
+.foot-meta { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
+.foot-scope {
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 9.5px;
+  font-weight: 600;
+  line-height: 1.55;
+  white-space: nowrap;
+  color: #6b5d4e;
+  background: #f2ebe1;
+}
+.foot-scope.lan {
+  color: #8a5a0a;
+  background: #fbf4df;
+  box-shadow: inset 0 0 0 1px #ebd9a8;
+}
+.foot-ver { color: #a3937f; font-size: 10px; font-weight: 500; letter-spacing: 0.2px; }
 
 .content {
   flex: 1;

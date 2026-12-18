@@ -667,6 +667,8 @@ function App() {
   const logs = status?.logs ?? [];
   const consoleUrl = status?.api_base ? `${status.api_base}/` : '';
   const docsUrl = status?.api_base ? `${status.api_base}/docs` : '';
+  const listening = ['starting', 'ready', 'not_ready'].includes(state) && Boolean(status?.port);
+  const listenEndpoint = listening ? `${lanActive ? '0.0.0.0' : '127.0.0.1'}:${status?.port}` : '未监听';
 
   return (
     <div className="shell">
@@ -686,8 +688,31 @@ function App() {
             </button>
           ))}
           <div className="sidebar-foot">
-            <span>{lanActive ? '允许局域网访问' : '仅监听 127.0.0.1'}</span>
-            <span>v0.1.0</span>
+            <div className="foot-card">
+              <span className={`foot-state ${state}`}>
+                <span className="dot" />
+                {STATE_LABEL[state] ?? state}
+              </span>
+              <code
+                className={`foot-addr ${listening ? '' : 'idle'}`}
+                title={listening ? `当前监听地址：${listenEndpoint}` : '服务未运行，尚未监听端口'}
+              >
+                {listenEndpoint}
+              </code>
+              <div className="foot-meta">
+                <span
+                  className={`foot-scope ${lanActive ? 'lan' : ''}`}
+                  title={
+                    lanActive
+                      ? '已开启局域网访问，局域网设备可连接控制台与 /v1 接口'
+                      : '仅监听 127.0.0.1，局域网设备无法访问'
+                  }
+                >
+                  {lanActive ? '局域网' : '仅本机'}
+                </span>
+                <span className="foot-ver">v0.1.0</span>
+              </div>
+            </div>
           </div>
         </nav>
 
