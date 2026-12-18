@@ -20,8 +20,6 @@ pub struct AppConfig {
     pub llm_base_url: String,
     pub llm_model: String,
     pub llm_api_key: String,
-    pub enable_kb_console: bool,
-    pub enable_eval_console: bool,
     /// Allow other devices on the LAN to reach the local service (binds 0.0.0.0).
     pub allow_lan: bool,
     /// Empty means `<app local data dir>/data`.
@@ -43,8 +41,6 @@ impl Default for AppConfig {
             llm_base_url: String::new(),
             llm_model: String::new(),
             llm_api_key: String::new(),
-            enable_kb_console: true,
-            enable_eval_console: true,
             allow_lan: false,
             data_dir: String::new(),
         }

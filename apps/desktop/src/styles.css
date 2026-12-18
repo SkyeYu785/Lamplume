@@ -398,17 +398,22 @@ button.small { padding: 4px 8px; font-size: 11.5px; }
 .detail.starting { color: #8a5a0a; }
 
 .endpoint {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-  padding: 8px 10px;
+  padding: 2px 12px;
   border-radius: 9px;
   background: #faf6f0;
   border: 1px solid #e8dfd2;
 }
-.endpoint-info { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.endpoint-row {
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr) 26px;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 0;
+  min-width: 0;
+}
+.endpoint-row + .endpoint-row { border-top: 1px solid #eee5d8; }
+.endpoint-row .icon-btn { justify-self: end; }
+.endpoint-row code { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .api-key-row { display: flex; align-items: center; gap: 6px; }
 .api-key-value {
   flex: 1;
@@ -427,9 +432,8 @@ button.small { padding: 4px 8px; font-size: 11.5px; }
   user-select: all;
 }
 .api-key-value.masked { letter-spacing: 0.8px; }
-.endpoint .label { display: block; margin-bottom: 2px; color: #7a6c5d; font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.4px; }
+.endpoint .label { display: block; color: #7a6c5d; font-size: 11px; letter-spacing: 0.2px; }
 .endpoint code { font-size: 12px; font-weight: 600; color: #241c15; }
-.endpoint-actions { display: flex; gap: 5px; flex-wrap: wrap; }
 
 /* Config page */
 .field { display: block; margin-bottom: 7px; }

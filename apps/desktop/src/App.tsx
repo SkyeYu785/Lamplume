@@ -16,8 +16,6 @@ type AppConfig = {
   llm_base_url: string;
   llm_model: string;
   llm_api_key: string;
-  enable_kb_console: boolean;
-  enable_eval_console: boolean;
   allow_lan: boolean;
   data_dir: string;
 };
@@ -611,6 +609,13 @@ function App() {
   const running = state === 'ready' || state === 'not_ready';
   const canOpen = Boolean(status?.port) && !['stopped', 'starting', 'failed'].includes(state);
   const lanActive = Boolean(status?.allow_lan) && ['starting', 'ready', 'not_ready'].includes(state);
+  // 局域网地址只在开关开启（或运行中的服务仍监听局域网）时展示，避免关闭状态下占一行无用信息
+  const showLanEndpoint = config.allow_lan || lanActive;
+  const lanEndpointValue = lanActive
+    ? status?.lan_base || `本机局域网 IP:${status?.port ?? ''}`
+    : state === 'stopped' || state === 'starting'
+      ? '启动后显示'
+      : '重启服务后显示';
   const lanMismatch =
     serviceActive &&
     Boolean(status?.port) &&
@@ -625,6 +630,8 @@ function App() {
       : `${apiKey.slice(0, 2)}${'*'.repeat(8)}`
     : '';
   const logs = status?.logs ?? [];
+  const consoleUrl = status?.api_base ? `${status.api_base}/` : '';
+  const docsUrl = status?.api_base ? `${status.api_base}/docs` : '';
 
   return (
     <div className="shell">
@@ -748,34 +755,87 @@ function App() {
                   </div>
                 </div>
                 <div className="endpoint">
-                  <div className="endpoint-info">
-                    <div>
-                      <span className="label">API Base URL</span>
-                      <code>{status?.api_base || '启动后显示'}</code>
-                    </div>
-                    {lanActive && (
-                      <div>
-                        <span className="label">局域网地址</span>
-                        <code>
-                          {status?.lan_base || `本机局域网 IP:${status?.port ?? ''}`}
-                        </code>
-                      </div>
-                    )}
+                  <div className="endpoint-row">
+                    <span className="label">API Base URL</span>
+                    <code>{status?.api_base || '启动后显示'}</code>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      title="复制 API 地址"
+                      aria-label="复制 API 地址"
+                      disabled={!status?.api_base}
+                      onClick={copyApi}
+                    >
+                      <svg width="14" height="14" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                        <rect x="7" y="7" width="9" height="10" rx="2" stroke="currentColor" strokeWidth="1.5" />
+                        <path
+                          d="M13 7V5.5A1.5 1.5 0 0 0 11.5 4h-6A1.5 1.5 0 0 0 4 5.5v8A1.5 1.5 0 0 0 5.5 15H7"
+                          stroke="currentColor"
+                          strokeWidth="1.5"
+                          strokeLinecap="round"
+                        />
+                      </svg>
+                    </button>
                   </div>
-                  <div className="endpoint-actions">
-                    <button type="button" className="ghost small" disabled={!status?.api_base} onClick={copyApi}>
-                      复制地址
-                    </button>
-                    {lanActive && status?.lan_base && (
-                      <button type="button" className="ghost small" onClick={copyLan}>
-                        复制局域网地址
+
+                  {showLanEndpoint && (
+                    <div className="endpoint-row">
+                      <span className="label">局域网地址</span>
+                      <code>{lanEndpointValue}</code>
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        title="复制局域网地址"
+                        aria-label="复制局域网地址"
+                        disabled={!lanActive || !status?.lan_base}
+                        onClick={copyLan}
+                      >
+                        <svg width="14" height="14" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                          <rect x="7" y="7" width="9" height="10" rx="2" stroke="currentColor" strokeWidth="1.5" />
+                          <path
+                            d="M13 7V5.5A1.5 1.5 0 0 0 11.5 4h-6A1.5 1.5 0 0 0 4 5.5v8A1.5 1.5 0 0 0 5.5 15H7"
+                            stroke="currentColor"
+                            strokeWidth="1.5"
+                            strokeLinecap="round"
+                          />
+                        </svg>
                       </button>
-                    )}
-                    <button type="button" className="ghost small" disabled={!canOpen} onClick={() => open('console')}>
-                      打开控制台
+                    </div>
+                  )}
+
+                  <div className="endpoint-row">
+                    <span className="label">Web 控制台</span>
+                    <code>{consoleUrl || '启动后显示'}</code>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      title="打开控制台"
+                      aria-label="打开控制台"
+                      disabled={!canOpen}
+                      onClick={() => open('console')}
+                    >
+                      <svg width="14" height="14" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                        <rect x="3" y="4.5" width="14" height="11" rx="2" stroke="currentColor" strokeWidth="1.5" />
+                        <path d="M3 8h14M6 6.5h.01M8 6.5h.01" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+                      </svg>
                     </button>
-                    <button type="button" className="ghost small" disabled={!canOpen} onClick={() => open('docs')}>
-                      API 文档
+                  </div>
+
+                  <div className="endpoint-row">
+                    <span className="label">API 文档</span>
+                    <code>{docsUrl || '启动后显示'}</code>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      title="打开 API 文档"
+                      aria-label="打开 API 文档"
+                      disabled={!canOpen}
+                      onClick={() => open('docs')}
+                    >
+                      <svg width="14" height="14" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                        <path d="M5 3.5h7.5L16 7v9.5H5Z" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" />
+                        <path d="M7.5 10h5M7.5 13h3.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+                      </svg>
                     </button>
                   </div>
                 </div>
@@ -985,32 +1045,6 @@ function App() {
                     </span>
                   </p>
                 )}
-              </div>
-
-              <div className="card">
-                <div className="card-head">
-                  <div>
-                    <h2>Web 控制台</h2>
-                    <p className="muted">两个独立开关，均关闭时只提供 API 与 /docs</p>
-                  </div>
-                </div>
-                <div className="toggles">
-                  <Toggle
-                    checked={config.enable_kb_console}
-                    onChange={(value) => update('enable_kb_console', value)}
-                  >
-                    知识库管理 + 问答
-                  </Toggle>
-                  <Toggle
-                    checked={config.enable_eval_console}
-                    onChange={(value) => update('enable_eval_console', value)}
-                  >
-                    评测页面
-                  </Toggle>
-                </div>
-                <p className="hint">
-                  由内置 React 构建产物同时提供 <code>/</code> 与 <code>/eval</code>；修改后需重启服务。
-                </p>
               </div>
 
               <div className="card">

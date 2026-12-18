@@ -297,13 +297,6 @@ fn build_command(
         .arg("info")
         .current_dir(data_dir);
 
-    if !config.enable_kb_console {
-        command.arg("--no-kb-console");
-    }
-    if !config.enable_eval_console {
-        command.arg("--no-eval-console");
-    }
-
     apply_provider_env(&mut command, config);
     command
         .env("LAMPLUME_VECTOR_STORE", "chroma")
