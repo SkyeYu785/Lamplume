@@ -998,9 +998,11 @@ function App() {
                 </div>
                 <span className="muted">{logs.length} 行</span>
               </div>
-              <pre className="logs" ref={logRef}>
-                {logs.length ? logs.join('\n') : '尚未启动服务。'}
-              </pre>
+              <div className="logs-frame">
+                <pre className="logs" ref={logRef}>
+                  {logs.length ? logs.join('\n') : '尚未启动服务。'}
+                </pre>
+              </div>
             </section>
           )}
         </main>
