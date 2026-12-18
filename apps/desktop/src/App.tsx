@@ -94,6 +94,7 @@ function Field({
       type={secret ? 'password' : 'text'}
       value={value}
       readOnly={readOnly}
+      title={readOnly ? value : undefined}
       onChange={onChange ? (event) => onChange(event.target.value) : undefined}
       placeholder={placeholder}
       spellCheck={false}
@@ -319,6 +320,8 @@ function App() {
   const [resettingDataDir, setResettingDataDir] = useState(false);
   const [stopPrompt, setStopPrompt] = useState(false);
   const [stopping, setStopping] = useState(false);
+  const [cancelArmed, setCancelArmed] = useState(false);
+  const startingRef = useRef(false);
   const [apiKey, setApiKey] = useState('');
   const [showApiKey, setShowApiKey] = useState(false);
   const [regenPrompt, setRegenPrompt] = useState(false);
@@ -375,6 +378,16 @@ function App() {
   }, [status?.logs.length, page]);
 
   useEffect(() => {
+    if (status?.state !== 'starting') {
+      setCancelArmed(false);
+      return;
+    }
+    setCancelArmed(false);
+    const timer = window.setTimeout(() => setCancelArmed(true), 700);
+    return () => window.clearTimeout(timer);
+  }, [status?.state]);
+
+  useEffect(() => {
     setShowApiKey(false);
   }, [apiKey, page]);
 
@@ -422,7 +435,8 @@ function App() {
 
   const start = async (event?: FormEvent) => {
     event?.preventDefault();
-    if (!config) return;
+    if (!config || startingRef.current) return;
+    startingRef.current = true;
     try {
       const snapshot = await invoke<ServiceSnapshot>('start_service', { config });
       setStatus(snapshot);
@@ -433,6 +447,8 @@ function App() {
       }
     } catch (exc) {
       showError(String(exc));
+    } finally {
+      startingRef.current = false;
     }
   };
 
@@ -754,6 +770,7 @@ function App() {
                     <button
                       className="action-btn danger-soft"
                       type="button"
+                      disabled={!cancelArmed}
                       onClick={stop}
                     >
                       <svg width="12" height="12" viewBox="0 0 20 20" fill="none" aria-hidden="true">
