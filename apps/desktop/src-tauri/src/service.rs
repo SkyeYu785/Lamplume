@@ -527,6 +527,14 @@ fn resolve_web_dist(
     label: &str,
 ) -> Result<PathBuf, String> {
     let mut candidates = Vec::new();
+    let apps_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..");
+    let dev_dist = apps_root.join(dev_app).join("dist");
+    if cfg!(debug_assertions) {
+        // 开发环境优先使用仓库内最新构建产物，避免误用 target/debug 下旧的资源副本。
+        candidates.push(dev_dist.clone());
+    }
     if let Ok(dir) = app.path().resource_dir() {
         candidates.push(dir.join("web").join(resource_name));
         candidates.push(dir.join("resources").join("web").join(resource_name));
@@ -537,10 +545,9 @@ fn resolve_web_dist(
             candidates.push(dir.join("resources").join("web").join(resource_name));
         }
     }
-    let apps_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("..");
-    candidates.push(apps_root.join(dev_app).join("dist"));
+    if !cfg!(debug_assertions) {
+        candidates.push(dev_dist);
+    }
     candidates
         .iter()
         .find(|path| path.join("index.html").is_file())
