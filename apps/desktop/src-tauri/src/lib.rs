@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use tauri::{AppHandle, Manager, RunEvent, State};
 
 use config::AppConfig;
-use secrets::{TARGET_EMBEDDING, TARGET_LLM, TARGET_RERANK};
+use secrets::{TARGET_API_KEY, TARGET_EMBEDDING, TARGET_LLM, TARGET_RERANK};
 use service::{ServiceManager, ServiceSnapshot};
 
 fn config_path(app: &AppHandle) -> Result<PathBuf, String> {
@@ -97,6 +97,37 @@ fn save_config(app: AppHandle, config: AppConfig) -> Result<(), String> {
     persist_config(&app, &config)
 }
 
+fn ensure_api_key() -> Result<String, String> {
+    if let Some(existing) = secrets::load_secret(TARGET_API_KEY)? {
+        let trimmed = existing.trim();
+        if !trimmed.is_empty() {
+            return Ok(trimmed.to_string());
+        }
+    }
+    let key = secrets::generate_api_key()?;
+    secrets::store_secret(TARGET_API_KEY, &key)?;
+    Ok(key)
+}
+
+#[tauri::command]
+fn get_api_key() -> Result<String, String> {
+    Ok(secrets::load_secret(TARGET_API_KEY)?.unwrap_or_default())
+}
+
+#[tauri::command]
+fn regenerate_api_key(state: State<'_, ServiceManager>) -> Result<String, String> {
+    let old_key = secrets::load_secret(TARGET_API_KEY)?.unwrap_or_default();
+    let new_key = secrets::generate_api_key()?;
+    state.update_running_api_key(&new_key)?;
+    if let Err(exc) = secrets::store_secret(TARGET_API_KEY, &new_key) {
+        if !old_key.is_empty() {
+            let _ = state.update_running_api_key(&old_key);
+        }
+        return Err(exc);
+    }
+    Ok(new_key)
+}
+
 #[tauri::command]
 fn start_service(
     app: AppHandle,
@@ -105,7 +136,8 @@ fn start_service(
 ) -> Result<ServiceSnapshot, String> {
     config.validate()?;
     persist_config(&app, &config)?;
-    state.start(&app, &config)
+    let api_key = ensure_api_key()?;
+    state.start(&app, &config, &api_key)
 }
 
 #[tauri::command]
@@ -169,6 +201,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             load_config,
             save_config,
+            get_api_key,
+            regenerate_api_key,
             start_service,
             stop_service,
             get_status,

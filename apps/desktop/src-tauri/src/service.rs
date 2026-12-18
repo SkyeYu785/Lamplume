@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, Read};
-use std::net::TcpListener;
+use std::net::{TcpListener, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -15,6 +15,7 @@ use tauri::{AppHandle, Manager};
 use crate::config::AppConfig;
 use crate::http;
 use crate::job::JobHandle;
+use crate::secrets;
 
 const MAX_LOGS: usize = 800;
 #[cfg(windows)]
@@ -25,6 +26,8 @@ pub struct ServiceSnapshot {
     pub state: String,
     pub port: u16,
     pub api_base: String,
+    pub allow_lan: bool,
+    pub lan_base: String,
     pub detail: String,
     pub data_dir: String,
     pub logs: Vec<String>,
@@ -35,12 +38,15 @@ struct Status {
     port: u16,
     detail: String,
     data_dir: String,
+    allow_lan: bool,
+    lan_base: String,
 }
 
 pub struct ServiceManager {
     child: Mutex<Option<Child>>,
     job: Mutex<Option<JobHandle>>,
     status: Mutex<Status>,
+    control_token: Mutex<String>,
     logs: Mutex<VecDeque<String>>,
     generation: AtomicU64,
 }
@@ -55,7 +61,10 @@ impl ServiceManager {
                 port: 0,
                 detail: String::new(),
                 data_dir: String::new(),
+                allow_lan: false,
+                lan_base: String::new(),
             }),
+            control_token: Mutex::new(String::new()),
             logs: Mutex::new(VecDeque::new()),
             generation: AtomicU64::new(0),
         }
@@ -72,6 +81,8 @@ impl ServiceManager {
             } else {
                 String::new()
             },
+            allow_lan: status.allow_lan,
+            lan_base: status.lan_base.clone(),
             detail: status.detail.clone(),
             data_dir: status.data_dir.clone(),
             logs: logs.iter().cloned().collect(),
@@ -105,24 +116,50 @@ impl ServiceManager {
         }
         let data_dir = self.status.lock().unwrap().data_dir.clone();
         self.set_status("stopped", 0, String::new());
-        self.status.lock().unwrap().data_dir = data_dir;
+        let mut status = self.status.lock().unwrap();
+        status.data_dir = data_dir;
+        status.allow_lan = false;
+        status.lan_base.clear();
+        drop(status);
+        self.control_token.lock().unwrap().clear();
     }
 
-    pub fn start(&self, app: &AppHandle, config: &AppConfig) -> Result<ServiceSnapshot, String> {
+    pub fn start(
+        &self,
+        app: &AppHandle,
+        config: &AppConfig,
+        api_key: &str,
+    ) -> Result<ServiceSnapshot, String> {
         config.validate()?;
         let python = resolve_python(app)?;
         let kb_web_dist = resolve_web_dist(app, "kb", "web-kb", "知识库/问答")?;
         let eval_web_dist = resolve_web_dist(app, "eval", "web-eval", "评测")?;
         let data_dir = resolve_data_dir(app, config)?;
         ensure_writable(&data_dir)?;
-        let port = pick_port()?;
+        let port = pick_port(config.allow_lan)?;
+        let host = listen_host(config.allow_lan);
+        let lan_base = if config.allow_lan {
+            detect_lan_ip().map(|ip| format!("http://{ip}:{port}"))
+        } else {
+            None
+        };
 
         self.stop();
         self.push_log(format!("--- 启动服务：{} ---", python.display()));
         self.push_log(format!("kb web dist: {}", kb_web_dist.display()));
         self.push_log(format!("eval web dist: {}", eval_web_dist.display()));
         self.push_log(format!("data dir: {}", data_dir.display()));
+        self.push_log(format!(
+            "监听地址: {host}（{}）",
+            if config.allow_lan { "局域网可访问" } else { "仅本机" }
+        ));
+        if let Some(base) = &lan_base {
+            self.push_log(format!("局域网地址: {base}"));
+        } else if config.allow_lan {
+            self.push_log("[warn] 未检测到局域网 IPv4 地址，请用本机局域网 IP 访问".into());
+        }
 
+        let control_token = secrets::generate_control_token()?;
         let mut command = build_command(
             &python,
             &data_dir,
@@ -130,6 +167,8 @@ impl ServiceManager {
             &eval_web_dist,
             config,
             port,
+            api_key,
+            &control_token,
         );
         command
             .stdout(Stdio::piped())
@@ -174,9 +213,12 @@ impl ServiceManager {
 
         *self.child.lock().unwrap() = Some(child);
         *self.job.lock().unwrap() = job;
+        *self.control_token.lock().unwrap() = control_token;
         {
             let mut status = self.status.lock().unwrap();
             status.data_dir = data_dir.display().to_string();
+            status.allow_lan = config.allow_lan;
+            status.lan_base = lan_base.unwrap_or_default();
         }
         self.set_status("starting", port, "正在启动内置 Python 服务...".into());
 
@@ -184,6 +226,39 @@ impl ServiceManager {
         let monitor_app = app.clone();
         thread::spawn(move || monitor(monitor_app, generation, port));
         Ok(self.snapshot())
+    }
+
+    pub fn update_running_api_key(&self, new_key: &str) -> Result<(), String> {
+        let (port, token) = {
+            let status = self.status.lock().unwrap();
+            match status.state.as_str() {
+                "starting" => {
+                    return Err("服务正在启动，请等待启动完成后再重新生成 API Key".into());
+                }
+                "ready" | "not_ready" if status.port > 0 => {
+                    (status.port, self.control_token.lock().unwrap().clone())
+                }
+                _ => return Ok(()),
+            }
+        };
+        if token.is_empty() {
+            return Err("服务控制令牌缺失，请重启服务后再试".into());
+        }
+        let body = serde_json::json!({ "api_key": new_key }).to_string();
+        let (status, response) = http::post_json(
+            port,
+            "/internal/auth/key",
+            "X-Lamplume-Control-Token",
+            &token,
+            &body,
+            Duration::from_secs(5),
+        )?;
+        if status != 200 {
+            return Err(format!(
+                "更新运行中服务的 API Key 失败（HTTP {status}）：{response}"
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -200,6 +275,8 @@ fn build_command(
     eval_web_dist: &Path,
     config: &AppConfig,
     port: u16,
+    api_key: &str,
+    control_token: &str,
 ) -> Command {
     let mut command = Command::new(python);
     command
@@ -207,7 +284,7 @@ fn build_command(
         .arg("-m")
         .arg("lamplume")
         .arg("--host")
-        .arg("127.0.0.1")
+        .arg(listen_host(config.allow_lan))
         .arg("--port")
         .arg(port.to_string())
         .arg("--data-dir")
@@ -235,6 +312,8 @@ fn build_command(
             "LAMPLUME_CORS_ORIGINS",
             format!("http://127.0.0.1:{port}"),
         )
+        .env("LAMPLUME_API_KEY", api_key)
+        .env("LAMPLUME_CONTROL_TOKEN", control_token)
         // Phase 0 uses the deterministic mock LLM, which cannot generate a
         // valid eval dataset.  Phase 1+ can re-enable automatic generation.
         .env("LAMPLUME_EVAL_AUTO_GENERATE", "false");
@@ -496,12 +575,50 @@ fn ensure_writable(data_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn pick_port() -> Result<u16, String> {
-    let listener = TcpListener::bind(("127.0.0.1", 0))
+fn listen_host(allow_lan: bool) -> &'static str {
+    if allow_lan {
+        "0.0.0.0"
+    } else {
+        "127.0.0.1"
+    }
+}
+
+fn detect_lan_ip() -> Option<String> {
+    for target in ["8.8.8.8:80", "1.1.1.1:80", "192.168.1.1:80", "10.0.0.1:80"] {
+        let Ok(socket) = UdpSocket::bind("0.0.0.0:0") else {
+            continue;
+        };
+        if socket.connect(target).is_err() {
+            continue;
+        }
+        let Ok(addr) = socket.local_addr() else {
+            continue;
+        };
+        let ip = addr.ip();
+        if !ip.is_loopback() && !ip.is_unspecified() {
+            return Some(ip.to_string());
+        }
+    }
+    None
+}
+
+fn pick_port(allow_lan: bool) -> Result<u16, String> {
+    let listener = TcpListener::bind((listen_host(allow_lan), 0))
         .map_err(|exc| format!("无法分配本地端口：{exc}"))?;
     let port = listener
         .local_addr()
         .map_err(|exc| format!("无法读取本地端口：{exc}"))?
         .port();
     Ok(port)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::listen_host;
+
+    #[test]
+    fn listen_host_switches_between_loopback_and_all_interfaces() {
+        assert_eq!(listen_host(false), "127.0.0.1");
+        assert_eq!(listen_host(true), "0.0.0.0");
+    }
 }

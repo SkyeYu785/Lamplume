@@ -10,13 +10,32 @@ pub fn request(
     path: &str,
     timeout: Duration,
 ) -> Result<(u16, String), String> {
+    let request = format!(
+        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAccept: application/json\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+    );
+    send(port, request, timeout)
+}
+
+pub fn post_json(
+    port: u16,
+    path: &str,
+    header_name: &str,
+    header_value: &str,
+    body: &str,
+    timeout: Duration,
+) -> Result<(u16, String), String> {
+    let request = format!(
+        "POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAccept: application/json\r\nContent-Type: application/json\r\n{header_name}: {header_value}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    send(port, request, timeout)
+}
+
+fn send(port: u16, request: String, timeout: Duration) -> Result<(u16, String), String> {
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let mut stream = TcpStream::connect_timeout(&addr, timeout).map_err(|exc| exc.to_string())?;
     let _ = stream.set_read_timeout(Some(timeout));
     let _ = stream.set_write_timeout(Some(timeout));
-    let request = format!(
-        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAccept: application/json\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
-    );
     stream
         .write_all(request.as_bytes())
         .map_err(|exc| exc.to_string())?;

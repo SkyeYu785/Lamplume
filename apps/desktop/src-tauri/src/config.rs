@@ -22,6 +22,8 @@ pub struct AppConfig {
     pub llm_api_key: String,
     pub enable_kb_console: bool,
     pub enable_eval_console: bool,
+    /// Allow other devices on the LAN to reach the local service (binds 0.0.0.0).
+    pub allow_lan: bool,
     /// Empty means `<app local data dir>/data`.
     pub data_dir: String,
 }
@@ -43,6 +45,7 @@ impl Default for AppConfig {
             llm_api_key: String::new(),
             enable_kb_console: true,
             enable_eval_console: true,
+            allow_lan: false,
             data_dir: String::new(),
         }
     }
@@ -99,6 +102,13 @@ mod tests {
         assert!(safe.rerank_api_key.is_empty());
         assert!(safe.llm_api_key.is_empty());
         assert!(!config.embedding_api_key.is_empty());
+    }
+
+    #[test]
+    fn lan_defaults_off_for_legacy_configs() {
+        assert!(!AppConfig::default().allow_lan);
+        let parsed: AppConfig = serde_json::from_str("{}").unwrap();
+        assert!(!parsed.allow_lan);
     }
 
     #[test]

@@ -8,6 +8,61 @@
 pub const TARGET_EMBEDDING: &str = "lamplume.desktop/embedding-api-key";
 pub const TARGET_RERANK: &str = "lamplume.desktop/rerank-api-key";
 pub const TARGET_LLM: &str = "lamplume.desktop/llm-api-key";
+pub const TARGET_API_KEY: &str = "lamplume.desktop/service-api-key";
+
+pub fn generate_api_key() -> Result<String, String> {
+    Ok(format!("lmp_{}", random_hex(32)?))
+}
+
+pub fn generate_control_token() -> Result<String, String> {
+    random_hex(32)
+}
+
+fn random_hex(byte_len: usize) -> Result<String, String> {
+    let mut bytes = vec![0u8; byte_len];
+    fill_random(&mut bytes)?;
+    let mut output = String::with_capacity(byte_len * 2);
+    for byte in bytes {
+        use std::fmt::Write;
+        let _ = write!(output, "{byte:02x}");
+    }
+    Ok(output)
+}
+
+#[cfg(windows)]
+fn fill_random(buffer: &mut [u8]) -> Result<(), String> {
+    use std::ffi::c_void;
+    use windows_sys::Win32::Security::Cryptography::{
+        BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+    };
+    let status = unsafe {
+        BCryptGenRandom(
+            std::ptr::null_mut::<c_void>(),
+            buffer.as_mut_ptr(),
+            buffer.len() as u32,
+            BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+        )
+    };
+    if status < 0 {
+        return Err(format!("生成随机数失败（NTSTATUS {status}）"));
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn fill_random(buffer: &mut [u8]) -> Result<(), String> {
+    use std::fs::File;
+    use std::io::Read;
+    let mut file =
+        File::open("/dev/urandom").map_err(|exc| format!("无法打开系统随机源：{exc}"))?;
+    file.read_exact(buffer)
+        .map_err(|exc| format!("读取系统随机数失败：{exc}"))
+}
+
+#[cfg(not(any(windows, unix)))]
+fn fill_random(_buffer: &mut [u8]) -> Result<(), String> {
+    Err("当前平台不支持安全随机数生成".into())
+}
 
 #[cfg(windows)]
 mod imp {
@@ -205,6 +260,21 @@ mod imp {
 
 #[allow(unused_imports)]
 pub use imp::{delete_secret, load_secret, store_secret};
+
+#[cfg(test)]
+mod generated_tests {
+    use super::*;
+
+    #[test]
+    fn generated_api_keys_are_unique_and_formatted() {
+        let first = generate_api_key().expect("generate key");
+        let second = generate_api_key().expect("generate key");
+        assert!(first.starts_with("lmp_"));
+        assert_eq!(first.len(), 4 + 64);
+        assert_ne!(first, second);
+        assert!(first[4..].chars().all(|ch| ch.is_ascii_hexdigit()));
+    }
+}
 
 #[cfg(all(test, any(windows, target_os = "macos")))]
 mod tests {
