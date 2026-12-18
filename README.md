@@ -93,6 +93,43 @@ pnpm dev:eval       # http://localhost:5174/eval/
 pnpm dev:desktop    # http://localhost:5175（Tauri 配置页）
 ```
 
+### Windows 本地开发（桌面端 + 后端）
+
+前置：Windows x64、Node.js 与 pnpm、Rust（MSVC 工具链 + WebView2）、`uv`（构建内置运行时需要）。Python 请使用 **3.12**（CI 覆盖 3.10/3.12，内置运行时固定 3.12），不要直接使用 conda `base` 中的 3.14 等较新版本。
+
+```powershell
+# 1. 安装 Node 依赖（只有 JS/TS 包，不含 Python 包和 Rust crate）
+pnpm install
+
+# 2. 在仓库根目录手动创建 Python 3.12 虚拟环境并安装后端依赖
+#    桌面端强制使用嵌入式 Chroma，因此需要带 [chroma]
+uv venv --python 3.12 .venv
+uv pip install --python .venv\Scripts\python.exe -e "./apps/backend[dev,chroma]"
+
+# 未安装 uv 时，也可用 conda 创建专用环境（启动桌面端前需激活，或设置 LAMPLUME_PYTHON）：
+# conda create -n lamplume python=3.12 -y
+# conda activate lamplume
+# pip install -e "./apps/backend[dev,chroma]"
+
+# 3. 构建 Web 控制台产物（桌面端启动服务时会检查 apps/web-kb/dist 与 apps/web-eval/dist）
+pnpm build
+
+# 4. 启动桌面端开发（Vite 5175 + Cargo 编译 Rust，首次会下载 Cargo.lock 中的 crate）
+pnpm tauri:dev
+```
+
+启动后在桌面配置页填写 embedding Base URL 与模型，再点击“启动服务”。`pnpm tauri:dev` 只启动 Vite 开发服务器并编译 Rust，**不会**自动启动 Python 后端，也不会构建或使用 `apps/desktop/runtime/`。
+
+debug 构建查找 Python 解释器的顺序：`LAMPLUME_PYTHON` 指定的路径 → 仓库根目录 `.venv\Scripts\python.exe` → PATH 中的 `python.exe`。`.venv` 必须创建在仓库根目录（不是 `apps/backend`）。
+
+只开发或测试后端时可跳过 Node 与 Rust：
+
+```powershell
+.venv\Scripts\python.exe -m lamplume
+cd apps/backend
+..\..\.venv\Scripts\python.exe -m pytest
+```
+
 ## 桌面应用（Phase 0–4）
 
 桌面版使用 Tauri v2 作为启动器，内置 Python 运行时与嵌入式 Chroma，安装后无需单独安装 Python。桌面配置页负责模型 API 配置、服务启停与状态/日志，Web 控制台由本地服务按两个开关条件挂载；API Key 保存在系统凭据库（Windows 凭据管理器 / macOS 钥匙串），不写入 `config.json`。
@@ -108,7 +145,7 @@ pnpm tauri:build                                                    # 打包（�
 
 `build_runtime.py` 默认增量执行：复用已有 `runtime/` 中的 Python 解释器；`pyproject.toml` 未变化时只重新安装本地 `lamplume` 包（不重装第三方依赖），依赖变化时才全量重装依赖。需要彻底重建运行时（例如切换 Python 版本或运行时损坏）时再加 `--force`。
 
-本地开发（debug 构建）只使用仓库 `.venv/bin/python3` 与 PATH 中的 `python3`，不会使用 `runtime/`；也可通过 `LAMPLUME_PYTHON=/path/to/python` 指定解释器。桌面启动器默认使用嵌入式 Chroma，开发环境需安装 `pip install -e "./apps/backend[chroma]"`。
+本地开发（debug 构建）只使用仓库根目录 `.venv` 中的 Python（Windows：`.venv\Scripts\python.exe`，macOS / Linux：`.venv/bin/python3`）与 PATH 中的 `python` / `python3`，不会使用 `runtime/`；也可通过 `LAMPLUME_PYTHON=/path/to/python` 指定解释器。桌面启动器默认使用嵌入式 Chroma，开发环境需安装 `pip install -e "./apps/backend[dev,chroma]"`。
 
 构建步骤、Phase 0 实测结果与已知限制见 [`docs/desktop-v1-phase0.md`](docs/desktop-v1-phase0.md)；Phase 1 的数据层改造（embedding 强制配置、KB 元数据、入库状态机、Chroma 补写、多轮会话与查询改写）见 [`docs/desktop-v1-phase1.md`](docs/desktop-v1-phase1.md)；Phase 2 的完整 React Web 控制台（知识库管理、多轮问答、检索评测）见 [`docs/desktop-v1-phase2.md`](docs/desktop-v1-phase2.md)；Phase 3 的答案级评测见 [`docs/desktop-v1-phase3.md`](docs/desktop-v1-phase3.md)；Phase 4 的 Windows 凭据库与发布收尾见 [`docs/desktop-v1-phase4.md`](docs/desktop-v1-phase4.md)；发布前剩余事项与后续技术债见 [`docs/desktop-v1-remaining.md`](docs/desktop-v1-remaining.md)。
 
