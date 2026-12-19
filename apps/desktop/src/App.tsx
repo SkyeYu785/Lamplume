@@ -965,6 +965,7 @@ function App() {
   const visibleLogs = filterLogs(logs, logQuery);
   const consoleUrl = status?.api_base ? `${status.api_base}/` : '';
   const docsUrl = status?.api_base ? `${status.api_base}/docs` : '';
+  const hasEndpoints = Boolean(status?.api_base);
   const configErrors = validateConfig(config);
   const embeddingReady = !configErrors.embedding_base_url && !configErrors.embedding_model;
   const rerankReady = !configErrors.rerank_base_url && !configErrors.rerank_model;
@@ -1122,6 +1123,7 @@ function App() {
                     <p className="muted">服务就绪后可直接复制地址或打开控制台</p>
                   </div>
                 </div>
+                {hasEndpoints ? (
                 <div className="endpoint">
                   <div className="endpoint-row">
                     <span className="label">API Base URL</span>
@@ -1213,6 +1215,24 @@ function App() {
                     </button>
                   </div>
                 </div>
+                ) : (
+                  <div className="endpoint-empty">
+                    <svg width="15" height="15" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                      <circle cx="10" cy="10" r="6.5" stroke="currentColor" strokeWidth="1.5" />
+                      <path
+                        d="M3.5 10h13M10 3.5c2 1.8 3 4 3 6.5s-1 4.7-3 6.5c-2-1.8-3-4-3-6.5s1-4.7 3-6.5Z"
+                        stroke="currentColor"
+                        strokeWidth="1.3"
+                        strokeLinejoin="round"
+                      />
+                    </svg>
+                    <span>
+                      {state === 'starting'
+                        ? '服务启动中，就绪后将自动显示访问地址。'
+                        : '启动服务后将在此显示访问地址、控制台与文档入口。'}
+                    </span>
+                  </div>
+                )}
               </div>
 
               <div className="card">

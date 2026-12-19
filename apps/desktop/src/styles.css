@@ -571,6 +571,19 @@ button.small {
 .detail.ready { color: var(--success); }
 .detail.starting { color: var(--warn); }
 
+.endpoint-empty {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 11px 12px;
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+  color: var(--text-3);
+  background: var(--surface-2);
+  border: 1px dashed var(--border-strong);
+  border-radius: 9px;
+}
+.endpoint-empty svg { flex: none; color: var(--text-3); }
 .endpoint {
   padding: 2px 12px;
   border-radius: 9px;
