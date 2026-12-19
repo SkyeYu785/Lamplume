@@ -719,7 +719,8 @@ button.small {
 
 /* Logs page */
 .logs-toolbar { display: flex; align-items: center; gap: 6px; flex: none; }
-.logs-search { position: relative; display: flex; align-items: center; flex: 1; min-width: 0; }
+.logs-search { position: relative; display: flex; align-items: center; flex: 0 0 50%; min-width: 0; }
+.logs-toolbar > button:first-of-type { margin-left: auto; }
 .logs-search > svg { position: absolute; left: 8px; color: var(--text-3); pointer-events: none; }
 .logs-search input {
   width: 100%;
