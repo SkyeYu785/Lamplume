@@ -347,14 +347,14 @@ function WindowControls({ platform, onClose }: { platform: 'mac' | 'other'; onCl
   if (platform === 'mac') {
     return (
       <div className="win-controls mac">
-        <button type="button" className="win-dot minimize" aria-label="最小化" onClick={minimize}>
-          <svg width="8" height="8" viewBox="0 0 8 8" aria-hidden="true">
-            <path d="M1.5 4h5" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
-          </svg>
-        </button>
         <button type="button" className="win-dot close" aria-label="关闭" onClick={close}>
           <svg width="8" height="8" viewBox="0 0 8 8" aria-hidden="true">
             <path d="M1.8 1.8l4.4 4.4M6.2 1.8l-4.4 4.4" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+          </svg>
+        </button>
+        <button type="button" className="win-dot minimize" aria-label="最小化" onClick={minimize}>
+          <svg width="8" height="8" viewBox="0 0 8 8" aria-hidden="true">
+            <path d="M1.5 4h5" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
           </svg>
         </button>
       </div>
