@@ -939,6 +939,7 @@ function App() {
   const running = state === 'ready' || state === 'not_ready';
   const canOpen = Boolean(status?.port) && !['stopped', 'starting', 'failed'].includes(state);
   const lanActive = Boolean(status?.allow_lan) && ['starting', 'ready', 'not_ready'].includes(state);
+  const lanConfigured = lanActive || (!serviceActive && config.allow_lan);
   // 局域网地址只在开关开启（或运行中的服务仍监听局域网）时展示，避免关闭状态下占一行无用信息
   const showLanEndpoint = config.allow_lan || lanActive;
   const lanEndpointValue = lanActive
@@ -1007,7 +1008,7 @@ function App() {
               <div className="page-head">
                 <h1>一键启动</h1>
                 <p className="muted">
-                  内置 Python 运行时 · 嵌入式 Chroma · {lanActive ? '允许局域网访问' : '仅监听 127.0.0.1'}
+                  内置 Python 运行时 · 嵌入式 Chroma · {lanConfigured ? '允许局域网访问' : '仅监听 127.0.0.1'}
                 </p>
               </div>
 
