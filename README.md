@@ -147,8 +147,6 @@ pnpm tauri:build                                                    # 打包（�
 
 本地开发（debug 构建）只使用仓库根目录 `.venv` 中的 Python（Windows：`.venv\Scripts\python.exe`，macOS / Linux：`.venv/bin/python3`）与 PATH 中的 `python` / `python3`，不会使用 `runtime/`；也可通过 `LAMPLUME_PYTHON=/path/to/python` 指定解释器。桌面启动器默认使用嵌入式 Chroma，开发环境需安装 `pip install -e "./apps/backend[dev,chroma]"`。
 
-构建步骤、Phase 0 实测结果与已知限制见 [`docs/desktop-v1-phase0.md`](docs/desktop-v1-phase0.md)；Phase 1 的数据层改造（embedding 强制配置、KB 元数据、入库状态机、Chroma 补写、多轮会话与查询改写）见 [`docs/desktop-v1-phase1.md`](docs/desktop-v1-phase1.md)；Phase 2 的完整 React Web 控制台（知识库管理、多轮问答、检索评测）见 [`docs/desktop-v1-phase2.md`](docs/desktop-v1-phase2.md)；Phase 3 的答案级评测见 [`docs/desktop-v1-phase3.md`](docs/desktop-v1-phase3.md)；Phase 4 的 Windows 凭据库与发布收尾见 [`docs/desktop-v1-phase4.md`](docs/desktop-v1-phase4.md)；发布前剩余事项与后续技术债见 [`docs/desktop-v1-remaining.md`](docs/desktop-v1-remaining.md)。
-
 ## Embedding 配置
 
 V1 默认 `openai`：通过任意 OpenAI 兼容 `/embeddings` 接口获取向量，Base URL 或模型名缺失时服务拒绝启动；真实向量维度由首次响应自动探测并写入知识库元数据。
@@ -504,7 +502,7 @@ LAMPLUME_CHROMA_SEARCH_EF=100
 python apps/backend/scripts/migrate_vectors.py
 ```
 
-回滚只需把 `LAMPLUME_VECTOR_STORE` 改回 `memory`——SQLite 里的向量一直都在。详细的改前/改后对比、基准数据和注意事项见 [`docs/chroma-migration.md`](docs/chroma-migration.md)。
+回滚只需把 `LAMPLUME_VECTOR_STORE` 改回 `memory`——SQLite 里的向量一直都在。
 
 > 注意：Chroma 只接管向量层，BM25 仍在进程内全量构建；要做到完全增量，下一步需要把 BM25 迁到 FTS5 或搜索引擎。
 
@@ -613,7 +611,7 @@ apps/
   web-eval/            检索与答案评测控制台（挂载 `/eval`）
 packages/
   shared/              共享 API 客户端、类型、UI 组件与基础样式
-docs/                  设计与阶段文档
+docs/                  评测记录
 package.json           根脚本入口
 pnpm-workspace.yaml    pnpm workspace 配置
 ```

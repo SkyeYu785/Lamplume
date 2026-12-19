@@ -13,7 +13,7 @@
 - 无答案题只统计 `refused`（是否拒答）。
 
 ```bash
-python scripts/answer_eval.py --dataset "财务报告 · 82 题"
+python apps/backend/scripts/answer_eval.py --dataset "财务报告 · 82 题"
 ```
 
 ## 结果
