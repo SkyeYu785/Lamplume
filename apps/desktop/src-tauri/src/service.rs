@@ -310,10 +310,7 @@ fn build_command(
             format!("http://127.0.0.1:{port}"),
         )
         .env("LAMPLUME_API_KEY", api_key)
-        .env("LAMPLUME_CONTROL_TOKEN", control_token)
-        // Phase 0 uses the deterministic mock LLM, which cannot generate a
-        // valid eval dataset.  Phase 1+ can re-enable automatic generation.
-        .env("LAMPLUME_EVAL_AUTO_GENERATE", "false");
+        .env("LAMPLUME_CONTROL_TOKEN", control_token);
     command
 }
 

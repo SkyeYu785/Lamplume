@@ -17,11 +17,12 @@ import json
 import logging
 import re
 import uuid
+from collections.abc import AsyncIterator
 from typing import Any
 
 from .. import db
 from ..models import MessageCreate
-from .answer import answer_question
+from .answer import answer_question, answer_question_stream
 from .llm import get_llm
 
 logger = logging.getLogger(__name__)
@@ -58,10 +59,7 @@ def _clean_rewrite(raw: str, fallback: str) -> str:
     return line or fallback
 
 
-def rewrite_query(question: str, history: list[dict[str, Any]], llm: Any | None = None) -> str:
-    """Rewrite a follow-up question into a standalone retrieval query."""
-    if not history:
-        return question
+def _rewrite_messages(question: str, history: list[dict[str, Any]]) -> list[dict[str, str]] | None:
     lines: list[str] = []
     for item in history[-6:]:
         content = str(item.get("content") or "").strip()
@@ -73,25 +71,50 @@ def rewrite_query(question: str, history: list[dict[str, Any]], llm: Any | None 
         lines.append(f"{label}：{content}")
     history_text = "\n".join(lines)
     if not history_text:
+        return None
+    return [
+        {"role": "system", "content": REWRITE_SYSTEM_PROMPT},
+        {
+            "role": "user",
+            "content": (
+                f"对话历史：\n{history_text}\n\n"
+                f"当前问题：{question}\n\n"
+                "独立检索查询："
+            ),
+        },
+    ]
+
+
+def rewrite_query(question: str, history: list[dict[str, Any]], llm: Any | None = None) -> str:
+    """Rewrite a follow-up question into a standalone retrieval query."""
+    if not history:
+        return question
+    messages = _rewrite_messages(question, history)
+    if messages is None:
         return question
 
     try:
         client = llm or get_llm()
-        raw = client.chat(
-            [
-                {"role": "system", "content": REWRITE_SYSTEM_PROMPT},
-                {
-                    "role": "user",
-                    "content": (
-                        f"对话历史：\n{history_text}\n\n"
-                        f"当前问题：{question}\n\n"
-                        "独立检索查询："
-                    ),
-                },
-            ],
-            max_tokens=160,
-            temperature=0.0,
-        )
+        raw = client.chat(messages, max_tokens=160, temperature=0.0)
+        return _clean_rewrite(str(raw), question)
+    except Exception as exc:  # noqa: BLE001 - fallback to the original question
+        logger.warning("query rewrite failed, falling back to original question: %s", exc)
+        return question
+
+
+async def rewrite_query_async(
+    question: str, history: list[dict[str, Any]], llm: Any | None = None
+) -> str:
+    """Async variant used by the streaming endpoint."""
+    if not history:
+        return question
+    messages = _rewrite_messages(question, history)
+    if messages is None:
+        return question
+
+    try:
+        client = llm or get_llm()
+        raw = await client.async_chat(messages, max_tokens=160, temperature=0.0)
         return _clean_rewrite(str(raw), question)
     except Exception as exc:  # noqa: BLE001 - fallback to the original question
         logger.warning("query rewrite failed, falling back to original question: %s", exc)
@@ -151,26 +174,13 @@ def list_messages(conversation_id: str) -> list[dict[str, Any]]:
     )
 
 
-def send_message(conversation_id: str, payload: MessageCreate) -> dict[str, Any] | None:
-    conversation = get_conversation(conversation_id)
-    if conversation is None:
-        return None
-
-    content = payload.text
-    history = list_messages(conversation_id)
-    query_used = rewrite_query(content, history) if history else content
-
-    result = answer_question(
-        conversation["kb_id"],
-        content,
-        top_k=payload.top_k,
-        mode=payload.mode,
-        min_score=payload.min_score,
-        relative_cutoff=payload.relative_cutoff,
-        retrieval_query=query_used,
-        history=history,
-    )
-
+def _persist_turn(
+    conversation: dict[str, Any],
+    content: str,
+    query_used: str,
+    result: dict[str, Any],
+) -> dict[str, Any]:
+    conversation_id = conversation["id"]
     meta = {
         "query_used": query_used,
         "rewritten": query_used != content,
@@ -229,3 +239,61 @@ def send_message(conversation_id: str, payload: MessageCreate) -> dict[str, Any]
         "user_message": db.query_one("SELECT * FROM messages WHERE id = ?", (user_id,)),
         "assistant_message": db.query_one("SELECT * FROM messages WHERE id = ?", (assistant_id,)),
     }
+
+
+def send_message(conversation_id: str, payload: MessageCreate) -> dict[str, Any] | None:
+    conversation = get_conversation(conversation_id)
+    if conversation is None:
+        return None
+
+    content = payload.text
+    history = list_messages(conversation_id)
+    query_used = rewrite_query(content, history) if history else content
+
+    result = answer_question(
+        conversation["kb_id"],
+        content,
+        top_k=payload.top_k,
+        mode=payload.mode,
+        min_score=payload.min_score,
+        relative_cutoff=payload.relative_cutoff,
+        retrieval_query=query_used,
+        history=history,
+    )
+    return _persist_turn(conversation, content, query_used, result)
+
+
+async def send_message_stream(
+    conversation_id: str, payload: MessageCreate
+) -> AsyncIterator[dict[str, Any]]:
+    conversation = get_conversation(conversation_id)
+    if conversation is None:
+        return
+
+    content = payload.text
+    history = list_messages(conversation_id)
+    query_used = content
+    if history:
+        yield {"type": "status", "stage": "rewriting"}
+        query_used = await rewrite_query_async(content, history)
+
+    final_result: dict[str, Any] | None = None
+    async for event in answer_question_stream(
+        conversation["kb_id"],
+        content,
+        top_k=payload.top_k,
+        mode=payload.mode,
+        min_score=payload.min_score,
+        relative_cutoff=payload.relative_cutoff,
+        retrieval_query=query_used,
+        history=history,
+    ):
+        if event.get("type") == "final":
+            final_result = event.get("result")
+        else:
+            yield event
+
+    if final_result is None:
+        raise RuntimeError("答案生成未返回结果")
+    saved = _persist_turn(conversation, content, query_used, final_result)
+    yield {"type": "final", "result": final_result, **saved}

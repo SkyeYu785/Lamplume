@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import json
+import logging
+
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import StreamingResponse
 
 from ..models import (
     ConversationCreate,
@@ -21,6 +25,8 @@ from .serializers import (
     get_kb_or_404,
     message_payload,
 )
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/conversations", tags=["conversations"])
 
@@ -85,3 +91,30 @@ def send_message(conversation_id: str, payload: MessageCreate) -> dict:
         "user_message": message_payload(result["user_message"]),
         "assistant_message": message_payload(result["assistant_message"]),
     }
+
+
+@router.post("/{conversation_id}/messages/stream")
+async def stream_message(conversation_id: str, payload: MessageCreate) -> StreamingResponse:
+    if conversation_service.get_conversation(conversation_id) is None:
+        raise HTTPException(status_code=404, detail="会话不存在")
+
+    async def event_stream():
+        try:
+            async for event in conversation_service.send_message_stream(conversation_id, payload):
+                yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+        except LLMUnavailable as exc:
+            yield f"data: {json.dumps({'type': 'error', 'status': 503, 'message': str(exc)}, ensure_ascii=False)}\n\n"
+        except retrieval.IndexMismatch as exc:
+            yield f"data: {json.dumps({'type': 'error', 'status': 409, 'message': str(exc)}, ensure_ascii=False)}\n\n"
+        except Exception as exc:  # noqa: BLE001 - keep the event stream well-formed
+            logger.exception("stream answer failed")
+            yield f"data: {json.dumps({'type': 'error', 'status': 500, 'message': f'回答生成失败：{exc}'}, ensure_ascii=False)}\n\n"
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )

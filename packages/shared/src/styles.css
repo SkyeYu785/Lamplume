@@ -122,6 +122,16 @@ a {
   text-decoration: none;
 }
 
+.brand-sub {
+  margin-left: 2px;
+  padding-left: 11px;
+  border-left: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+  letter-spacing: 0;
+}
+
 .logo {
   display: block;
   width: 26px;

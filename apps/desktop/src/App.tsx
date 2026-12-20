@@ -694,7 +694,7 @@ function App() {
     }
   };
 
-  const open = async (target: 'console' | 'docs') => {
+  const open = async (target: 'kb' | 'eval' | 'docs') => {
     try {
       await invoke('open_target', { target });
     } catch (exc) {
@@ -963,7 +963,8 @@ function App() {
   const logs = status?.logs ?? [];
   const searchingLogs = Boolean(logQuery.trim());
   const visibleLogs = filterLogs(logs, logQuery);
-  const consoleUrl = status?.api_base ? `${status.api_base}/` : '';
+  const kbUrl = status?.api_base ? `${status.api_base}/` : '';
+  const evalUrl = status?.api_base ? `${status.api_base}/eval/` : '';
   const docsUrl = status?.api_base ? `${status.api_base}/docs` : '';
   const hasEndpoints = Boolean(status?.api_base);
   const configErrors = validateConfig(config);
@@ -1120,7 +1121,7 @@ function App() {
                 <div className="card-head">
                   <div>
                     <h2>服务地址</h2>
-                    <p className="muted">服务就绪后可直接复制地址或打开控制台</p>
+                    <p className="muted">服务就绪后可直接复制地址或打开知识库与评测中心</p>
                   </div>
                 </div>
                 {hasEndpoints ? (
@@ -1176,21 +1177,40 @@ function App() {
                   )}
 
                   <div className="endpoint-row">
-                    <span className="label">Web 控制台</span>
-                    <code className={consoleUrl ? undefined : 'placeholder'}>
-                      {consoleUrl || '启动后显示'}
+                    <span className="label">知识库管理与问答</span>
+                    <code className={kbUrl ? undefined : 'placeholder'}>
+                      {kbUrl || '启动后显示'}
                     </code>
                     <button
                       type="button"
                       className="icon-btn"
-                      title="打开控制台"
-                      aria-label="打开控制台"
+                      title="打开知识库管理与问答"
+                      aria-label="打开知识库管理与问答"
                       disabled={!canOpen}
-                      onClick={() => open('console')}
+                      onClick={() => open('kb')}
                     >
                       <svg width="14" height="14" viewBox="0 0 20 20" fill="none" aria-hidden="true">
                         <rect x="3" y="4.5" width="14" height="11" rx="2" stroke="currentColor" strokeWidth="1.5" />
                         <path d="M3 8h14M6 6.5h.01M8 6.5h.01" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+                      </svg>
+                    </button>
+                  </div>
+
+                  <div className="endpoint-row">
+                    <span className="label">评测中心</span>
+                    <code className={evalUrl ? undefined : 'placeholder'}>
+                      {evalUrl || '启动后显示'}
+                    </code>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      title="打开评测中心"
+                      aria-label="打开评测中心"
+                      disabled={!canOpen}
+                      onClick={() => open('eval')}
+                    >
+                      <svg width="14" height="14" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                        <path d="M4 15.5V9.5M8 15.5V4.5M12 15.5V11.5M16 15.5V7.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
                       </svg>
                     </button>
                   </div>
@@ -1229,7 +1249,7 @@ function App() {
                     <span>
                       {state === 'starting'
                         ? '服务启动中，就绪后将自动显示访问地址。'
-                        : '启动服务后将在此显示访问地址、控制台与文档入口。'}
+                        : '启动服务后将在此显示访问地址、知识库、评测中心与文档入口。'}
                     </span>
                   </div>
                 )}

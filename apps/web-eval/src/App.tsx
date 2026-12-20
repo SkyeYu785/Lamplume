@@ -39,18 +39,11 @@ function ConsoleApp() {
   return (
     <>
       <header className="topbar">
-        <a className="brand" href={config?.web.kb_console ? '/' : '/eval/'}>
+        <a className="brand" href="/eval/">
           <LogoMark className="logo" size={26} />
           <span>灯翎</span>
+          <span className="brand-sub">评测中心</span>
         </a>
-        <nav className="tabs" aria-label="主导航">
-          {config?.web.kb_console ? <a href="/">知识库 + 问答</a> : null}
-          {config?.web.eval_console ? (
-            <a href="/eval/" className="active">
-              评测
-            </a>
-          ) : null}
-        </nav>
         <div className="topbar-right">
           {health ? (
             <span
@@ -62,7 +55,7 @@ function ConsoleApp() {
             </span>
           ) : null}
           {config && !config.llm.configured ? (
-            <span className="badge warn" title="未配置 LLM，答案级评测不可用">
+            <span className="badge warn" title="未配置 LLM，答案评测与自动评测集不可用">
               <span className="dot" />
               LLM 未配置
             </span>
@@ -96,11 +89,11 @@ function ConsoleApp() {
               <EmptyState
                 icon="✦"
                 title="页面不可用"
-                text="该控制台已在桌面端配置中关闭，可在桌面端配置页重新开启后重启服务。"
+                text="评测中心未启用或未构建，可在桌面端配置页重新开启后重启服务。"
               />
             </div>
           ) : (
-            <EvalPage config={config} />
+            <EvalPage config={config} health={health} />
           )
         ) : null}
       </main>

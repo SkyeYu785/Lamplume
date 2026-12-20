@@ -126,7 +126,6 @@ function ChunkPreviewModal({
   onClose: () => void;
   onPage: (offset: number) => void;
 }) {
-  const toast = useToast();
   const total = page?.total ?? 0;
   const hasPager = total > 20;
 
@@ -175,19 +174,6 @@ function ChunkPreviewModal({
               <span className="hit-rank">#{item.ordinal + 1}</span>
               {item.page ? <span className="pill">第 {item.page} 页</span> : null}
               <span className="hit-score">{item.tokens || item.text.length} tokens</span>
-              <button
-                type="button"
-                className="link-btn"
-                title="复制分块 ID，用于评测标注"
-                onClick={() => {
-                  void navigator.clipboard
-                    .writeText(item.id)
-                    .then(() => toast('分块 ID 已复制', 'ok'))
-                    .catch(() => toast('复制失败，请手动选中文本', 'warn'));
-                }}
-              >
-                复制 ID
-              </button>
             </div>
             <div className="hit-text">{item.text}</div>
           </div>
@@ -299,12 +285,7 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
   }, [kbId, toast]);
 
   const hasBusyDocs = useMemo(
-    () =>
-      docs.some(
-        (doc) =>
-          ['pending', 'processing'].includes(doc.status) ||
-          ['pending', 'generating'].includes(doc.eval_status || ''),
-      ),
+    () => docs.some((doc) => ['pending', 'processing'].includes(doc.status)),
     [docs],
   );
 
@@ -314,11 +295,7 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
       try {
         const items = await api<DocumentOut[]>(`/knowledge-bases/${kbId}/documents`);
         setDocs(items);
-        const stillBusy = items.some(
-          (doc) =>
-            ['pending', 'processing'].includes(doc.status) ||
-            ['pending', 'generating'].includes(doc.eval_status || ''),
-        );
+        const stillBusy = items.some((doc) => ['pending', 'processing'].includes(doc.status));
         if (!stillBusy) void refreshKbs();
       } catch {
         // transient polling error: keep the document list as-is
@@ -373,7 +350,7 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
   const reindexDocument = async (doc: DocumentOut) => {
     const ok = await confirm({
       title: '重新解析文档',
-      message: `确定重新解析「${doc.name}」吗？会重新分块并重建该文档的自动评测集，原有分块上的标注将失效。`,
+      message: `确定重新解析「${doc.name}」吗？会重新解析文档、重新分块并写入向量索引。`,
       confirmText: '开始重解析',
       danger: false,
     });
@@ -387,27 +364,10 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
     }
   };
 
-  const regenerateEval = async (doc: DocumentOut) => {
-    const ok = await confirm({
-      title: '重新生成评测集',
-      message: `确定基于「${doc.name}」的当前分块生成评测集吗？需要调用 LLM，耗时取决于文档长度；已有的自动评测集会被替换。`,
-      confirmText: '开始生成',
-      danger: false,
-    });
-    if (!ok) return;
-    try {
-      await api(`/documents/${doc.id}/eval-dataset`, { method: 'POST' });
-      toast('正在生成该文档的评测集，稍后可在「评测」页查看', 'ok');
-      await loadDocs();
-    } catch (error) {
-      toast(error instanceof Error ? error.message : String(error), 'err');
-    }
-  };
-
   const deleteDocument = async (doc: DocumentOut) => {
     const ok = await confirm({
       title: '删除文档',
-      message: `确定删除「${doc.name}」及其分块和自动评测集吗？`,
+      message: `确定删除「${doc.name}」及其全部分块与向量数据吗？`,
     });
     if (!ok) return;
     try {
@@ -424,7 +384,7 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
     if (!kb) return;
     const ok = await confirm({
       title: '删除知识库',
-      message: `确定删除「${kb.name}」吗？其中的文档、分块、会话和评测集都会被删除，且无法恢复。`,
+      message: `确定删除「${kb.name}」吗？其中的文档、分块和会话都会被删除，且无法恢复。`,
     });
     if (!ok) return;
     try {
@@ -656,7 +616,7 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                       hidden
                       accept={SUPPORTED}
                       onChange={(event) => {
-                        const files = event.target.files;
+                        const files = event.target.files ? [...event.target.files] : [];
                         event.target.value = '';
                         void uploadFiles(files);
                       }}
@@ -710,7 +670,6 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                               const warnings = Array.isArray(doc.quality?.warnings)
                                 ? doc.quality.warnings
                                 : [];
-                              const evalStatus = doc.eval_status || '';
                               return (
                                 <tr key={doc.id}>
                                   <td>
@@ -720,15 +679,6 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                                         <div className="name">{doc.name}</div>
                                         {qualityLine ? (
                                           <div className="doc-quality">{qualityLine}</div>
-                                        ) : null}
-                                        {evalStatus === 'generating' || evalStatus === 'pending' ? (
-                                          <div className="doc-quality">评测集：生成中…</div>
-                                        ) : evalStatus === 'failed' ? (
-                                          <div className="warn-text">
-                                            评测集生成失败：{doc.eval_error || '未知错误'}
-                                          </div>
-                                        ) : evalStatus === 'disabled' ? (
-                                          <div className="doc-quality">评测集：未启用（未配置 LLM）</div>
                                         ) : null}
                                         {warnings.length ? (
                                           <div className="warn-text">{warnings.join('；')}</div>
@@ -751,15 +701,6 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                                       onClick={() => void openChunks(doc, 0)}
                                     >
                                       分块
-                                    </button>
-                                    <button
-                                      type="button"
-                                      className="link-btn"
-                                      disabled={doc.status !== 'ready' || !config.answer}
-                                      title={!config.answer ? '未配置 LLM' : undefined}
-                                      onClick={() => void regenerateEval(doc)}
-                                    >
-                                      评测集
                                     </button>
                                     <button
                                       type="button"

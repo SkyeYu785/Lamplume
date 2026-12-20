@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { api } from '@shared/api';
+import DocumentPanel from './DocumentPanel';
 import type {
   AnswerRun,
   AnswerRunRefusal,
@@ -10,6 +11,7 @@ import type {
   EvalCase,
   EvalResult,
   EvalRun,
+  Health,
   KnowledgeBase,
   RetrievalMode,
 } from '@shared/types';
@@ -26,18 +28,99 @@ import {
   useToast,
 } from '@shared/ui';
 
-function DatasetFormModal({
-  kbs,
+function ProjectFormModal({
   onClose,
   onSaved,
 }: {
-  kbs: KnowledgeBase[];
+  onClose: () => void;
+  onSaved: (kb: KnowledgeBase) => void;
+}) {
+  const toast = useToast();
+  const [name, setName] = useState('');
+  const [description, setDescription] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  const save = async () => {
+    const trimmed = name.trim();
+    if (!trimmed) {
+      toast('请输入评测项目名称', 'warn');
+      return;
+    }
+    setSaving(true);
+    try {
+      const saved = await api<KnowledgeBase>('/knowledge-bases', {
+        method: 'POST',
+        json: { name: trimmed, description: description.trim() },
+      });
+      onSaved(saved);
+      onClose();
+      toast('评测项目已创建', 'ok');
+    } catch (error) {
+      toast(error instanceof Error ? error.message : String(error), 'err');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Modal
+      title="新建评测项目"
+      onClose={onClose}
+      footer={
+        <>
+          <button type="button" className="btn" onClick={onClose}>
+            取消
+          </button>
+          <button type="button" className="btn primary" disabled={saving} onClick={() => void save()}>
+            {saving ? '创建中…' : '创建'}
+          </button>
+        </>
+      }
+    >
+      <div className="field">
+        <label htmlFor="project-name">名称</label>
+        <input
+          id="project-name"
+          type="text"
+          placeholder="例如：设备手册评测"
+          maxLength={80}
+          value={name}
+          onChange={(event) => setName(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter') void save();
+          }}
+          autoFocus
+        />
+      </div>
+      <div className="field" style={{ marginBottom: 0 }}>
+        <label htmlFor="project-desc">描述（可选）</label>
+        <input
+          id="project-desc"
+          type="text"
+          placeholder="这个评测项目用来评估哪些文档"
+          maxLength={500}
+          value={description}
+          onChange={(event) => setDescription(event.target.value)}
+        />
+      </div>
+      <p className="faint" style={{ fontSize: 12, marginTop: 12 }}>
+        每个评测项目对应一个知识库；创建后直接在项目内上传文档，解析完成会自动根据分块生成评测集。
+      </p>
+    </Modal>
+  );
+}
+
+function DatasetFormModal({
+  kb,
+  onClose,
+  onSaved,
+}: {
+  kb: KnowledgeBase;
   onClose: () => void;
   onSaved: (dataset: Dataset) => void;
 }) {
   const toast = useToast();
   const [name, setName] = useState('');
-  const [kbId, setKbId] = useState(kbs[0]?.id ?? '');
   const [description, setDescription] = useState('');
   const [saving, setSaving] = useState(false);
 
@@ -47,15 +130,11 @@ function DatasetFormModal({
       toast('请输入评测集名称', 'warn');
       return;
     }
-    if (!kbId) {
-      toast('请选择关联知识库', 'warn');
-      return;
-    }
     setSaving(true);
     try {
       const dataset = await api<Dataset>('/eval/datasets', {
         method: 'POST',
-        json: { name: trimmed, kb_id: kbId, description: description.trim() },
+        json: { name: trimmed, kb_id: kb.id, description: description.trim() },
       });
       onSaved(dataset);
       onClose();
@@ -69,7 +148,7 @@ function DatasetFormModal({
 
   return (
     <Modal
-      title="新建评测集"
+      title="新建手工评测集"
       onClose={onClose}
       footer={
         <>
@@ -97,15 +176,6 @@ function DatasetFormModal({
           autoFocus
         />
       </div>
-      <div className="field">
-        <label>关联知识库</label>
-        <Select
-          value={kbId}
-          onChange={setKbId}
-          options={kbs.map((kb) => ({ value: kb.id, label: kb.name }))}
-          label="关联知识库"
-        />
-      </div>
       <div className="field" style={{ marginBottom: 0 }}>
         <label htmlFor="ds-desc">描述（可选）</label>
         <input
@@ -117,6 +187,9 @@ function DatasetFormModal({
           onChange={(event) => setDescription(event.target.value)}
         />
       </div>
+      <p className="faint" style={{ fontSize: 12, marginTop: 12 }}>
+        关联项目：{kb.name}
+      </p>
     </Modal>
   );
 }
@@ -676,10 +749,11 @@ function AnswerRunDetail({ run }: { run: AnswerRun | null }) {
   );
 }
 
-export default function EvalPage({ config }: { config: Config }) {
+export default function EvalPage({ config, health }: { config: Config; health: Health | null }) {
   const toast = useToast();
   const { confirm, dialog } = useConfirm();
   const [kbs, setKbs] = useState<KnowledgeBase[]>([]);
+  const [kbId, setKbId] = useState<string | null>(null);
   const [datasets, setDatasets] = useState<Dataset[]>([]);
   const [datasetId, setDatasetId] = useState<string | null>(null);
   const [cases, setCases] = useState<EvalCase[]>([]);
@@ -690,6 +764,7 @@ export default function EvalPage({ config }: { config: Config }) {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [datasetLoading, setDatasetLoading] = useState(false);
+  const [projectModal, setProjectModal] = useState(false);
   const [datasetModal, setDatasetModal] = useState(false);
   const [caseModal, setCaseModal] = useState(false);
   const [runTopK, setRunTopK] = useState('5');
@@ -702,6 +777,17 @@ export default function EvalPage({ config }: { config: Config }) {
   const [answerLimit, setAnswerLimit] = useState('');
   const [startingAnswerRun, setStartingAnswerRun] = useState(false);
 
+  const refreshKbs = useCallback(async (): Promise<KnowledgeBase[]> => {
+    try {
+      const items = await api<KnowledgeBase[]>('/knowledge-bases');
+      setKbs(items);
+      return items;
+    } catch (error) {
+      toast(error instanceof Error ? error.message : String(error), 'err');
+      return [];
+    }
+  }, [toast]);
+
   const refreshDatasets = useCallback(async (): Promise<Dataset[]> => {
     try {
       const items = await api<Dataset[]>('/eval/datasets');
@@ -713,6 +799,11 @@ export default function EvalPage({ config }: { config: Config }) {
     }
   }, [toast]);
 
+  const handleDocsChanged = useCallback(() => {
+    void refreshDatasets();
+    void refreshKbs();
+  }, [refreshDatasets, refreshKbs]);
+
   useEffect(() => {
     let cancelled = false;
     Promise.all([api<KnowledgeBase[]>('/knowledge-bases'), api<Dataset[]>('/eval/datasets')])
@@ -720,10 +811,8 @@ export default function EvalPage({ config }: { config: Config }) {
         if (cancelled) return;
         setKbs(kbItems);
         setDatasets(datasetItems);
-        setDatasetId((current) =>
-          current && datasetItems.some((item) => item.id === current)
-            ? current
-            : datasetItems[0]?.id ?? null,
+        setKbId((current) =>
+          current && kbItems.some((item) => item.id === current) ? current : kbItems[0]?.id ?? null,
         );
         setLoading(false);
       })
@@ -736,6 +825,21 @@ export default function EvalPage({ config }: { config: Config }) {
       cancelled = true;
     };
   }, []);
+
+  const kb = kbs.find((item) => item.id === kbId) ?? null;
+  const projectDatasets = datasets.filter((item) => item.kb_id === kbId);
+  const dataset = projectDatasets.find((item) => item.id === datasetId) ?? null;
+
+  useEffect(() => {
+    if (!kbId) {
+      setDatasetId(null);
+      return;
+    }
+    setDatasetId((current) => {
+      const items = datasets.filter((item) => item.kb_id === kbId);
+      return current && items.some((item) => item.id === current) ? current : items[0]?.id ?? null;
+    });
+  }, [kbId, datasets]);
 
   useEffect(() => {
     setCases([]);
@@ -820,8 +924,6 @@ export default function EvalPage({ config }: { config: Config }) {
     return () => window.clearTimeout(timer);
   }, [selectedAnswerRun, toast]);
 
-  const dataset = datasets.find((item) => item.id === datasetId) ?? null;
-
   const openRun = async (runId: string) => {
     try {
       const run = await api<EvalRun>(`/eval/runs/${runId}`);
@@ -841,8 +943,8 @@ export default function EvalPage({ config }: { config: Config }) {
   };
 
   const openDatasetModal = () => {
-    if (!kbs.length) {
-      toast('请先在「知识库」页面创建一个知识库', 'warn');
+    if (!kb) {
+      toast('请先创建或选择评测项目', 'warn');
       return;
     }
     setDatasetModal(true);
@@ -859,7 +961,8 @@ export default function EvalPage({ config }: { config: Config }) {
       await api(`/eval/datasets/${dataset.id}`, { method: 'DELETE' });
       const remaining = datasets.filter((item) => item.id !== dataset.id);
       setDatasets(remaining);
-      setDatasetId(remaining[0]?.id ?? null);
+      const nextForProject = remaining.filter((item) => item.kb_id === dataset.kb_id);
+      setDatasetId(nextForProject[0]?.id ?? null);
       setSelectedRun(null);
       setSelectedAnswerRun(null);
       toast('评测集已删除', 'ok');
@@ -938,7 +1041,7 @@ export default function EvalPage({ config }: { config: Config }) {
   if (loading) {
     return (
       <div className="card">
-        <EmptyState icon="◎" title="加载中…" text="正在读取评测集" />
+        <EmptyState icon="◎" title="加载中…" text="正在读取评测项目" />
       </div>
     );
   }
@@ -956,33 +1059,36 @@ export default function EvalPage({ config }: { config: Config }) {
       <div className="layout">
         <aside className="card sidebar">
           <div className="sidebar-head">
-            <h2>评测集</h2>
-            <button type="button" className="icon-btn" title="新建评测集" onClick={openDatasetModal}>
+            <h2>评测项目</h2>
+            <button
+              type="button"
+              className="icon-btn"
+              title="新建评测项目"
+              onClick={() => setProjectModal(true)}
+            >
               +
             </button>
           </div>
           <ul className="item-list">
-            {!datasets.length ? (
+            {!kbs.length ? (
               <li style={{ padding: '18px 12px' }} className="faint">
-                还没有评测集
+                还没有评测项目
               </li>
             ) : (
-              datasets.map((item) => (
+              kbs.map((item) => (
                 <li key={item.id}>
                   <button
                     type="button"
-                    className={`item ${item.id === datasetId ? 'active' : ''}`}
+                    className={`item ${item.id === kbId ? 'active' : ''}`}
                     onClick={() => {
-                      if (item.id !== datasetId) {
-                        setDatasetId(item.id);
-                      }
+                      if (item.id !== kbId) setKbId(item.id);
                     }}
                   >
                     <span className="item-icon">◎</span>
                     <span className="item-main">
                       <span className="item-name">{item.name}</span>
                       <span className="item-meta">
-                        {item.case_count} 条用例{item.document_id ? ' · 自动生成' : ''}
+                        {item.document_count} 文档 · {item.chunk_count} 分块
                       </span>
                     </span>
                   </button>
@@ -990,19 +1096,25 @@ export default function EvalPage({ config }: { config: Config }) {
               ))
             )}
           </ul>
-          <div className="sidebar-foot">共 {datasets.length} 个评测集</div>
+          <div className="sidebar-foot">
+            共 {kbs.length} 个评测项目 · 每个项目对应一个知识库
+          </div>
         </aside>
 
         <section className="content">
-          {!dataset ? (
+          {!kb ? (
             <div className="card">
               <EmptyState
                 icon="◎"
-                title="还没有评测集"
-                text="评测集用来回答一个问题：你的检索，在真实问题上到底准不准？"
+                title="还没有评测项目"
+                text="评测项目对应一个知识库：上传文档后自动解析、分片、向量入库，并根据分块生成评测集。"
                 action={
-                  <button type="button" className="btn primary" onClick={openDatasetModal}>
-                    新建评测集
+                  <button
+                    type="button"
+                    className="btn primary"
+                    onClick={() => setProjectModal(true)}
+                  >
+                    新建评测项目
                   </button>
                 }
               />
@@ -1011,337 +1123,429 @@ export default function EvalPage({ config }: { config: Config }) {
             <>
               <div className="page-head">
                 <div>
-                  <h1>{dataset.name}</h1>
+                  <h1>{kb.name}</h1>
                   <p className="sub">
-                    {dataset.description || '暂无描述'} · 知识库{' '}
-                    {kbs.find((item) => item.id === dataset.kb_id)?.name ?? '已删除'} ·{' '}
-                    {cases.length} 条用例
+                    {kb.description || '暂无描述'} · {kb.document_count} 文档 · {kb.chunk_count} 分块
+                    {kb.embedding_sig ? (
+                      <span title={`embedding 签名：${kb.embedding_sig}`}>
+                        {' '}
+                        · {kb.embedding_provider}/{kb.embedding_model} · {kb.embedding_dim} 维
+                      </span>
+                    ) : (
+                      <span> · 尚未建立索引</span>
+                    )}
                   </p>
-                </div>
-                <div className="actions">
-                  <button type="button" className="btn danger" onClick={() => void deleteDataset()}>
-                    删除评测集
-                  </button>
                 </div>
               </div>
 
+              <DocumentPanel kb={kb} config={config} health={health} onChanged={handleDocsChanged} />
+
               <div className="card section">
                 <div className="section-head">
-                  <h3>用例</h3>
-                  <button type="button" className="btn sm" onClick={() => setCaseModal(true)}>
-                    + 添加用例
+                  <div>
+                    <h3>评测集</h3>
+                    <span className="muted">
+                      文档解析完成后自动根据分块生成，也可手工补充评测集与用例
+                    </span>
+                  </div>
+                  <button type="button" className="btn sm" onClick={openDatasetModal}>
+                    + 新建手工评测集
                   </button>
                 </div>
-                <div className="table-wrap scroll-area eval-cases">
-                  <table className="table">
-                    <thead>
-                      <tr>
-                        <th>问题</th>
-                        <th>标注</th>
-                        <th />
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {datasetLoading ? (
-                        <tr>
-                          <td colSpan={3} className="muted" style={{ padding: 22, textAlign: 'center' }}>
-                            加载中…
-                          </td>
-                        </tr>
-                      ) : !cases.length ? (
-                        <tr>
-                          <td colSpan={3} className="muted" style={{ padding: 22, textAlign: 'center' }}>
-                            还没有用例。一条好的用例 = 一个真实问题 + 答案所在的文档或关键词。
-                          </td>
-                        </tr>
+
+                {!projectDatasets.length ? (
+                  <div className="dataset-empty">
+                    <span>
+                      {config.answer
+                        ? '还没有评测集。上传文档并等待解析完成，系统会自动根据分块生成评测集。'
+                        : '还没有评测集。当前未配置 LLM，可在上传文档后手工新建评测集与用例。'}
+                    </span>
+                    <button type="button" className="btn sm" onClick={openDatasetModal}>
+                      新建手工评测集
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    <div className="dataset-grid">
+                      {projectDatasets.map((item) => (
+                        <button
+                          type="button"
+                          key={item.id}
+                          className={`dataset-card ${item.id === datasetId ? 'active' : ''}`}
+                          onClick={() => setDatasetId(item.id)}
+                        >
+                          <span className="dataset-card-name" title={item.name}>
+                            {item.name}
+                          </span>
+                          <span className="dataset-card-meta">
+                            {item.case_count} 条用例 · {item.document_id ? '自动生成' : '手工'}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+
+                    {dataset ? (
+                      <div style={{ marginTop: 16 }}>
+                        <div className="dataset-detail-head">
+                          <div>
+                            <h4>{dataset.name}</h4>
+                            <p>
+                              {dataset.description || '暂无描述'} · {cases.length} 条用例
+                              {dataset.document_id ? ' · 自动生成' : ' · 手工'}
+                            </p>
+                          </div>
+                          <div style={{ display: 'flex', gap: 8, flexShrink: 0 }}>
+                            <button
+                              type="button"
+                              className="btn sm"
+                              onClick={() => setCaseModal(true)}
+                            >
+                              + 添加用例
+                            </button>
+                            <button
+                              type="button"
+                              className="btn sm danger"
+                              onClick={() => void deleteDataset()}
+                            >
+                              删除评测集
+                            </button>
+                          </div>
+                        </div>
+                        <div className="table-wrap scroll-area eval-cases">
+                          <table className="table">
+                            <thead>
+                              <tr>
+                                <th>问题</th>
+                                <th>标注</th>
+                                <th />
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {datasetLoading ? (
+                                <tr>
+                                  <td
+                                    colSpan={3}
+                                    className="muted"
+                                    style={{ padding: 22, textAlign: 'center' }}
+                                  >
+                                    加载中…
+                                  </td>
+                                </tr>
+                              ) : !cases.length ? (
+                                <tr>
+                                  <td
+                                    colSpan={3}
+                                    className="muted"
+                                    style={{ padding: 22, textAlign: 'center' }}
+                                  >
+                                    还没有用例。一条好的用例 = 一个真实问题 + 答案所在的文档或关键词。
+                                  </td>
+                                </tr>
+                              ) : (
+                                cases.map((item) => {
+                                  const hasChunks = (item.reference_chunk_ids || []).length > 0;
+                                  return (
+                                    <tr key={item.id}>
+                                      <td style={{ maxWidth: 520 }}>
+                                        {item.question}
+                                        {item.expected_answer ? (
+                                          <div className="doc-quality" title="参考答案">
+                                            {item.expected_answer}
+                                          </div>
+                                        ) : null}
+                                      </td>
+                                      <td>
+                                        <div className="row" style={{ gap: 6 }}>
+                                          {item.expect_no_answer ? (
+                                            <span className="pill warn">无答案</span>
+                                          ) : null}
+                                          {hasChunks ? (
+                                            <span className="pill ok">
+                                              {item.reference_chunk_ids.length} 个参考分块
+                                            </span>
+                                          ) : null}
+                                          {item.reference_doc_ids.length ? (
+                                            <span className={`pill ${hasChunks ? '' : 'warn'}`}>
+                                              {item.reference_doc_ids.length} 个参考文档
+                                            </span>
+                                          ) : null}
+                                          {item.keywords.length ? (
+                                            <span className="pill" title={item.keywords.join('、')}>
+                                              {item.keywords.length} 个关键词
+                                            </span>
+                                          ) : null}
+                                          {!item.expect_no_answer &&
+                                          !hasChunks &&
+                                          !item.reference_doc_ids.length &&
+                                          !item.keywords.length ? (
+                                            <span className="faint">—</span>
+                                          ) : null}
+                                        </div>
+                                      </td>
+                                      <td className="row-actions">
+                                        <button
+                                          type="button"
+                                          className="link-btn danger"
+                                          onClick={() => void deleteCase(item)}
+                                        >
+                                          删除
+                                        </button>
+                                      </td>
+                                    </tr>
+                                  );
+                                })
+                              )}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    ) : null}
+                  </>
+                )}
+              </div>
+
+              {dataset ? (
+                <>
+                  <div className="card section">
+                    <div className="section-head">
+                      <h3>运行评测</h3>
+                      <span className="muted">
+                        对当前项目执行检索，并计算 Hit / Recall / MRR / nDCG
+                      </span>
+                    </div>
+                    <form className="inline-form run-form" onSubmit={startRun}>
+                      <div className="run-controls">
+                        <Select
+                          value={runTopK}
+                          onChange={setRunTopK}
+                          options={[
+                            { value: '3', label: 'Top 3' },
+                            { value: '5', label: 'Top 5' },
+                            { value: '10', label: 'Top 10' },
+                          ]}
+                          title="每次检索返回的结果数量"
+                        />
+                        <Select
+                          value={runMode}
+                          onChange={(value) => setRunMode(value as RetrievalMode)}
+                          options={[
+                            { value: 'hybrid', label: '混合检索' },
+                            { value: 'vector', label: '向量检索' },
+                            { value: 'keyword', label: '关键词检索' },
+                          ]}
+                          title="检索模式"
+                        />
+                        <label className="switch-field" title="本次评测是否使用 rerank">
+                          <span className="switch">
+                            <input
+                              type="checkbox"
+                              checked={runRerank}
+                              onChange={(event) => setRunRerank(event.target.checked)}
+                            />
+                            <span className="switch-track" aria-hidden="true">
+                              <span className="switch-thumb" />
+                            </span>
+                          </span>
+                          <span className="switch-copy">
+                            <span className="switch-title">启用 Rerank</span>
+                            <span className="switch-sub">使用已配置的重排模型</span>
+                          </span>
+                        </label>
+                        <label
+                          className="switch-field"
+                          title="额外用不启用 rerank 的方式检索同一批用例，对比 MRR 差异"
+                        >
+                          <span className="switch">
+                            <input
+                              type="checkbox"
+                              checked={runCompareRerank}
+                              onChange={(event) => setRunCompareRerank(event.target.checked)}
+                            />
+                            <span className="switch-track" aria-hidden="true">
+                              <span className="switch-thumb" />
+                            </span>
+                          </span>
+                          <span className="switch-copy">
+                            <span className="switch-title">对比 Rerank</span>
+                            <span className="switch-sub">额外计算 MRR 增益</span>
+                          </span>
+                        </label>
+                      </div>
+                      <div className="run-actions">
+                        {!cases.length ? (
+                          <span className="faint" style={{ fontSize: 12 }}>
+                            先添加至少一条用例
+                          </span>
+                        ) : null}
+                        <button
+                          type="submit"
+                          className="btn primary"
+                          disabled={!cases.length || startingRun}
+                        >
+                          {startingRun ? '创建中…' : '开始评测'}
+                        </button>
+                      </div>
+                    </form>
+                    <div className="divider" style={{ margin: '16px 0' }} />
+                    <div className="run-list scroll-area eval-runs">
+                      {!runs.length ? (
+                        <p className="faint" style={{ fontSize: 12.5 }}>
+                          还没有评测记录
+                        </p>
                       ) : (
-                        cases.map((item) => {
-                          const hasChunks = (item.reference_chunk_ids || []).length > 0;
+                        runs.map((run) => {
+                          const metrics = run.metrics || {};
+                          const score =
+                            typeof metrics.hit_rate === 'number'
+                              ? `Hit ${fmtPct(metrics.hit_rate)}`
+                              : '';
                           return (
-                            <tr key={item.id}>
-                              <td style={{ maxWidth: 520 }}>
-                                {item.question}
-                                {item.expected_answer ? (
-                                  <div className="doc-quality" title="参考答案">
-                                    {item.expected_answer}
-                                  </div>
-                                ) : null}
-                              </td>
-                              <td>
-                                <div className="row" style={{ gap: 6 }}>
-                                  {item.expect_no_answer ? (
-                                    <span className="pill warn">无答案</span>
-                                  ) : null}
-                                  {hasChunks ? (
-                                    <span className="pill ok">
-                                      {item.reference_chunk_ids.length} 个参考分块
-                                    </span>
-                                  ) : null}
-                                  {item.reference_doc_ids.length ? (
-                                    <span className={`pill ${hasChunks ? '' : 'warn'}`}>
-                                      {item.reference_doc_ids.length} 个参考文档
-                                    </span>
-                                  ) : null}
-                                  {item.keywords.length ? (
-                                    <span className="pill" title={item.keywords.join('、')}>
-                                      {item.keywords.length} 个关键词
-                                    </span>
-                                  ) : null}
-                                  {!item.expect_no_answer &&
-                                  !hasChunks &&
-                                  !item.reference_doc_ids.length &&
-                                  !item.keywords.length ? (
-                                    <span className="faint">—</span>
-                                  ) : null}
-                                </div>
-                              </td>
-                              <td className="row-actions">
-                                <button
-                                  type="button"
-                                  className="link-btn danger"
-                                  onClick={() => void deleteCase(item)}
-                                >
-                                  删除
-                                </button>
-                              </td>
-                            </tr>
+                            <button
+                              type="button"
+                              key={run.id}
+                              className={`run-item ${selectedRun?.id === run.id ? 'active' : ''}`}
+                              onClick={() => void openRun(run.id)}
+                            >
+                              <span className="run-main">
+                                <span className="run-title">
+                                  {fmtTime(run.created_at)} · {run.config?.mode ?? 'hybrid'} · Top{' '}
+                                  {run.config?.top_k ?? 5}
+                                </span>
+                                <span className="run-sub">{run.case_count ?? 0} 条用例</span>
+                              </span>
+                              {score ? <span className="run-score">{score}</span> : null}
+                              <StatusPill status={run.status} />
+                            </button>
                           );
                         })
                       )}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
+                    </div>
+                  </div>
 
-              <div className="card section">
-                <div className="section-head">
-                  <h3>运行评测</h3>
-                  <span className="muted">
-                    对当前知识库执行检索，并计算 Hit / Recall / MRR / nDCG
-                  </span>
-                </div>
-                <form className="inline-form run-form" onSubmit={startRun}>
-                  <div className="run-controls">
-                    <Select
-                      value={runTopK}
-                      onChange={setRunTopK}
-                      options={[
-                        { value: '3', label: 'Top 3' },
-                        { value: '5', label: 'Top 5' },
-                        { value: '10', label: 'Top 10' },
-                      ]}
-                      title="每次检索返回的结果数量"
-                    />
-                    <Select
-                      value={runMode}
-                      onChange={(value) => setRunMode(value as RetrievalMode)}
-                      options={[
-                        { value: 'hybrid', label: '混合检索' },
-                        { value: 'vector', label: '向量检索' },
-                        { value: 'keyword', label: '关键词检索' },
-                      ]}
-                      title="检索模式"
-                    />
-                    <label className="switch-field" title="本次评测是否使用 rerank">
-                      <span className="switch">
+                  <div id="run-detail">
+                    <RunDetail run={selectedRun} />
+                  </div>
+
+                  <div className="card section">
+                    <div className="section-head">
+                      <h3>答案评测（LLM judge）</h3>
+                      <span className="muted">
+                        调用无状态回答生成与 LLM judge，评估正确率、忠实度、引用与拒答
+                      </span>
+                    </div>
+                    <form className="inline-form run-form" onSubmit={startAnswerRun}>
+                      <div className="run-controls">
                         <input
-                          type="checkbox"
-                          checked={runRerank}
-                          onChange={(event) => setRunRerank(event.target.checked)}
+                          type="number"
+                          min={1}
+                          max={200}
+                          value={answerLimit}
+                          onChange={(event) => setAnswerLimit(event.target.value)}
+                          placeholder="全部用例"
+                          title="最大用例数（可选，留空表示全部）"
+                          aria-label="最大用例数"
+                          style={{ width: 120 }}
                         />
-                        <span className="switch-track" aria-hidden="true">
-                          <span className="switch-thumb" />
-                        </span>
-                      </span>
-                      <span className="switch-copy">
-                        <span className="switch-title">启用 Rerank</span>
-                        <span className="switch-sub">使用已配置的重排模型</span>
-                      </span>
-                    </label>
-                    <label
-                      className="switch-field"
-                      title="额外用不启用 rerank 的方式检索同一批用例，对比 MRR 差异"
-                    >
-                      <span className="switch">
-                        <input
-                          type="checkbox"
-                          checked={runCompareRerank}
-                          onChange={(event) => setRunCompareRerank(event.target.checked)}
+                        <Select
+                          value={answerTopK}
+                          onChange={setAnswerTopK}
+                          options={[
+                            { value: '3', label: 'Top 3' },
+                            { value: '5', label: 'Top 5' },
+                            { value: '10', label: 'Top 10' },
+                          ]}
+                          title="每次检索返回的结果数量"
                         />
-                        <span className="switch-track" aria-hidden="true">
-                          <span className="switch-thumb" />
-                        </span>
-                      </span>
-                      <span className="switch-copy">
-                        <span className="switch-title">对比 Rerank</span>
-                        <span className="switch-sub">额外计算 MRR 增益</span>
-                      </span>
-                    </label>
-                  </div>
-                  <div className="run-actions">
-                    {!cases.length ? (
-                      <span className="faint" style={{ fontSize: 12 }}>
-                        先添加至少一条用例
-                      </span>
-                    ) : null}
-                    <button
-                      type="submit"
-                      className="btn primary"
-                      disabled={!cases.length || startingRun}
-                    >
-                      {startingRun ? '创建中…' : '开始评测'}
-                    </button>
-                  </div>
-                </form>
-                <div className="divider" style={{ margin: '16px 0' }} />
-                <div className="run-list scroll-area eval-runs">
-                  {!runs.length ? (
-                    <p className="faint" style={{ fontSize: 12.5 }}>
-                      还没有评测记录
-                    </p>
-                  ) : (
-                    runs.map((run) => {
-                      const metrics = run.metrics || {};
-                      const score =
-                        typeof metrics.hit_rate === 'number'
-                          ? `Hit ${fmtPct(metrics.hit_rate)}`
-                          : '';
-                      return (
-                        <button
-                          type="button"
-                          key={run.id}
-                          className={`run-item ${selectedRun?.id === run.id ? 'active' : ''}`}
-                          onClick={() => void openRun(run.id)}
-                        >
-                          <span className="run-main">
-                            <span className="run-title">
-                              {fmtTime(run.created_at)} · {run.config?.mode ?? 'hybrid'} · Top{' '}
-                              {run.config?.top_k ?? 5}
-                            </span>
-                            <span className="run-sub">{run.case_count ?? 0} 条用例</span>
+                        <Select
+                          value={answerMode}
+                          onChange={(value) => setAnswerMode(value as RetrievalMode)}
+                          options={[
+                            { value: 'hybrid', label: '混合检索' },
+                            { value: 'vector', label: '向量检索' },
+                            { value: 'keyword', label: '关键词检索' },
+                          ]}
+                          title="检索模式"
+                        />
+                      </div>
+                      <div className="run-actions">
+                        {!config.answer ? (
+                          <span className="faint" style={{ fontSize: 12 }}>
+                            未配置 LLM
                           </span>
-                          {score ? <span className="run-score">{score}</span> : null}
-                          <StatusPill status={run.status} />
-                        </button>
-                      );
-                    })
-                  )}
-                </div>
-              </div>
-
-              <div id="run-detail">
-                <RunDetail run={selectedRun} />
-              </div>
-
-              <div className="card section">
-                <div className="section-head">
-                  <h3>答案评测（LLM judge）</h3>
-                  <span className="muted">
-                    调用无状态回答生成与 LLM judge，评估正确率、忠实度、引用与拒答
-                  </span>
-                </div>
-                <form className="inline-form run-form" onSubmit={startAnswerRun}>
-                  <div className="run-controls">
-                    <input
-                      type="number"
-                      min={1}
-                      max={200}
-                      value={answerLimit}
-                      onChange={(event) => setAnswerLimit(event.target.value)}
-                      placeholder="全部用例"
-                      title="最大用例数（可选，留空表示全部）"
-                      aria-label="最大用例数"
-                      style={{ width: 120 }}
-                    />
-                    <Select
-                      value={answerTopK}
-                      onChange={setAnswerTopK}
-                      options={[
-                        { value: '3', label: 'Top 3' },
-                        { value: '5', label: 'Top 5' },
-                        { value: '10', label: 'Top 10' },
-                      ]}
-                      title="每次检索返回的结果数量"
-                    />
-                    <Select
-                      value={answerMode}
-                      onChange={(value) => setAnswerMode(value as RetrievalMode)}
-                      options={[
-                        { value: 'hybrid', label: '混合检索' },
-                        { value: 'vector', label: '向量检索' },
-                        { value: 'keyword', label: '关键词检索' },
-                      ]}
-                      title="检索模式"
-                    />
-                  </div>
-                  <div className="run-actions">
-                    {!config.answer ? (
-                      <span className="faint" style={{ fontSize: 12 }}>
-                        未配置 LLM
-                      </span>
-                    ) : !cases.length ? (
-                      <span className="faint" style={{ fontSize: 12 }}>
-                        先添加至少一条用例
-                      </span>
-                    ) : null}
-                    <button
-                      type="submit"
-                      className="btn primary"
-                      disabled={!config.answer || !cases.length || startingAnswerRun}
-                    >
-                      {startingAnswerRun ? '创建中…' : '运行答案评测'}
-                    </button>
-                  </div>
-                </form>
-                <div className="divider" style={{ margin: '16px 0' }} />
-                <div className="run-list scroll-area eval-runs">
-                  {!answerRuns.length ? (
-                    <p className="faint" style={{ fontSize: 12.5 }}>
-                      还没有答案评测记录
-                    </p>
-                  ) : (
-                    answerRuns.map((run) => {
-                      const metrics = run.metrics || {};
-                      const answerable = Number(metrics.answerable_cases ?? 0);
-                      const score =
-                        typeof metrics.answer_correctness === 'number' && answerable > 0
-                          ? `正确率 ${fmtPct(metrics.answer_correctness)}`
-                          : '';
-                      return (
-                        <button
-                          type="button"
-                          key={run.id}
-                          className={`run-item ${selectedAnswerRun?.id === run.id ? 'active' : ''}`}
-                          onClick={() => void openAnswerRun(run.id)}
-                        >
-                          <span className="run-main">
-                            <span className="run-title">
-                              {fmtTime(run.created_at)} · {run.config?.mode ?? 'hybrid'} · Top{' '}
-                              {run.config?.top_k ?? 5}
-                              {run.config?.limit ? ` · 前 ${run.config.limit} 条` : ''}
-                            </span>
-                            <span className="run-sub">{run.case_count ?? 0} 条用例</span>
+                        ) : !cases.length ? (
+                          <span className="faint" style={{ fontSize: 12 }}>
+                            先添加至少一条用例
                           </span>
-                          {score ? <span className="run-score">{score}</span> : null}
-                          <StatusPill status={run.status} />
+                        ) : null}
+                        <button
+                          type="submit"
+                          className="btn primary"
+                          disabled={!config.answer || !cases.length || startingAnswerRun}
+                        >
+                          {startingAnswerRun ? '创建中…' : '运行答案评测'}
                         </button>
-                      );
-                    })
-                  )}
-                </div>
-              </div>
+                      </div>
+                    </form>
+                    <div className="divider" style={{ margin: '16px 0' }} />
+                    <div className="run-list scroll-area eval-runs">
+                      {!answerRuns.length ? (
+                        <p className="faint" style={{ fontSize: 12.5 }}>
+                          还没有答案评测记录
+                        </p>
+                      ) : (
+                        answerRuns.map((run) => {
+                          const metrics = run.metrics || {};
+                          const answerable = Number(metrics.answerable_cases ?? 0);
+                          const score =
+                            typeof metrics.answer_correctness === 'number' && answerable > 0
+                              ? `正确率 ${fmtPct(metrics.answer_correctness)}`
+                              : '';
+                          return (
+                            <button
+                              type="button"
+                              key={run.id}
+                              className={`run-item ${selectedAnswerRun?.id === run.id ? 'active' : ''}`}
+                              onClick={() => void openAnswerRun(run.id)}
+                            >
+                              <span className="run-main">
+                                <span className="run-title">
+                                  {fmtTime(run.created_at)} · {run.config?.mode ?? 'hybrid'} · Top{' '}
+                                  {run.config?.top_k ?? 5}
+                                  {run.config?.limit ? ` · 前 ${run.config.limit} 条` : ''}
+                                </span>
+                                <span className="run-sub">{run.case_count ?? 0} 条用例</span>
+                              </span>
+                              {score ? <span className="run-score">{score}</span> : null}
+                              <StatusPill status={run.status} />
+                            </button>
+                          );
+                        })
+                      )}
+                    </div>
+                  </div>
 
-              <div id="answer-run-detail">
-                <AnswerRunDetail run={selectedAnswerRun} />
-              </div>
+                  <div id="answer-run-detail">
+                    <AnswerRunDetail run={selectedAnswerRun} />
+                  </div>
+                </>
+              ) : null}
             </>
           )}
         </section>
       </div>
 
-      {datasetModal ? (
+      {projectModal ? (
+        <ProjectFormModal
+          onClose={() => setProjectModal(false)}
+          onSaved={(saved) => {
+            setKbs((current) => [saved, ...current.filter((item) => item.id !== saved.id)]);
+            setKbId(saved.id);
+          }}
+        />
+      ) : null}
+      {datasetModal && kb ? (
         <DatasetFormModal
-          kbs={kbs}
+          kb={kb}
           onClose={() => setDatasetModal(false)}
           onSaved={(saved) => {
             setDatasets((current) => [saved, ...current.filter((item) => item.id !== saved.id)]);

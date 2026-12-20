@@ -27,7 +27,7 @@
 - **去页眉页脚/水印**：跨页重复的短行和页码自动剔除，减少检索噪声
 - **可插拔 embedding**：V1 默认只支持任意 OpenAI 兼容 `/embeddings` 接口（OpenAI、DashScope、DeepSeek、Ollama、vLLM），自动探测真实维度；内置离线 hash 向量仅保留给测试/离线开发
 - **可评测**：每篇文档自动生成评测集，也可手工补充用例；改 chunk 策略 / 换模型后能立刻看到指标变化
-- **两个独立前端**：知识库管理 + 多轮问答（`apps/web-kb`，挂载在 `/`）、检索评测（`apps/web-eval`，挂载在 `/eval`），均为 Vite + React 项目，共享 `packages/shared`，桌面安装包内置构建产物
+- **两个独立前端与独立入口**：知识库管理与问答（`apps/web-kb`，挂载在 `/`）与评测中心（`apps/web-eval`，挂载在 `/eval/`）各自独立访问、互不跳转；桌面端“服务地址”卡片分别提供两个打开入口。均为 Vite + React 项目，共享 `packages/shared`，桌面安装包内置构建产物
 
 ## 架构
 
@@ -82,7 +82,7 @@ pip install -e "./apps/backend[dev]"
 python -m lamplume
 ```
 
-Web 控制台与桌面配置页本地开发（根目录 pnpm workspace）：
+知识库页面、评测中心与桌面配置页本地开发（根目录 pnpm workspace）：
 
 ```bash
 pnpm install
@@ -111,7 +111,7 @@ uv pip install --python .venv\Scripts\python.exe -e "./apps/backend[dev,chroma]"
 # conda activate lamplume
 # pip install -e "./apps/backend[dev,chroma]"
 
-# 3. 构建 Web 控制台产物（桌面端启动服务时会检查 apps/web-kb/dist 与 apps/web-eval/dist）
+# 3. 构建两个 Web 页面产物（桌面端启动服务时会检查 apps/web-kb/dist 与 apps/web-eval/dist）
 pnpm build
 
 # 4. 启动桌面端开发（Vite 5175 + Cargo 编译 Rust，首次会下载 Cargo.lock 中的 crate）
@@ -132,7 +132,7 @@ cd apps/backend
 
 ## 桌面应用（Phase 0–4）
 
-桌面版使用 Tauri v2 作为启动器，内置 Python 运行时与嵌入式 Chroma，安装后无需单独安装 Python。桌面配置页负责模型 API 配置、服务启停与状态/日志，Web 控制台由本地服务按两个开关条件挂载；API Key 保存在系统凭据库（Windows 凭据管理器 / macOS 钥匙串），不写入 `config.json`。
+桌面版使用 Tauri v2 作为启动器，内置 Python 运行时与嵌入式 Chroma，安装后无需单独安装 Python。桌面配置页负责模型 API 配置、服务启停与状态/日志；服务就绪后，“服务地址”卡片分别提供“知识库管理与问答”和“评测中心”两个独立入口。API Key 保存在系统凭据库（Windows 凭据管理器 / macOS 钥匙串），不写入 `config.json`。
 
 ```bash
 # 首次构建前端与内置 Python 运行时（具体见文档）
@@ -175,7 +175,7 @@ python -m lamplume
 | --- | --- | --- |
 | GET | `/v1/health` | 健康检查与当前 embedding 配置 |
 | GET | `/health/live` / `/health/ready` | 存活 / 就绪检查（桌面启动器使用） |
-| GET | `/v1/config` | Web 控制台能力与公开配置（不含密钥） |
+| GET | `/v1/config` | 两个页面的能力与公开配置（不含密钥） |
 | GET/POST | `/v1/knowledge-bases` | 知识库列表 / 创建 |
 | GET/PATCH/DELETE | `/v1/knowledge-bases/{id}` | 知识库详情（含 embedding 元数据）/ 修改 / 删除 |
 | POST | `/v1/knowledge-bases/{id}/rebuild-vectors` | 用当前 embedding 模型重建该知识库全部向量 |
@@ -313,13 +313,15 @@ python apps/backend/scripts/answer_eval.py --dataset "E-201离心泵手册 · �
 2. 调 LLM 为每个分块提取一个简洁问题和答案（限制问题/答案长度，表格分块也能出题，目录和页眉会被跳过）；
 3. 建立名为 `<文档名> · 自动评测集` 的评测集，参考分块就是该分块本身。
 
+在 **评测中心**（`/eval/`）中可以直接完成整套评测流程：新建或选择评测项目 → 上传文档 → 自动解析、分片、向量入库 → 解析完成后根据分块自动生成评测集 → 运行检索评测与答案评测。评测项目对应一个知识库，页面内支持查看分块、重建评测集、重解析文档，也保留手工评测集与手工用例作为补充。
+
 生成后还会让 LLM 逐条质检：答案必须能被来源分块直接支持，问题必须自包含、有明确检索价值。不合格的问答直接丢弃，不会为了凑满 20 条补题；没有可提问内容的分块也会跳过，所以最终条数可能少于 20。
 
 每个评测集只覆盖一篇文档，单次评测快，指标也能定位到具体文档。文档重新解析时会删除旧评测集、按新分块重建，不会出现分块 ID 失效导致的 0 分。文档列表会显示生成状态；LLM 未配置时跳过，不影响入库和检索。也可以调 `POST /v1/documents/{id}/eval-dataset` 手动重建。
 
 ### 手工补充
 
-1. 在「评测」页新建评测集（绑定一个知识库）
+1. 在评测中心新建手工评测集（绑定当前评测项目对应的知识库）
 2. 添加用例，每条用例提供至少一种标注（精度从高到低）：
    - **参考分块**：答案所在的分块 ID（在「分块」预览里复制）。最准，能直接衡量排序；
    - **关键词**：答案里必须出现的字符串（比如 `0.8MPa`），适合事实型问题；
@@ -392,10 +394,10 @@ python apps/backend/scripts/eval_baseline.py --dataset "E-201离心泵手册 · 
 | `LAMPLUME_PDF_TABLE_FALLBACK` | `true` | 无框线表格的文本策略回退 |
 | `LAMPLUME_HOST` / `LAMPLUME_PORT` | `127.0.0.1` / `8000` | 监听地址 |
 | `LAMPLUME_CORS_ORIGINS` | `*` | 逗号分隔的允许来源 |
-| `LAMPLUME_WEB_DIST` | `apps/web-kb/dist` | 知识库+问答控制台静态产物目录（桌面端指向打包的 `web/kb/`） |
-| `LAMPLUME_EVAL_WEB_DIST` | `apps/web-eval/dist` | 评测控制台静态产物目录（桌面端指向打包的 `web/eval/`） |
-| `LAMPLUME_ENABLE_KB_CONSOLE` | `true` | 挂载知识库+问答控制台（`/`） |
-| `LAMPLUME_ENABLE_EVAL_CONSOLE` | `true` | 挂载评测页面（`/eval`） |
+| `LAMPLUME_WEB_DIST` | `apps/web-kb/dist` | 知识库管理与问答页面静态产物目录（桌面端指向打包的 `web/kb/`） |
+| `LAMPLUME_EVAL_WEB_DIST` | `apps/web-eval/dist` | 评测中心静态产物目录（桌面端指向打包的 `web/eval/`） |
+| `LAMPLUME_ENABLE_KB_CONSOLE` | `true` | 挂载知识库管理与问答页面（`/`） |
+| `LAMPLUME_ENABLE_EVAL_CONSOLE` | `true` | 挂载评测中心（`/eval/`） |
 
 ### 分块与上下文（parent / child）
 
@@ -607,8 +609,8 @@ apps/
     src/               桌面配置页
     src-tauri/         启动器（内置 Python 运行时、服务启停）
     runtime/           内置 Python 运行时产物（构建生成，不入库）
-  web-kb/              知识库管理 + 多轮问答控制台（挂载 `/`）
-  web-eval/            检索与答案评测控制台（挂载 `/eval`）
+  web-kb/              知识库管理与多轮问答独立页面（挂载 `/`）
+  web-eval/            评测中心独立页面（挂载 `/eval/`）
 packages/
   shared/              共享 API 客户端、类型、UI 组件与基础样式
 docs/                  评测记录

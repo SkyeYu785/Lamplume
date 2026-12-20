@@ -36,23 +36,14 @@ function ConsoleApp() {
     void load();
   }, [load]);
 
-  const isEvalPath = window.location.pathname.startsWith('/eval');
-
   return (
     <>
       <header className="topbar">
         <a className="brand" href="/">
           <LogoMark className="logo" size={26} />
           <span>灯翎</span>
+          <span className="brand-sub">知识库</span>
         </a>
-        <nav className="tabs" aria-label="主导航">
-          {config?.web.kb_console ? (
-            <a href="/" className="active">
-              知识库 + 问答
-            </a>
-          ) : null}
-          {config?.web.eval_console ? <a href="/eval/">评测</a> : null}
-        </nav>
         <div className="topbar-right">
           {health ? (
             <span
@@ -93,20 +84,12 @@ function ConsoleApp() {
             />
           </div>
         ) : config ? (
-          isEvalPath ? (
+          !config.web.kb_console ? (
             <div className="card">
               <EmptyState
                 icon="✦"
                 title="页面不可用"
-                text="评测控制台未启用或未构建，可在桌面端配置页重新开启后重启服务。"
-              />
-            </div>
-          ) : !config.web.kb_console ? (
-            <div className="card">
-              <EmptyState
-                icon="✦"
-                title="页面不可用"
-                text="该控制台已在桌面端配置中关闭，可在桌面端配置页重新开启后重启服务。"
+                text="知识库控制台未启用或未构建，可在桌面端配置页重新开启后重启服务。"
               />
             </div>
           ) : (

@@ -141,3 +141,57 @@ async function request<T>(path: string, options: ApiOptions, retried: boolean): 
 export async function api<T>(path: string, options: ApiOptions = {}): Promise<T> {
   return request<T>(path, options, false);
 }
+
+type StreamOptions = {
+  method?: string;
+  json?: unknown;
+  signal?: AbortSignal;
+};
+
+/** Open a streaming (SSE) request with the same API-key handling as `api`. */
+export async function apiStream(path: string, options: StreamOptions = {}): Promise<Response> {
+  const buildInitFor = (key: string): RequestInit => {
+    const headers: Record<string, string> = { Accept: 'text/event-stream' };
+    if (key) headers.Authorization = `Bearer ${key}`;
+    const init: RequestInit = {
+      method: options.method ?? 'GET',
+      headers,
+      signal: options.signal,
+    };
+    if (options.json !== undefined) {
+      headers['Content-Type'] = 'application/json';
+      init.body = JSON.stringify(options.json);
+    }
+    return init;
+  };
+
+  const usedKey = readStoredKey();
+  let response = await fetch(`/v1${path}`, buildInitFor(usedKey));
+  if (response.status === 401) {
+    const refreshed = await refreshFromLocalSession();
+    if (refreshed && refreshed !== usedKey) {
+      response = await fetch(`/v1${path}`, buildInitFor(refreshed));
+    }
+    if (response.status === 401) {
+      writeStoredKey('');
+      setAuthRequired(true);
+      throw new AuthRequiredError('API Key 缺失或已失效，请输入新的 API Key');
+    }
+  }
+  if (!response.ok) {
+    let detail = `请求失败（HTTP ${response.status}）`;
+    try {
+      const data = await response.json();
+      if (typeof data?.detail === 'string') detail = data.detail;
+      else if (Array.isArray(data?.detail)) {
+        detail = data.detail
+          .map((item: { msg?: string }) => item?.msg ?? JSON.stringify(item))
+          .join('；');
+      }
+    } catch {
+      // keep the default message
+    }
+    throw new ApiError(detail);
+  }
+  return response;
+}

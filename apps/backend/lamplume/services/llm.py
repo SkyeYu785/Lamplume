@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import logging
+from collections.abc import AsyncIterator
 from functools import lru_cache
 from urllib.parse import urlparse
 
@@ -85,6 +87,116 @@ class LLMClient:
         except (KeyError, IndexError, TypeError) as exc:
             raise LLMUnavailable("LLM 返回格式无法识别") from exc
         return str(content).strip()
+
+    def _headers(self) -> dict[str, str]:
+        headers = {"Content-Type": "application/json"}
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+        return headers
+
+    def _payload(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        max_tokens: int | None,
+        temperature: float | None,
+        stream: bool,
+    ) -> dict[str, object]:
+        return {
+            "model": self.model,
+            "messages": messages,
+            "temperature": self.temperature if temperature is None else temperature,
+            "max_tokens": self.max_tokens if max_tokens is None else max_tokens,
+            "stream": stream,
+        }
+
+    async def async_chat(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        max_tokens: int | None = None,
+        temperature: float | None = None,
+    ) -> str:
+        if not self.base_url:
+            raise LLMUnavailable("未配置 LAMPLUME_LLM_BASE_URL")
+
+        import httpx
+
+        payload = self._payload(
+            messages, max_tokens=max_tokens, temperature=temperature, stream=False
+        )
+        try:
+            async with httpx.AsyncClient(timeout=self.timeout) as client:
+                response = await client.post(
+                    f"{self.base_url}/chat/completions",
+                    headers=self._headers(),
+                    json=payload,
+                )
+                response.raise_for_status()
+                data = response.json()
+        except Exception as exc:  # noqa: BLE001
+            raise LLMUnavailable(f"LLM 调用失败：{exc}") from exc
+
+        try:
+            content = data["choices"][0]["message"]["content"]
+        except (KeyError, IndexError, TypeError) as exc:
+            raise LLMUnavailable("LLM 返回格式无法识别") from exc
+        return str(content).strip()
+
+    async def async_chat_stream(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        max_tokens: int | None = None,
+        temperature: float | None = None,
+    ) -> AsyncIterator[str]:
+        if not self.base_url:
+            raise LLMUnavailable("未配置 LAMPLUME_LLM_BASE_URL")
+
+        import httpx
+
+        payload = self._payload(
+            messages, max_tokens=max_tokens, temperature=temperature, stream=True
+        )
+        try:
+            async with httpx.AsyncClient(timeout=self.timeout) as client:
+                async with client.stream(
+                    "POST",
+                    f"{self.base_url}/chat/completions",
+                    headers=self._headers(),
+                    json=payload,
+                ) as response:
+                    response.raise_for_status()
+                    content_type = response.headers.get("content-type", "")
+                    if "text/event-stream" not in content_type:
+                        raw = await response.aread()
+                        data = json.loads(raw)
+                        content = data["choices"][0]["message"]["content"]
+                        if content:
+                            yield str(content)
+                        return
+                    async for line in response.aiter_lines():
+                        stripped = line.strip()
+                        if not stripped or not stripped.startswith("data:"):
+                            continue
+                        data_text = stripped[5:].strip()
+                        if data_text == "[DONE]":
+                            break
+                        try:
+                            chunk = json.loads(data_text)
+                        except json.JSONDecodeError:
+                            continue
+                        choices = chunk.get("choices") or []
+                        if not choices:
+                            continue
+                        delta = choices[0].get("delta") or {}
+                        piece = delta.get("content")
+                        if piece:
+                            yield str(piece)
+        except LLMUnavailable:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            raise LLMUnavailable(f"LLM 调用失败：{exc}") from exc
 
 
 @lru_cache(maxsize=1)

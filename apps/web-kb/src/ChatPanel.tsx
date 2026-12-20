@@ -1,5 +1,5 @@
-import { useEffect, useState, type FormEvent } from 'react';
-import { api } from '@shared/api';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { api, apiStream } from '@shared/api';
 import type {
   Config,
   Conversation,
@@ -9,6 +9,51 @@ import type {
   SendMessageResponse,
 } from '@shared/types';
 import { EmptyState, Modal, fmtTime, useConfirm, useToast } from '@shared/ui';
+
+type ChatFinalEvent = SendMessageResponse & { type: 'final'; result: unknown };
+type ChatStreamEvent =
+  | { type: 'status'; stage: string; query_used?: string; sources?: number }
+  | { type: 'delta'; text: string }
+  | { type: 'reset' }
+  | { type: 'error'; status?: number; message?: string }
+  | ChatFinalEvent;
+
+const STAGE_LABELS: Record<string, string> = {
+  rewriting: '正在结合上下文改写检索词',
+  retrieving: '正在检索知识库',
+  generating: '正在生成回答',
+  retrying: '首次回答缺少可靠依据，正在二次抽取',
+};
+
+async function* readEvents(response: Response): AsyncGenerator<ChatStreamEvent> {
+  if (!response.body) throw new Error('浏览器不支持流式响应');
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let boundary = buffer.indexOf('\n\n');
+      while (boundary >= 0) {
+        const block = buffer.slice(0, boundary);
+        buffer = buffer.slice(boundary + 2);
+        const data = block
+          .split('\n')
+          .filter((line) => line.startsWith('data:'))
+          .map((line) => line.slice(5).trimStart())
+          .join('\n');
+        if (data) {
+          yield JSON.parse(data) as ChatStreamEvent;
+        }
+        boundary = buffer.indexOf('\n\n');
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
 
 function RenameModal({
   conversation,
@@ -87,7 +132,34 @@ export default function ChatPanel({ kb, config }: { kb: KnowledgeBase; config: C
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
+  const [pendingUser, setPendingUser] = useState('');
+  const [pendingTitle, setPendingTitle] = useState('');
+  const [streamText, setStreamText] = useState('');
+  const [streamStage, setStreamStage] = useState('');
+  const [streamQueryUsed, setStreamQueryUsed] = useState('');
+  const [elapsedMs, setElapsedMs] = useState(0);
   const [renameTarget, setRenameTarget] = useState<Conversation | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const startedAtRef = useRef(0);
+
+  useEffect(() => {
+    if (!sending) {
+      setElapsedMs(0);
+      return;
+    }
+    const timer = window.setInterval(
+      () => setElapsedMs(Date.now() - startedAtRef.current),
+      250,
+    );
+    return () => window.clearInterval(timer);
+  }, [sending]);
+
+  useEffect(
+    () => () => {
+      abortRef.current?.abort();
+    },
+    [],
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -133,11 +205,25 @@ export default function ChatPanel({ kb, config }: { kb: KnowledgeBase; config: C
 
   const selected = conversations.find((item) => item.id === selectedId) ?? null;
 
+  const stop = () => {
+    abortRef.current?.abort();
+  };
+
   const send = async () => {
     const content = draft.trim();
     if (!content || sending || !config.answer) return;
-    setSending(true);
     const isNewConversation = !selectedId;
+    setSending(true);
+    setPendingUser(content);
+    setPendingTitle(isNewConversation ? content.slice(0, 60) : '');
+    setStreamText('');
+    setStreamStage(isNewConversation ? 'retrieving' : 'rewriting');
+    setStreamQueryUsed('');
+    setDraft('');
+    startedAtRef.current = Date.now();
+    setElapsedMs(0);
+    const controller = new AbortController();
+    abortRef.current = controller;
     let createdId: string | null = null;
     try {
       let conversationId = selectedId;
@@ -148,11 +234,33 @@ export default function ChatPanel({ kb, config }: { kb: KnowledgeBase; config: C
         });
         conversationId = created.id;
         createdId = created.id;
+        setConversations((current) => [
+          { ...created, title: content.slice(0, 60), message_count: 0 },
+          ...current.filter((item) => item.id !== created.id),
+        ]);
       }
-      const result = await api<SendMessageResponse>(`/conversations/${conversationId}/messages`, {
+      const response = await apiStream(`/conversations/${conversationId}/messages/stream`, {
         method: 'POST',
         json: { content },
+        signal: controller.signal,
       });
+      let finalEvent: ChatFinalEvent | null = null;
+      for await (const event of readEvents(response)) {
+        if (event.type === 'status') {
+          setStreamStage(event.stage);
+          if (event.query_used) setStreamQueryUsed(event.query_used);
+        } else if (event.type === 'delta') {
+          setStreamText((current) => current + event.text);
+        } else if (event.type === 'reset') {
+          setStreamText('');
+        } else if (event.type === 'error') {
+          throw new Error(event.message || '回答生成失败');
+        } else if (event.type === 'final') {
+          finalEvent = event;
+        }
+      }
+      if (!finalEvent) throw new Error('回答生成未返回结果');
+      const result = finalEvent as SendMessageResponse;
       setConversations((current) => [
         result.conversation,
         ...current.filter((item) => item.id !== result.conversation.id),
@@ -163,20 +271,33 @@ export default function ChatPanel({ kb, config }: { kb: KnowledgeBase; config: C
           ? [result.user_message, result.assistant_message]
           : [...current, result.user_message, result.assistant_message],
       );
+      createdId = null;
       setDraft('');
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      toast(message, 'err');
+      if (error instanceof DOMException && error.name === 'AbortError') {
+        toast('已停止生成', 'warn');
+      } else {
+        toast(error instanceof Error ? error.message : String(error), 'err');
+      }
       if (createdId) {
         try {
           await api(`/conversations/${createdId}`, { method: 'DELETE' });
         } catch {
           // best effort cleanup of an empty conversation
         }
-        setSelectedId(null);
+        setConversations((current) => current.filter((item) => item.id !== createdId));
+        setSelectedId((current) => (current === createdId ? null : current));
       }
+      setDraft(content);
     } finally {
+      abortRef.current = null;
       setSending(false);
+      setPendingUser('');
+      setPendingTitle('');
+      setStreamText('');
+      setStreamStage('');
+      setStreamQueryUsed('');
+      setElapsedMs(0);
     }
   };
 
@@ -266,7 +387,7 @@ export default function ChatPanel({ kb, config }: { kb: KnowledgeBase; config: C
 
       <section className="chat-pane">
         <div className="chat-head">
-          <h3>{selected?.title || '新对话'}</h3>
+          <h3>{selected?.title || pendingTitle || '新对话'}</h3>
           <span className="muted">
             多轮问答会自动改写检索 query；历史只作上下文，不作为回答证据。
           </span>
@@ -335,14 +456,41 @@ export default function ChatPanel({ kb, config }: { kb: KnowledgeBase; config: C
             );
           })}
           {sending ? (
-            <div className="chat-msg assistant">
-              <div className="answer-card">
-                <div className="row">
-                  <span className="pill info">生成中…</span>
-                  <span className="faint chat-meta">正在检索并调用 LLM</span>
+            <>
+              {pendingUser ? (
+                <div className="chat-msg user">
+                  <div className="chat-bubble user">{pendingUser}</div>
+                </div>
+              ) : null}
+              <div className="chat-msg assistant">
+                <div className="answer-card">
+                  <div className="row">
+                    <span className="pill info">
+                      {streamStage === 'retrying'
+                        ? '二次抽取中…'
+                        : streamText
+                          ? '生成中…'
+                          : '处理中…'}
+                    </span>
+                    <span className="faint chat-meta">
+                      {STAGE_LABELS[streamStage] || '正在准备'} · 已用时{' '}
+                      {(elapsedMs / 1000).toFixed(1)}s
+                    </span>
+                  </div>
+                  {streamQueryUsed ? (
+                    <div className="chat-query-used">检索 query：{streamQueryUsed}</div>
+                  ) : null}
+                  {streamText ? (
+                    <div className="answer-text">
+                      {streamText}
+                      <span className="stream-cursor" aria-hidden="true" />
+                    </div>
+                  ) : streamStage === 'retrieving' ? (
+                    <div className="answer-text faint">正在知识库中查找相关资料…</div>
+                  ) : null}
                 </div>
               </div>
-            </div>
+            </>
           ) : null}
         </div>
 
@@ -363,13 +511,19 @@ export default function ChatPanel({ kb, config }: { kb: KnowledgeBase; config: C
               }
             }}
           />
-          <button
-            type="submit"
-            className="btn primary"
-            disabled={!config.answer || sending || !draft.trim()}
-          >
-            {sending ? '生成中…' : '发送'}
-          </button>
+          {sending ? (
+            <button type="button" className="btn" onClick={stop}>
+              停止
+            </button>
+          ) : (
+            <button
+              type="submit"
+              className="btn primary"
+              disabled={!config.answer || !draft.trim()}
+            >
+              发送
+            </button>
+          )}
         </form>
       </section>
 

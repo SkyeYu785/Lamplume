@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import time
 import uuid
+from collections.abc import AsyncIterator
 from typing import Any
 
 from . import retrieval
@@ -329,4 +330,126 @@ def answer_question(
         "retrieve_latency_ms": round(retrieve_ms, 2),
         "llm_latency_ms": round(llm_ms, 2),
         "latency_ms": round((time.perf_counter() - started) * 1000, 2),
+    }
+
+
+async def answer_question_stream(
+    kb_id: str,
+    query: str,
+    *,
+    top_k: int = 5,
+    mode: str = "hybrid",
+    min_score: float | None = None,
+    relative_cutoff: float | None = None,
+    llm: LLMClient | None = None,
+    retrieval_query: str | None = None,
+    history: list[dict[str, Any]] | None = None,
+) -> AsyncIterator[dict[str, Any]]:
+    """Stream answer deltas, then emit a final event with the persisted metadata."""
+    started = time.perf_counter()
+    query_used = (retrieval_query or query).strip() or query
+    yield {"type": "status", "stage": "retrieving", "query_used": query_used}
+
+    hits, total_chunks, retrieve_ms, _ = retrieval.retrieve(
+        kb_id,
+        query_used,
+        top_k=top_k,
+        mode=mode,
+        include_context=True,
+        min_score=min_score,
+        relative_cutoff=relative_cutoff,
+    )
+
+    if not hits:
+        yield {
+            "type": "final",
+            "result": {
+                "query": query,
+                "query_used": query_used,
+                "answer": REFUSAL_ANSWER,
+                "refused": True,
+                "grounded": False,
+                "retried": False,
+                "citations": [],
+                "sources": [],
+                "model": None,
+                "total_chunks": total_chunks,
+                "retrieve_latency_ms": round(retrieve_ms, 2),
+                "llm_latency_ms": 0.0,
+                "latency_ms": round((time.perf_counter() - started) * 1000, 2),
+            },
+        }
+        return
+
+    client = llm or get_llm()
+    sources = "\n\n".join(_source_block(index, hit) for index, hit in enumerate(hits, start=1))
+    messages = [
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "user", "content": _user_prompt(query, sources, history)},
+    ]
+    yield {"type": "status", "stage": "generating", "sources": len(hits)}
+
+    llm_started = time.perf_counter()
+    answer_parts: list[str] = []
+    async for piece in client.async_chat_stream(messages, temperature=0.0):
+        answer_parts.append(piece)
+        yield {"type": "delta", "text": piece}
+    answer = "".join(answer_parts).strip()
+    llm_ms = (time.perf_counter() - llm_started) * 1000
+
+    refused = any(marker in answer for marker in REFUSAL_MARKERS)
+    retried = False
+    if refused:
+        retry_started = time.perf_counter()
+        yield {"type": "status", "stage": "retrying"}
+        yield {"type": "reset"}
+        retry_parts: list[str] = []
+        retry_messages = [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {
+                "role": "user",
+                "content": _user_prompt(query, sources, history) + "\n" + RETRY_INSTRUCTION,
+            },
+        ]
+        async for piece in client.async_chat_stream(retry_messages, temperature=0.0):
+            retry_parts.append(piece)
+            yield {"type": "delta", "text": piece}
+        llm_ms += (time.perf_counter() - retry_started) * 1000
+        retry = "".join(retry_parts).strip()
+        candidate = _extract_answer(retry)
+        evidence = _extract_evidence(retry)
+        if (
+            not any(marker in candidate for marker in REFUSAL_MARKERS)
+            and _retry_is_grounded(candidate, evidence, sources, query)
+        ):
+            answer = candidate
+            refused = False
+            retried = True
+
+    citations = _citations(answer, hits)
+    yield {
+        "type": "final",
+        "result": {
+            "query": query,
+            "query_used": query_used,
+            "answer": answer,
+            "refused": refused,
+            "grounded": bool(citations) and not refused,
+            "retried": retried,
+            "citations": citations,
+            "sources": [
+                {
+                    "index": index,
+                    "chunk_id": hit["chunk_id"],
+                    "doc_name": hit["doc_name"],
+                    "text": normalize(hit.get("context") or hit["text"])[:1200],
+                }
+                for index, hit in enumerate(hits, start=1)
+            ],
+            "model": client.model,
+            "total_chunks": total_chunks,
+            "retrieve_latency_ms": round(retrieve_ms, 2),
+            "llm_latency_ms": round(llm_ms, 2),
+            "latency_ms": round((time.perf_counter() - started) * 1000, 2),
+        },
     }

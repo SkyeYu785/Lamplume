@@ -202,7 +202,8 @@ fn open_target(state: State<'_, ServiceManager>, target: String) -> Result<(), S
         return Err("服务尚未启动或仍在启动中".into());
     }
     let url = match target.as_str() {
-        "console" => format!("{}/", snapshot.api_base),
+        "kb" => format!("{}/", snapshot.api_base),
+        "eval" => format!("{}/eval/", snapshot.api_base),
         "docs" => format!("{}/docs", snapshot.api_base),
         _ => return Err(format!("未知的打开目标：{target}")),
     };
