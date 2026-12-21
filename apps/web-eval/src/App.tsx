@@ -63,7 +63,7 @@ function ConsoleApp() {
         </div>
       </header>
 
-      <main id="view" className="view" aria-live="polite">
+      <main id="view" className="view eval-view" aria-live="polite">
         {authRequired ? (
           <ApiKeyGate onSubmitted={() => void load()} error={error} />
         ) : loading && !config ? (

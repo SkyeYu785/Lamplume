@@ -415,7 +415,7 @@ export default function DocumentPanel({
       </div>
 
       <div
-        className={`dropzone ${dragging ? 'dragover' : ''}`}
+        className={`dropzone compact ${dragging ? 'dragover' : ''}`}
         role="button"
         tabIndex={0}
         aria-label="上传文档"
@@ -457,11 +457,14 @@ export default function DocumentPanel({
           }}
         />
         <div className="dz-icon">⇪</div>
-        <div className="dz-title">{uploading ? '正在上传…' : '拖拽文档到此处，或点击选择'}</div>
-        <div className="dz-hint">
-          支持 PDF / DOCX / XLSX / PPTX / CSV / MD / TXT / HTML / EML · 单文件 ≤{' '}
-          {health?.max_upload_mb ?? 50}MB
+        <div className="dz-copy">
+          <div className="dz-title">{uploading ? '正在上传…' : '拖拽文档到此处，或点击选择'}</div>
+          <div className="dz-hint">
+            支持 PDF / DOCX / XLSX / PPTX / CSV / MD / TXT / HTML / EML · 单文件 ≤{' '}
+            {health?.max_upload_mb ?? 50}MB
+          </div>
         </div>
+        <span className="btn sm dz-action">{uploading ? '上传中…' : '选择文件'}</span>
       </div>
 
       {!config.answer ? (

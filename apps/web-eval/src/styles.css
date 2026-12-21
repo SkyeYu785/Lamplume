@@ -52,20 +52,29 @@
   background: var(--err);
 }
 
-/* Dataset picker inside an evaluation project */
-.dataset-grid {
+/* Dataset master-detail inside an evaluation project */
+.dataset-workbench {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-  gap: 8px;
+  grid-template-columns: 280px minmax(0, 1fr);
+  gap: 18px;
+  align-items: start;
+  margin-top: 14px;
 }
 
-.dataset-card {
+.dataset-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.dataset-item {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   gap: 2px;
   width: 100%;
-  padding: 10px 12px;
+  padding: 9px 11px;
   border: 1px solid var(--border);
   border-radius: 9px;
   background: var(--panel);
@@ -76,32 +85,69 @@
   transition: border-color 0.15s, background 0.15s;
 }
 
-.dataset-card:hover {
+.dataset-item:hover {
   border-color: var(--border-strong);
   background: var(--panel-2);
 }
 
-.dataset-card.active {
+.dataset-item.active {
   border-color: var(--accent);
   background: var(--accent-soft);
 }
 
-.dataset-card-name {
+.dataset-item-name {
   max-width: 100%;
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 540;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.dataset-card.active .dataset-card-name {
+.dataset-item.active .dataset-item-name {
   color: var(--accent-text);
 }
 
-.dataset-card-meta {
+.dataset-item-meta {
   font-size: 11.5px;
   color: var(--faint);
+}
+
+.dataset-detail {
+  min-width: 0;
+}
+
+.dataset-detail-head > div:first-child {
+  min-width: 0;
+}
+
+.dataset-actions {
+  display: flex;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.case-filters {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.case-filters input[type='search'] {
+  flex: 1 1 200px;
+  min-width: 160px;
+  max-width: 360px;
+}
+
+.case-filters .select-trigger {
+  min-width: 128px;
+}
+
+.case-count {
+  margin-left: auto;
+  font-size: 12px;
 }
 
 .dataset-detail-head {
@@ -139,6 +185,380 @@
 
 @media (max-width: 720px) {
   .dataset-empty {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}
+
+/* ------------------------------------------------------------- eval layout */
+/* Give the workbench room on wide screens; the sidebar stays 272px. */
+.view.eval-view {
+  max-width: 1480px;
+}
+
+.project-tabs {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.eval-context {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.eval-context .select-trigger {
+  max-width: 280px;
+}
+
+/* Master-detail: run setup + history on the left, results on the right. */
+.eval-workbench {
+  display: grid;
+  grid-template-columns: 330px minmax(0, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+
+.eval-side {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.eval-side .section-head {
+  margin-bottom: 0;
+}
+
+.eval-side .run-form {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+}
+
+.eval-side .run-controls {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.eval-side .run-controls .select {
+  display: flex;
+  width: 100%;
+}
+
+.eval-side .run-controls .select-trigger,
+.eval-side .run-controls .switch-field,
+.eval-side .run-actions .btn {
+  width: 100%;
+}
+
+.eval-side .run-actions {
+  margin-left: 0;
+  justify-content: stretch;
+}
+
+.eval-side .run-item {
+  padding: 8px 10px;
+  gap: 4px 8px;
+  flex-wrap: wrap;
+}
+
+.eval-side .run-main {
+  flex: 1 1 100%;
+}
+
+.eval-side .run-title {
+  display: block;
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+
+.eval-side .run-score {
+  margin-right: auto;
+  font-size: 11.5px;
+}
+
+.section-subhead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+}
+
+.eval-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  min-width: 0;
+  outline: none;
+}
+
+.eval-detail:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 4px;
+  border-radius: 12px;
+}
+
+/* Overview tab */
+.overview {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.overview-stats {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.overview-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.overview-metrics {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  margin-bottom: 12px;
+}
+
+.overview-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.overview-empty {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 10px;
+  font-size: 12.5px;
+}
+
+/* Run compare */
+.compare-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 52vh;
+  overflow-y: auto;
+}
+
+.compare-option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--panel);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.compare-option:hover {
+  border-color: var(--border-strong);
+}
+
+.compare-option.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.compare-option .run-title,
+.compare-option .run-sub {
+  display: block;
+}
+
+.compare-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border: 1px solid var(--border-strong);
+  border-radius: 5px;
+  font-size: 12px;
+  color: var(--accent-text);
+}
+
+.compare-check.on {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.compare-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border: 1px solid var(--accent);
+  border-radius: 10px;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-size: 13px;
+}
+
+.compare-heads {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.compare-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+}
+
+.compare-head-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+
+.compare-head-copy strong {
+  font-weight: 600;
+}
+
+.compare-tag {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.compare-tag.sm {
+  width: 18px;
+  height: 18px;
+  margin-right: 6px;
+  font-size: 11px;
+}
+
+.compare-delta {
+  font-family: var(--mono);
+  font-weight: 600;
+}
+
+.compare-delta.good {
+  color: var(--ok);
+}
+
+.compare-delta.bad {
+  color: var(--err);
+}
+
+.compare-cases {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.compare-case {
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel);
+}
+
+.compare-case.changed {
+  border-color: var(--accent);
+}
+
+.compare-case-q {
+  font-size: 13px;
+  font-weight: 540;
+}
+
+.compare-case-scores {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  margin-top: 6px;
+  font-size: 12px;
+}
+
+.compare-side {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  color: var(--muted);
+}
+
+.compare-side.good {
+  color: var(--ok);
+}
+
+.compare-side.bad {
+  color: var(--err);
+}
+
+@media (max-width: 1180px) {
+  .eval-workbench,
+  .dataset-workbench {
+    grid-template-columns: 1fr;
+  }
+
+  .overview-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .overview-stats,
+  .overview-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 720px) {
+  .dataset-detail-head {
+    flex-direction: column;
+  }
+
+  .case-count {
+    margin-left: 0;
+  }
+
+  .overview-stats,
+  .overview-metrics,
+  .compare-heads {
+    grid-template-columns: 1fr;
+  }
+
+  .overview-empty,
+  .compare-banner {
     flex-direction: column;
     align-items: flex-start;
   }
