@@ -89,7 +89,7 @@ function ConsoleApp() {
               <EmptyState
                 icon="✦"
                 title="页面不可用"
-                text="知识库控制台未启用或未构建，可在桌面端配置页重新开启后重启服务。"
+                text="知识库页面未启用或未构建，可在桌面端配置页重新开启后重启服务。"
               />
             </div>
           ) : (

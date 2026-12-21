@@ -1434,7 +1434,7 @@ function App() {
                   </Toggle>
                 </div>
                 {config.allow_lan && (
-                  <p className="hint warn">局域网设备可访问控制台与 /v1 接口，/docs 与静态页面公开，请仅在可信网络使用。</p>
+                  <p className="hint warn">局域网设备可访问知识库、评测中心与 /v1 接口，/docs 与静态页面公开，请仅在可信网络使用。</p>
                 )}
                 {!lanPrompt && lanMismatch && (
                   <p className="hint warn">
@@ -1704,7 +1704,7 @@ function App() {
           }}
           onConfirm={regenerateApiKey}
         >
-          重新生成后旧 Key 会立即失效。本机控制台会自动换用新 Key；局域网控制台与外部客户端需要重新输入或配置。
+          重新生成后旧 Key 会立即失效。本机页面会自动换用新 Key；局域网设备与外部客户端需要重新输入或配置。
         </ConfirmDialog>
       )}
       {lanPrompt && lanMismatch && (

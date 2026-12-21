@@ -10,7 +10,7 @@ node_modules/
 dist/
 pnpm-debug.log*
 vite.config.*.timestamp-*
-# Web 控制台的 dist 仅保留 .gitkeep（Tauri 打包资源 / 后端托管）
+# Web 页面的 dist 仅保留 .gitkeep（Tauri 打包资源 / 后端托管）
 !apps/*/dist/
 apps/*/dist/*
 !apps/*/dist/.gitkeep
@@ -30,6 +30,9 @@ __pycache__/
 
 # 测试素材
 testdata/
+
+# 本地截图
+.screenshots/
 
 # 编辑器 / 系统
 .idea/

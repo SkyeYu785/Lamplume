@@ -548,7 +548,7 @@ fn resolve_web_dist(
         .cloned()
         .ok_or_else(|| {
             format!(
-                "找不到{label}控制台产物（apps/{dev_app}/dist）。请先在仓库根目录运行 npm run build"
+                "找不到{label}页面产物（apps/{dev_app}/dist）。请先在仓库根目录运行 npm run build"
             )
         })
 }
