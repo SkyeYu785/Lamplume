@@ -33,7 +33,8 @@ type ServiceSnapshot = {
 
 type Page = 'launch' | 'config' | 'logs';
 type ProviderKind = 'embedding' | 'rerank' | 'llm';
-type TestResult = { ok: boolean; detail: string };
+type TestResult = { ok: boolean; detail: string; checked_at: number };
+type ProviderReadiness = 'off' | 'unconfigured' | 'unverified' | 'verified' | 'failed';
 
 const STATE_LABEL: Record<string, string> = {
   stopped: '已停止',
@@ -110,6 +111,97 @@ function validateConfig(config: AppConfig): Partial<Record<ValidatedField, strin
     errors.llm_model = '请先填写 LLM Base URL';
   }
   return errors;
+}
+
+const READINESS_LABEL: Record<ProviderKind, Record<ProviderReadiness, string>> = {
+  embedding: {
+    off: '',
+    unconfigured: '未配置',
+    unverified: '未验证',
+    verified: '已验证',
+    failed: '验证失败',
+  },
+  rerank: {
+    off: '未启用',
+    unconfigured: '未配置',
+    unverified: '未验证',
+    verified: '已验证',
+    failed: '验证失败',
+  },
+  llm: {
+    off: '未配置',
+    unconfigured: '配置不完整',
+    unverified: '未验证',
+    verified: '已验证',
+    failed: '验证失败',
+  },
+};
+
+function providerSignature(config: AppConfig, kind: ProviderKind) {
+  if (kind === 'embedding') {
+    return [
+      config.embedding_base_url.trim(),
+      config.embedding_model.trim(),
+      config.embedding_api_key.trim(),
+    ].join('\u0000');
+  }
+  if (kind === 'rerank') {
+    return [
+      config.rerank_enabled ? '1' : '0',
+      config.rerank_base_url.trim(),
+      config.rerank_path.trim(),
+      config.rerank_model.trim(),
+      config.rerank_api_key.trim(),
+    ].join('\u0000');
+  }
+  return [
+    config.llm_base_url.trim(),
+    config.llm_model.trim(),
+    config.llm_api_key.trim(),
+  ].join('\u0000');
+}
+
+function providerReadiness(
+  config: AppConfig,
+  verifications: Partial<Record<ProviderKind, TestResult>>,
+  kind: ProviderKind,
+): ProviderReadiness {
+  const errors = validateConfig(config);
+  if (kind === 'embedding') {
+    if (errors.embedding_base_url || errors.embedding_model) return 'unconfigured';
+  } else if (kind === 'rerank') {
+    if (!config.rerank_enabled) return 'off';
+    if (errors.rerank_base_url || errors.rerank_model) return 'unconfigured';
+  } else {
+    if (!config.llm_base_url.trim() && !config.llm_model.trim()) return 'off';
+    if (errors.llm_base_url || errors.llm_model) return 'unconfigured';
+  }
+  const result = verifications[kind];
+  if (!result) return 'unverified';
+  return result.ok ? 'verified' : 'failed';
+}
+
+function verificationTitle(result?: TestResult) {
+  if (!result) return undefined;
+  const time = new Date(result.checked_at).toLocaleString();
+  return result.ok ? `上次验证成功：${time}` : `验证失败（${time}）：${result.detail || '未返回错误详情'}`;
+}
+
+function chipTitle(
+  kind: ProviderKind,
+  result: TestResult | undefined,
+  status: ProviderReadiness,
+) {
+  if (status === 'unverified') return '已填写配置，尚未测试连接';
+  if (status === 'unconfigured') {
+    return kind === 'embedding' ? 'Embedding 为启动必需项，请前往配置页补全' : '请前往配置页补全配置';
+  }
+  if (status === 'off') {
+    if (kind === 'llm') return '未配置 LLM，问答功能禁用';
+    if (kind === 'rerank') return '未启用 Rerank';
+    return undefined;
+  }
+  return verificationTitle(result);
 }
 
 function Toggle({
@@ -227,7 +319,7 @@ function TestIndicator({ result }: { result?: TestResult }) {
   return (
     <span
       className={`test-indicator ${result.ok ? 'ok' : 'error'}`}
-      title={result.ok ? undefined : result.detail}
+      title={verificationTitle(result)}
       role="status"
     >
       <span className="dot" aria-hidden="true" />
@@ -449,7 +541,8 @@ function App() {
   const [regenerating, setRegenerating] = useState(false);
   const [configError, setConfigError] = useState('');
   const [testing, setTesting] = useState<ProviderKind | ''>('');
-  const [testResults, setTestResults] = useState<Partial<Record<ProviderKind, TestResult>>>({});
+  const [verifications, setVerifications] = useState<Partial<Record<ProviderKind, TestResult>>>({});
+  const [startAnywayPrompt, setStartAnywayPrompt] = useState(false);
   const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
   const [dirty, setDirty] = useState(false);
   const [providerRestartNeeded, setProviderRestartNeeded] = useState(false);
@@ -459,7 +552,6 @@ function App() {
   const [closing, setClosing] = useState(false);
   const [touchedFields, setTouchedFields] = useState<Partial<Record<ValidatedField, boolean>>>({});
   const [logQuery, setLogQuery] = useState('');
-  const testTimers = useRef<Partial<Record<ProviderKind, number>>>({});
   const logRef = useRef<HTMLPreElement>(null);
   const configRef = useRef<AppConfig | null>(null);
   const saveRevRef = useRef(0);
@@ -474,16 +566,27 @@ function App() {
   const showSuccess = (text: string) => toast.success(text);
 
   useEffect(() => {
-    invoke<AppConfig>('load_config')
-      .then((next) => {
+    const load = async () => {
+      try {
+        const next = await invoke<AppConfig>('load_config');
+        let loaded: Partial<Record<ProviderKind, TestResult>> = {};
+        try {
+          loaded = await invoke<Partial<Record<ProviderKind, TestResult>>>('load_verifications', {
+            config: next,
+          });
+        } catch (exc) {
+          showError(`加载验证记录失败：${String(exc)}`);
+        }
         setConfigError('');
         setConfig(next);
-      })
-      .catch((exc) => {
+        setVerifications(loaded);
+      } catch (exc) {
         const text = String(exc);
         setConfigError(text);
         showError(text);
-      });
+      }
+    };
+    void load();
     invoke<string>('get_api_key')
       .then(setApiKey)
       .catch((exc) => showError(String(exc)));
@@ -545,15 +648,6 @@ function App() {
     return () => window.clearTimeout(timer);
   }, [status?.state]);
 
-  useEffect(
-    () => () => {
-      Object.values(testTimers.current).forEach((timer) => {
-        if (timer) window.clearTimeout(timer);
-      });
-    },
-    [],
-  );
-
   useEffect(() => {
     let unlisten: (() => void) | undefined;
     let disposed = false;
@@ -577,23 +671,6 @@ function App() {
     };
   }, []);
 
-  const clearTestTimer = (kind: ProviderKind) => {
-    const timer = testTimers.current[kind];
-    if (timer) {
-      window.clearTimeout(timer);
-      delete testTimers.current[kind];
-    }
-  };
-
-  const setTestResult = (kind: ProviderKind, result: TestResult | null) => {
-    setTestResults((current) => {
-      const next = { ...current };
-      if (result) next[kind] = result;
-      else delete next[kind];
-      return next;
-    });
-  };
-
   const providerOfKey = (key: keyof AppConfig): ProviderKind | null => {
     if (key.startsWith('embedding_')) return 'embedding';
     if (key.startsWith('rerank_')) return 'rerank';
@@ -608,8 +685,13 @@ function App() {
   const update = <K extends keyof AppConfig>(key: K, value: AppConfig[K]) => {
     const kind = providerOfKey(key);
     if (kind) {
-      clearTestTimer(kind);
-      setTestResult(kind, null);
+      setVerifications((current) => {
+        if (!current[kind]) return current;
+        const next = { ...current };
+        delete next[kind];
+        return next;
+      });
+      void invoke('clear_verification', { kind }).catch(() => {});
       saveRevRef.current += 1;
       setDirty(true);
     }
@@ -622,7 +704,7 @@ function App() {
     setDirty(true);
   };
 
-  const start = async () => {
+  const start = async (force = false) => {
     if (!config || startingRef.current) return;
     const errors = validateConfig(config);
     const firstError = Object.values(errors)[0];
@@ -637,6 +719,10 @@ function App() {
         llm_model: true,
       });
       showError(firstError);
+      return;
+    }
+    if (!force && providerReadiness(config, verifications, 'embedding') === 'failed') {
+      setStartAnywayPrompt(true);
       return;
     }
     startingRef.current = true;
@@ -673,26 +759,45 @@ function App() {
 
   const test = async (kind: ProviderKind) => {
     if (!config) return;
-    clearTestTimer(kind);
-    setTestResult(kind, null);
+    const testedConfig = config;
+    const signature = providerSignature(testedConfig, kind);
     setTesting(kind);
+    let ok = false;
+    let detail = '';
     try {
-      await invoke<Record<string, unknown>>('test_provider', { config, kind });
-      setTestResult(kind, { ok: true, detail: '' });
-      testTimers.current[kind] = window.setTimeout(() => {
-        delete testTimers.current[kind];
-        setTestResults((current) => {
-          if (!current[kind]?.ok) return current;
-          const next = { ...current };
-          delete next[kind];
-          return next;
-        });
-      }, 3000);
+      const response = await invoke<{ ok?: boolean; warning?: string | null }>('test_provider', {
+        config: testedConfig,
+        kind,
+      });
+      if (response?.ok === false) {
+        detail = response.warning || '服务自检未通过';
+      } else {
+        ok = true;
+      }
     } catch (exc) {
-      setTestResult(kind, { ok: false, detail: String(exc) });
-    } finally {
-      setTesting('');
+      detail = String(exc);
     }
+    const latest = configRef.current;
+    if (!latest || providerSignature(latest, kind) !== signature) {
+      setTesting('');
+      return;
+    }
+    setVerifications((current) => ({ ...current, [kind]: { ok, detail, checked_at: Date.now() } }));
+    try {
+      const record = await invoke<TestResult>('save_verification', {
+        config: testedConfig,
+        kind,
+        ok,
+        detail,
+      });
+      const after = configRef.current;
+      if (after && providerSignature(after, kind) === signature) {
+        setVerifications((current) => ({ ...current, [kind]: record }));
+      }
+    } catch (exc) {
+      showError(`保存验证结果失败：${String(exc)}`);
+    }
+    setTesting('');
   };
 
   const open = async (target: 'kb' | 'eval' | 'docs') => {
@@ -969,9 +1074,12 @@ function App() {
   const docsUrl = status?.api_base ? `${status.api_base}/docs` : '';
   const hasEndpoints = Boolean(status?.api_base);
   const configErrors = validateConfig(config);
-  const embeddingReady = !configErrors.embedding_base_url && !configErrors.embedding_model;
-  const rerankReady = !configErrors.rerank_base_url && !configErrors.rerank_model;
-  const llmReady = !configErrors.llm_base_url && !configErrors.llm_model;
+  const embeddingStatus = providerReadiness(config, verifications, 'embedding');
+  const rerankStatus = providerReadiness(config, verifications, 'rerank');
+  const llmStatus = providerReadiness(config, verifications, 'llm');
+  const needsAttention = [embeddingStatus, rerankStatus, llmStatus].some(
+    (value) => value === 'unconfigured' || value === 'failed',
+  );
 
   return (
     <div className="shell">
@@ -1017,20 +1125,40 @@ function App() {
 
               <div className="card readiness">
                 <div className="readiness-info">
-                  <span className="readiness-title">配置就绪</span>
-                  <span className={`ready-chip ${embeddingReady ? 'ok' : 'missing'}`}>
-                    Embedding {embeddingReady ? '已配置' : '未配置 · 必需'}
+                  <span className="readiness-title">模型配置</span>
+                  <span
+                    className={`ready-chip ${embeddingStatus}`}
+                    title={chipTitle('embedding', verifications.embedding, embeddingStatus)}
+                  >
+                    Embedding {READINESS_LABEL.embedding[embeddingStatus]}
                   </span>
-                  <span className={`ready-chip ${config.rerank_enabled ? (rerankReady ? 'ok' : 'missing') : 'off'}`}>
-                    Rerank {config.rerank_enabled ? (rerankReady ? '已启用' : '已启用 · 未配置') : '未启用'}
+                  <span
+                    className={`ready-chip ${rerankStatus}`}
+                    title={chipTitle('rerank', verifications.rerank, rerankStatus)}
+                  >
+                    Rerank {READINESS_LABEL.rerank[rerankStatus]}
                   </span>
-                  <span className={`ready-chip ${llmReady ? 'ok' : 'off'}`}>
-                    LLM {llmReady ? '已配置' : '未配置 · 问答禁用'}
+                  <span
+                    className={`ready-chip ${llmStatus}`}
+                    title={chipTitle('llm', verifications.llm, llmStatus)}
+                  >
+                    LLM {READINESS_LABEL.llm[llmStatus]}
                   </span>
                 </div>
-                {!embeddingReady && (
-                  <button type="button" className="action-btn secondary" onClick={() => setPage('config')}>
-                    去配置
+                {needsAttention && (
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    title="去配置"
+                    aria-label="去配置"
+                    onClick={() => setPage('config')}
+                  >
+                    <svg width="15" height="15" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                      <path d="M3.5 6h13M3.5 10h13M3.5 14h13" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+                      <circle cx="7.5" cy="6" r="1.8" fill="currentColor" />
+                      <circle cx="12.5" cy="10" r="1.8" fill="currentColor" />
+                      <circle cx="8.5" cy="14" r="1.8" fill="currentColor" />
+                    </svg>
                   </button>
                 )}
               </div>
@@ -1480,7 +1608,7 @@ function App() {
                   <div className="provider-head">
                     <h3>Embedding <span className="required">启动必需</span></h3>
                     <div className="provider-actions">
-                      <TestIndicator result={testResults.embedding} />
+                      <TestIndicator result={verifications.embedding} />
                       <TestButton
                         kind="embedding"
                         testing={testing}
@@ -1489,7 +1617,7 @@ function App() {
                       />
                     </div>
                   </div>
-                  <TestFailure result={testResults.embedding} onCopy={copyDetail} />
+                  <TestFailure result={verifications.embedding} onCopy={copyDetail} />
                   <div className="fields two">
                     <Field
                       label="Base URL"
@@ -1527,7 +1655,7 @@ function App() {
                       </Toggle>
                     </h3>
                     <div className="provider-actions">
-                      <TestIndicator result={testResults.rerank} />
+                      <TestIndicator result={verifications.rerank} />
                       <TestButton
                         kind="rerank"
                         testing={testing}
@@ -1540,7 +1668,7 @@ function App() {
                       />
                     </div>
                   </div>
-                  <TestFailure result={testResults.rerank} onCopy={copyDetail} />
+                  <TestFailure result={verifications.rerank} onCopy={copyDetail} />
                   <div className={`fields two${config.rerank_enabled ? '' : ' dimmed'}`}>
                     <Field
                       label="Base URL"
@@ -1582,7 +1710,7 @@ function App() {
                   <div className="provider-head">
                     <h3>LLM <span className="optional">未配置时问答禁用</span></h3>
                     <div className="provider-actions">
-                      <TestIndicator result={testResults.llm} />
+                      <TestIndicator result={verifications.llm} />
                       <TestButton
                         kind="llm"
                         testing={testing}
@@ -1591,7 +1719,7 @@ function App() {
                       />
                     </div>
                   </div>
-                  <TestFailure result={testResults.llm} onCopy={copyDetail} />
+                  <TestFailure result={verifications.llm} onCopy={copyDetail} />
                   <div className="fields two">
                     <Field
                       label="Base URL"
@@ -1793,6 +1921,26 @@ function App() {
           onConfirm={stop}
         >
           停止后将中断正在进行的入库、评测等任务，外部客户端也将无法访问服务。确定要停止服务吗？
+        </ConfirmDialog>
+      )}
+      {startAnywayPrompt && (
+        <ConfirmDialog
+          title="Embedding 验证失败"
+          confirmText="仍然启动"
+          cancelText="返回修改"
+          danger
+          onCancel={() => {
+            setStartAnywayPrompt(false);
+            setPage('config');
+          }}
+          onConfirm={() => {
+            setStartAnywayPrompt(false);
+            void start(true);
+          }}
+        >
+          Embedding 最近一次连接测试失败
+          {verifications.embedding?.detail ? `：${verifications.embedding.detail}` : '。'}
+          服务仍可启动，但文档入库与检索可能失败。建议先在配置页修正并重新测试。
         </ConfirmDialog>
       )}
       {closePrompt && (

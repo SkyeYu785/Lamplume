@@ -521,10 +521,11 @@ button.small {
 
 /* Launch page */
 .readiness { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 9px 13px; }
-.readiness .action-btn { flex: none; }
-.readiness-info { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.readiness .icon-btn { flex: none; }
+.readiness-info { display: flex; align-items: center; flex-wrap: nowrap; gap: 6px; min-width: 0; }
 .readiness-title { margin-right: 2px; font-size: var(--fs-sm); font-weight: 600; color: var(--text-2); white-space: nowrap; }
 .ready-chip {
+  flex: none;
   display: inline-flex;
   align-items: center;
   height: 22px;
@@ -535,8 +536,10 @@ button.small {
   border-radius: 999px;
   white-space: nowrap;
 }
-.ready-chip.ok { color: var(--success); background: var(--success-bg); border-color: var(--success-border); }
-.ready-chip.missing { color: var(--danger-text); background: var(--danger-bg); border-color: var(--danger-border); }
+.ready-chip.verified { color: var(--success); background: var(--success-bg); border-color: var(--success-border); }
+.ready-chip.unverified { color: var(--warn); background: var(--warn-bg); border-color: var(--warn-border); }
+.ready-chip.unconfigured,
+.ready-chip.failed { color: var(--danger-text); background: var(--danger-bg); border-color: var(--danger-border); }
 .ready-chip.off { color: var(--text-3); background: var(--neutral-bg); border-color: var(--border); }
 
 .launch-card { display: flex; align-items: center; justify-content: space-between; gap: 14px; }

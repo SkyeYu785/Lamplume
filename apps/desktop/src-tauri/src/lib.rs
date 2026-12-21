@@ -12,7 +12,7 @@ use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, RunEvent, State};
 
-use config::AppConfig;
+use config::{AppConfig, VerificationRecord, VerificationStore};
 use secrets::{TARGET_API_KEY, TARGET_EMBEDDING, TARGET_LLM, TARGET_RERANK};
 use service::{ServiceManager, ServiceSnapshot};
 
@@ -109,6 +109,79 @@ fn default_data_dir(app: AppHandle) -> Result<String, String> {
 #[tauri::command]
 fn save_config(app: AppHandle, config: AppConfig) -> Result<(), String> {
     persist_config(&app, &config)
+}
+
+fn verification_path(app: &AppHandle) -> Result<PathBuf, String> {
+    app.path()
+        .app_config_dir()
+        .map(|dir| dir.join("verifications.json"))
+        .map_err(|exc| format!("无法确定配置目录：{exc}"))
+}
+
+fn read_verifications(app: &AppHandle) -> Result<VerificationStore, String> {
+    let path = verification_path(app)?;
+    match fs::read_to_string(&path) {
+        // Verification results are derived cache; a malformed file should not block testing.
+        Ok(raw) => Ok(serde_json::from_str::<VerificationStore>(&raw).unwrap_or_default()),
+        Err(exc) if exc.kind() == std::io::ErrorKind::NotFound => {
+            Ok(VerificationStore::default())
+        }
+        Err(exc) => Err(format!("无法读取验证记录：{exc}")),
+    }
+}
+
+fn write_verifications(app: &AppHandle, store: &VerificationStore) -> Result<(), String> {
+    let path = verification_path(app)?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|exc| format!("无法创建配置目录：{exc}"))?;
+    }
+    let body = serde_json::to_string_pretty(store).map_err(|exc| exc.to_string())?;
+    fs::write(&path, body).map_err(|exc| format!("无法保存验证记录：{exc}"))
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+#[tauri::command]
+fn load_verifications(app: AppHandle, config: AppConfig) -> Result<VerificationStore, String> {
+    let mut store = read_verifications(&app)?;
+    store.retain_matching(&config);
+    Ok(store)
+}
+
+#[tauri::command]
+fn save_verification(
+    app: AppHandle,
+    config: AppConfig,
+    kind: String,
+    ok: bool,
+    detail: String,
+) -> Result<VerificationRecord, String> {
+    let record = VerificationRecord {
+        fingerprint: config.provider_fingerprint(&kind)?,
+        ok,
+        detail,
+        checked_at: now_ms(),
+    };
+    let mut store = read_verifications(&app)?;
+    store.set(&kind, Some(record.clone()))?;
+    write_verifications(&app, &store)?;
+    Ok(record)
+}
+
+#[tauri::command]
+fn clear_verification(app: AppHandle, kind: String) -> Result<(), String> {
+    let mut store = read_verifications(&app)?;
+    let had_record = store.get(&kind).is_some();
+    store.set(&kind, None)?;
+    if !had_record {
+        return Ok(());
+    }
+    write_verifications(&app, &store)
 }
 
 fn ensure_api_key() -> Result<String, String> {
@@ -269,6 +342,9 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             load_config,
             save_config,
+            load_verifications,
+            save_verification,
+            clear_verification,
             get_api_key,
             regenerate_api_key,
             start_service,

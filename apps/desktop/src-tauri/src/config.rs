@@ -47,7 +47,87 @@ impl Default for AppConfig {
     }
 }
 
+/// Result of the last connectivity test, tied to the exact provider settings.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct VerificationRecord {
+    pub fingerprint: String,
+    pub ok: bool,
+    pub detail: String,
+    pub checked_at: u64,
+}
+
+/// Persisted connectivity results stored in ``verifications.json``.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VerificationStore {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub embedding: Option<VerificationRecord>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rerank: Option<VerificationRecord>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub llm: Option<VerificationRecord>,
+}
+
+impl VerificationStore {
+    pub fn get(&self, kind: &str) -> Option<&VerificationRecord> {
+        match kind {
+            "embedding" => self.embedding.as_ref(),
+            "rerank" => self.rerank.as_ref(),
+            "llm" => self.llm.as_ref(),
+            _ => None,
+        }
+    }
+
+    pub fn set(&mut self, kind: &str, record: Option<VerificationRecord>) -> Result<(), String> {
+        match kind {
+            "embedding" => self.embedding = record,
+            "rerank" => self.rerank = record,
+            "llm" => self.llm = record,
+            _ => return Err(format!("未知的模型类型：{kind}")),
+        }
+        Ok(())
+    }
+
+    /// Drop records whose fingerprint no longer matches the current config.
+    pub fn retain_matching(&mut self, config: &AppConfig) {
+        for kind in ["embedding", "rerank", "llm"] {
+            let matches = match (self.get(kind), config.provider_fingerprint(kind)) {
+                (Some(record), Ok(fingerprint)) => record.fingerprint == fingerprint,
+                _ => false,
+            };
+            if !matches {
+                let _ = self.set(kind, None);
+            }
+        }
+    }
+}
+
 impl AppConfig {
+    /// Stable fingerprint of the settings that affect a provider's connectivity.
+    pub fn provider_fingerprint(&self, kind: &str) -> Result<String, String> {
+        let fields: Vec<&str> = match kind {
+            "embedding" => vec![
+                self.embedding_base_url.trim(),
+                self.embedding_model.trim(),
+                self.embedding_api_key.trim(),
+            ],
+            "rerank" => vec![
+                if self.rerank_enabled { "1" } else { "0" },
+                self.rerank_base_url.trim(),
+                self.rerank_path.trim(),
+                self.rerank_model.trim(),
+                self.rerank_api_key.trim(),
+            ],
+            "llm" => vec![
+                self.llm_base_url.trim(),
+                self.llm_model.trim(),
+                self.llm_api_key.trim(),
+            ],
+            _ => return Err(format!("未知的模型类型：{kind}")),
+        };
+        Ok(fingerprint_fields(&fields))
+    }
+
     /// Copy safe to serialize into ``config.json`` (API keys removed).
     pub fn without_secrets(&self) -> Self {
         let mut copy = self.clone();
@@ -81,9 +161,22 @@ impl AppConfig {
     }
 }
 
+fn fingerprint_fields(fields: &[&str]) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for field in fields {
+        for byte in field.as_bytes() {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        hash ^= 0xff;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
 #[cfg(test)]
 mod tests {
-    use super::AppConfig;
+    use super::{AppConfig, VerificationRecord, VerificationStore};
 
     #[test]
     fn without_secrets_removes_all_api_keys() {
@@ -114,5 +207,50 @@ mod tests {
         config.embedding_base_url = "http://127.0.0.1:11434/v1".into();
         config.embedding_model = "bge-m3".into();
         assert!(config.validate().is_ok());
+    }
+
+    #[test]
+    fn verification_fingerprint_tracks_provider_fields() {
+        let config = AppConfig {
+            embedding_base_url: "http://127.0.0.1:11434/v1".into(),
+            embedding_model: "bge-m3".into(),
+            ..AppConfig::default()
+        };
+        let first = config.provider_fingerprint("embedding").unwrap();
+        let mut changed = config.clone();
+        changed.embedding_base_url = "http://127.0.0.1:9999/v1".into();
+        assert_ne!(first, changed.provider_fingerprint("embedding").unwrap());
+
+        let rerank_off = config.provider_fingerprint("rerank").unwrap();
+        let mut rerank_on = config.clone();
+        rerank_on.rerank_enabled = true;
+        assert_ne!(rerank_off, rerank_on.provider_fingerprint("rerank").unwrap());
+    }
+
+    #[test]
+    fn verification_store_drops_records_for_changed_config() {
+        let config = AppConfig {
+            embedding_base_url: "http://127.0.0.1:11434/v1".into(),
+            embedding_model: "bge-m3".into(),
+            ..AppConfig::default()
+        };
+        let record = || VerificationRecord {
+            fingerprint: config.provider_fingerprint("embedding").unwrap(),
+            ok: true,
+            detail: String::new(),
+            checked_at: 1,
+        };
+
+        let mut store = VerificationStore {
+            embedding: Some(record()),
+            ..VerificationStore::default()
+        };
+        store.retain_matching(&config);
+        assert!(store.embedding.is_some());
+
+        let mut changed = config.clone();
+        changed.embedding_model = "other".into();
+        store.retain_matching(&changed);
+        assert!(store.embedding.is_none());
     }
 }
