@@ -8,8 +8,6 @@ import type {
   DocumentOut,
   Health,
   KnowledgeBase,
-  RetrievalMode,
-  RetrieveResponse,
 } from '@shared/types';
 import {
   EmptyState,
@@ -41,9 +39,9 @@ function isDocFailed(doc: DocumentOut): boolean {
   return doc.status === 'failed' || (doc.status === 'indexed' && Boolean(doc.error));
 }
 
-type KbTab = 'docs' | 'search' | 'chat';
+type KbTab = 'docs' | 'chat';
 
-const KB_TABS: KbTab[] = ['docs', 'search', 'chat'];
+const KB_TABS: KbTab[] = ['docs', 'chat'];
 
 type KbHashState = { tab?: KbTab; kb?: string; conv?: string };
 
@@ -324,11 +322,6 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
     loading: boolean;
     focusId: string | null;
   } | null>(null);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [searchMode, setSearchMode] = useState<RetrievalMode>('hybrid');
-  const [searchTopK, setSearchTopK] = useState('5');
-  const [searchResult, setSearchResult] = useState<RetrieveResponse | null>(null);
-  const [searching, setSearching] = useState(false);
   const [docQuery, setDocQuery] = useState('');
   const [docStatus, setDocStatus] = useState<DocStatusFilter>('all');
   const [selectedDocIds, setSelectedDocIds] = useState<Set<string>>(() => new Set());
@@ -409,9 +402,6 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
 
   useEffect(() => {
     setDocs([]);
-    setSearchResult(null);
-    setSearchQuery('');
-    setSearching(false);
     setDocQuery('');
     setDocStatus('all');
     setSelectedDocIds(new Set());
@@ -841,28 +831,6 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
     }
   };
 
-  const submitSearch = async (event: FormEvent) => {
-    event.preventDefault();
-    if (!kbHasDocs) {
-      toast('请先上传并解析文档后再检索', 'warn');
-      return;
-    }
-    const query = searchQuery.trim();
-    if (!query || !kbId) return;
-    setSearching(true);
-    try {
-      const result = await api<RetrieveResponse>('/retrieve', {
-        method: 'POST',
-        json: { kb_id: kbId, query, top_k: Number(searchTopK), mode: searchMode },
-      });
-      setSearchResult(result);
-    } catch (error) {
-      toast(error instanceof Error ? error.message : String(error), 'err');
-    } finally {
-      setSearching(false);
-    }
-  };
-
   if (loading) {
     return (
       <div className="card">
@@ -1073,15 +1041,6 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                   onClick={() => setTab('docs')}
                 >
                   文档管理
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={tab === 'search'}
-                  className={tab === 'search' ? 'active' : ''}
-                  onClick={() => setTab('search')}
-                >
-                  检索测试
                 </button>
                 <button
                   type="button"
@@ -1376,149 +1335,6 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                     </div>
                   </div>
                 </>
-              ) : null}
-
-              {tab === 'search' ? (
-                <div className="card section">
-                  <div className="section-head">
-                    <h3>检索测试</h3>
-                    <span className="muted">直接调用 /v1/retrieve，不依赖 LLM</span>
-                  </div>
-                  {!kbHasDocs ? (
-                    <div className="kb-guide">
-                      <span>当前知识库还没有可检索的文档，请先上传并等待解析完成。</span>
-                      <button
-                        type="button"
-                        className="btn sm primary"
-                        onClick={() => setTab('docs')}
-                      >
-                        去上传文档
-                      </button>
-                    </div>
-                  ) : null}
-                  <form className="inline-form" onSubmit={submitSearch}>
-                    <div className="grow field" style={{ margin: 0 }}>
-                      <input
-                        type="search"
-                        value={searchQuery}
-                        onChange={(event) => setSearchQuery(event.target.value)}
-                        placeholder={
-                          kbHasDocs
-                            ? '输入问题，例如：E-201 设备的最大工作压力是多少？'
-                            : '请先上传文档'
-                        }
-                        autoComplete="off"
-                        disabled={!kbHasDocs}
-                      />
-                    </div>
-                    <Select
-                      value={searchMode}
-                      onChange={(value) => setSearchMode(value as RetrievalMode)}
-                      options={[
-                        { value: 'hybrid', label: '混合检索' },
-                        { value: 'vector', label: '向量检索' },
-                        { value: 'keyword', label: '关键词检索' },
-                      ]}
-                      title="检索模式"
-                      disabled={!kbHasDocs}
-                    />
-                    <Select
-                      value={searchTopK}
-                      onChange={setSearchTopK}
-                      options={[
-                        { value: '3', label: 'Top 3' },
-                        { value: '5', label: 'Top 5' },
-                        { value: '10', label: 'Top 10' },
-                      ]}
-                      title="返回条数"
-                      disabled={!kbHasDocs}
-                    />
-                    <button
-                      type="submit"
-                      className="btn primary"
-                      disabled={searching || !kbHasDocs}
-                    >
-                      {searching ? '检索中…' : '检索'}
-                    </button>
-                  </form>
-
-                  <div className="search-body">
-                    {!kbHasDocs ? (
-                      <p className="faint">上传文档并等待解析完成后，可在这里测试检索效果。</p>
-                    ) : null}
-                    {kbHasDocs && searching ? <p className="faint">检索中…</p> : null}
-                    {kbHasDocs && !searching && !searchResult ? (
-                      <p className="faint">输入问题测试当前知识库的检索效果。</p>
-                    ) : null}
-                    {kbHasDocs && searchResult && !searchResult.hits.length && !searching ? (
-                      <p className="faint">
-                        没有检索到相关内容
-                        {searchResult.dropped ? `（已过滤 ${searchResult.dropped} 条低分结果）` : ''}
-                        ，可以换个说法，或调低 min_score。
-                      </p>
-                    ) : null}
-                    {kbHasDocs && searchResult && searchResult.hits.length ? (
-                      <>
-                        <div className="row faint" style={{ fontSize: 12 }}>
-                          <span>召回 {searchResult.recalled ?? searchResult.hits.length} 条</span>
-                          {searchResult.dropped ? (
-                            <>
-                              <span>·</span>
-                              <span>过滤 {searchResult.dropped} 条</span>
-                            </>
-                          ) : null}
-                          <span>·</span>
-                          <span>返回 {searchResult.returned ?? searchResult.hits.length} 条</span>
-                          <span>·</span>
-                          <span>知识库共 {searchResult.total_chunks} 个分块</span>
-                          <span>·</span>
-                          <span>{searchResult.latency_ms.toFixed(1)} ms</span>
-                          {searchResult.rerank_applied ? (
-                            <>
-                              <span>·</span>
-                              <span>已重排</span>
-                            </>
-                          ) : null}
-                        </div>
-                        {searchResult.rerank_warning ? (
-                          <div className="notice">
-                            rerank 未生效，已回退到混合检索：{searchResult.rerank_warning}
-                          </div>
-                        ) : null}
-                        {searchResult.hits.map((hit, index) => {
-                          const score =
-                            typeof hit.scores?.rerank === 'number' ? hit.scores.rerank : hit.score;
-                          return (
-                            <div className="hit" key={hit.chunk_id}>
-                              <div className="hit-head">
-                                <span className="hit-rank">#{index + 1}</span>
-                                <span className="hit-doc">{hit.doc_name}</span>
-                                {hit.page ? <span className="pill">第 {hit.page} 页</span> : null}
-                                {hit.tokens ? <span className="pill">{hit.tokens} tokens</span> : null}
-                                <span className="hit-score">{Number(score).toFixed(3)}</span>
-                              </div>
-                              <div className="hit-text">{hit.text}</div>
-                              {hit.context ? (
-                                <details className="hit-context">
-                                  <summary>父块上下文</summary>
-                                  <div className="hit-text">{hit.context}</div>
-                                </details>
-                              ) : null}
-                              <div className="hit-scores">
-                                vector {(hit.scores?.vector ?? 0).toFixed(3)} · keyword{' '}
-                                {(hit.scores?.keyword ?? 0).toFixed(2)}
-                                {typeof hit.scores?.rerank === 'number'
-                                  ? ` · rerank ${hit.scores.rerank.toFixed(3)}`
-                                  : ''}{' '}
-                                · {searchResult.filter_score || 'fused'} 过滤
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </>
-                    ) : null}
-                  </div>
-                </div>
               ) : null}
 
               {chatMounted ? (
