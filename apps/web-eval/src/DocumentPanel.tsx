@@ -200,14 +200,25 @@ export default function DocumentPanel({
     loading: boolean;
   } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const kbIdRef = useRef(kb.id);
+
+  useEffect(() => {
+    kbIdRef.current = kb.id;
+    return () => {
+      kbIdRef.current = '';
+    };
+  }, [kb.id]);
 
   const loadDocs = useCallback(async (): Promise<DocumentOut[]> => {
+    const targetKbId = kb.id;
     try {
-      const items = await api<DocumentOut[]>(`/knowledge-bases/${kb.id}/documents`);
-      setDocs(items);
+      const items = await api<DocumentOut[]>(`/knowledge-bases/${targetKbId}/documents`);
+      if (kbIdRef.current === targetKbId) setDocs(items);
       return items;
     } catch (error) {
-      toast(error instanceof Error ? error.message : String(error), 'err');
+      if (kbIdRef.current === targetKbId) {
+        toast(error instanceof Error ? error.message : String(error), 'err');
+      }
       return [];
     }
   }, [kb.id, toast]);
@@ -251,9 +262,11 @@ export default function DocumentPanel({
 
   useEffect(() => {
     if (!hasBusyDocs && !pollBoost) return;
+    const targetKbId = kb.id;
     const timer = window.setInterval(async () => {
       try {
-        const items = await api<DocumentOut[]>(`/knowledge-bases/${kb.id}/documents`);
+        const items = await api<DocumentOut[]>(`/knowledge-bases/${targetKbId}/documents`);
+        if (kbIdRef.current !== targetKbId) return;
         setDocs(items);
         onChanged();
       } catch {
@@ -266,6 +279,7 @@ export default function DocumentPanel({
   const uploadFiles = async (files: FileList | File[] | null) => {
     const list = [...(files || [])];
     if (!list.length) return;
+    const targetKbId = kb.id;
     const form = new FormData();
     list.forEach((file) => form.append('files', file));
     setUploading(true);
@@ -273,7 +287,8 @@ export default function DocumentPanel({
       const result = await api<{
         accepted: DocumentOut[];
         rejected: { name: string; reason: string }[];
-      }>(`/knowledge-bases/${kb.id}/documents`, { method: 'POST', form });
+      }>(`/knowledge-bases/${targetKbId}/documents`, { method: 'POST', form });
+      if (kbIdRef.current !== targetKbId) return;
       if (result.rejected?.length) {
         const reasons = result.rejected.map((item) => `${item.name}（${item.reason}）`).join('；');
         toast(`已跳过 ${result.rejected.length} 个文件：${reasons}`, 'warn');
@@ -282,79 +297,98 @@ export default function DocumentPanel({
         toast(`已接收 ${result.accepted.length} 个文件，正在解析并生成评测集`, 'ok');
       }
       await loadDocs();
+      if (kbIdRef.current !== targetKbId) return;
       setPollBoost((value) => value + 1);
       onChanged();
     } catch (error) {
-      toast(error instanceof Error ? error.message : String(error), 'err');
+      if (kbIdRef.current === targetKbId) {
+        toast(error instanceof Error ? error.message : String(error), 'err');
+      }
     } finally {
       setUploading(false);
     }
   };
 
   const openChunks = async (doc: DocumentOut, offset: number) => {
+    const targetKbId = kb.id;
     setChunkModal({ doc, offset, page: null, loading: true });
     try {
       const page = await api<ChunkPage>(`/documents/${doc.id}/chunks?offset=${offset}&limit=20`);
+      if (kbIdRef.current !== targetKbId) return;
       setChunkModal((current) =>
         current && current.doc.id === doc.id ? { ...current, page, loading: false } : current,
       );
     } catch (error) {
+      if (kbIdRef.current !== targetKbId) return;
       setChunkModal(null);
       toast(error instanceof Error ? error.message : String(error), 'err');
     }
   };
 
   const reindexDocument = async (doc: DocumentOut) => {
+    const targetKbId = kb.id;
     const ok = await confirm({
       title: '重新解析文档',
       message: `确定重新解析「${doc.name}」吗？会重新解析、分块、写入向量，并重建该文档的自动评测集。`,
       confirmText: '开始重解析',
       danger: false,
     });
-    if (!ok) return;
+    if (!ok || kbIdRef.current !== targetKbId) return;
     try {
       await api(`/documents/${doc.id}/reindex`, { method: 'POST' });
+      if (kbIdRef.current !== targetKbId) return;
       toast('已开始重新解析', 'ok');
       setPollBoost((value) => value + 1);
       await loadDocs();
-      onChanged();
+      if (kbIdRef.current === targetKbId) onChanged();
     } catch (error) {
-      toast(error instanceof Error ? error.message : String(error), 'err');
+      if (kbIdRef.current === targetKbId) {
+        toast(error instanceof Error ? error.message : String(error), 'err');
+      }
     }
   };
 
   const regenerateEval = async (doc: DocumentOut) => {
+    const targetKbId = kb.id;
     const ok = await confirm({
       title: '重新生成评测集',
       message: `确定基于「${doc.name}」的当前分块重新生成评测集吗？需要调用 LLM，已有的自动评测集会被替换。`,
       confirmText: '开始生成',
       danger: false,
     });
-    if (!ok) return;
+    if (!ok || kbIdRef.current !== targetKbId) return;
     try {
       await api(`/documents/${doc.id}/eval-dataset`, { method: 'POST' });
+      if (kbIdRef.current !== targetKbId) return;
       toast('正在重新生成评测集', 'ok');
       setPollBoost((value) => value + 1);
       await loadDocs();
-      onChanged();
+      if (kbIdRef.current === targetKbId) onChanged();
     } catch (error) {
-      toast(error instanceof Error ? error.message : String(error), 'err');
+      if (kbIdRef.current === targetKbId) {
+        toast(error instanceof Error ? error.message : String(error), 'err');
+      }
     }
   };
 
   const deleteDocument = async (doc: DocumentOut) => {
+    const targetKbId = kb.id;
     const ok = await confirm({
       title: '删除文档',
       message: `确定删除「${doc.name}」及其分块、向量和自动评测集吗？`,
     });
-    if (!ok) return;
+    if (!ok || kbIdRef.current !== targetKbId) return;
     try {
       await api(`/documents/${doc.id}`, { method: 'DELETE' });
+      if (kbIdRef.current !== targetKbId) return;
       await loadDocs();
+      if (kbIdRef.current !== targetKbId) return;
       onChanged();
       toast('文档已删除', 'ok');
     } catch (error) {
-      toast(error instanceof Error ? error.message : String(error), 'err');
+      if (kbIdRef.current === targetKbId) {
+        toast(error instanceof Error ? error.message : String(error), 'err');
+      }
     }
   };
 

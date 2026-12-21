@@ -1138,7 +1138,13 @@ export default function EvalPage({ config, health }: { config: Config; health: H
                 </div>
               </div>
 
-              <DocumentPanel kb={kb} config={config} health={health} onChanged={handleDocsChanged} />
+              <DocumentPanel
+                key={kb.id}
+                kb={kb}
+                config={config}
+                health={health}
+                onChanged={handleDocsChanged}
+              />
 
               <div className="card section">
                 <div className="section-head">
