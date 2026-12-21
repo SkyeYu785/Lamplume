@@ -4,6 +4,7 @@ KB vector rebuild and persistent multi-turn conversations.
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -529,3 +530,70 @@ def test_conversation_llm_failure_persists_nothing_and_kb_cascade(client, kb, mo
     assert db.query_one(
         "SELECT COUNT(*) AS n FROM messages WHERE conversation_id = ?", (other,)
     )["n"] == 0
+
+
+class StreamConversationLLM:
+    model = "fake-stream-llm"
+
+    def __init__(self, answer: str) -> None:
+        self.answer = answer
+        self.stream_calls = 0
+
+    async def async_chat_stream(self, messages, **kwargs):
+        self.stream_calls += 1
+        midpoint = max(1, len(self.answer) // 2)
+        yield self.answer[:midpoint]
+        yield self.answer[midpoint:]
+
+
+def _sse_events(response) -> list[dict]:
+    events: list[dict] = []
+    for line in response.text.splitlines():
+        if line.startswith("data: "):
+            events.append(json.loads(line[6:]))
+    return events
+
+
+def test_conversation_regenerate_replaces_last_answer(client, kb, monkeypatch):
+    upload(client, kb["id"], "E-201.md", SAMPLE)
+    fake = StreamConversationLLM("E-201 的最大工作压力是 0.8MPa [1]。")
+    monkeypatch.setattr("lamplume.services.conversation.get_llm", lambda: fake)
+    monkeypatch.setattr("lamplume.services.answer.get_llm", lambda: fake)
+
+    conv_id = client.post("/v1/conversations", json={"kb_id": kb["id"]}).json()["id"]
+    empty = client.post(f"/v1/conversations/{conv_id}/regenerate/stream")
+    assert empty.status_code == 400
+    missing = client.post("/v1/conversations/missing/regenerate/stream")
+    assert missing.status_code == 404
+
+    first = client.post(
+        f"/v1/conversations/{conv_id}/messages/stream",
+        json={"content": "E-201 最大工作压力是多少？"},
+    )
+    assert first.status_code == 200, first.text
+    first_final = _sse_events(first)[-1]
+    assert first_final["type"] == "final"
+    first_assistant = first_final["assistant_message"]
+    first_user = first_final["user_message"]
+    assert "0.8MPa" in first_assistant["content"]
+    assert first_assistant["meta"]["citations"]
+    assert len(client.get(f"/v1/conversations/{conv_id}").json()["messages"]) == 2
+
+    fake.answer = "重新生成：E-201 的最大工作压力为 0.8MPa [1]。"
+    again = client.post(f"/v1/conversations/{conv_id}/regenerate/stream")
+    assert again.status_code == 200, again.text
+    events = _sse_events(again)
+    assert any(event.get("type") == "delta" for event in events)
+    regenerated = events[-1]
+    assert regenerated["type"] == "final"
+    assert regenerated["assistant_message"]["id"] == first_assistant["id"]
+    assert regenerated["assistant_message"]["seq"] == first_assistant["seq"]
+    assert regenerated["assistant_message"]["content"].startswith("重新生成：")
+    assert regenerated["assistant_message"]["meta"]["citations"]
+    assert regenerated["user_message"]["id"] == first_user["id"]
+    assert regenerated["conversation"]["message_count"] == 2
+    assert fake.stream_calls == 2
+
+    detail = client.get(f"/v1/conversations/{conv_id}").json()
+    assert [message["role"] for message in detail["messages"]] == ["user", "assistant"]
+    assert detail["messages"][1]["content"].startswith("重新生成：")

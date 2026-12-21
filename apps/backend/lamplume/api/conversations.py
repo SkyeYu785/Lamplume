@@ -31,6 +31,20 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/conversations", tags=["conversations"])
 
 
+def _stream_event(event: dict) -> dict:
+    """Serialize persisted rows in a final SSE event like the non-stream API."""
+    if event.get("type") != "final":
+        return event
+    payload = dict(event)
+    if isinstance(event.get("conversation"), dict):
+        payload["conversation"] = conversation_payload(event["conversation"])
+    if isinstance(event.get("user_message"), dict):
+        payload["user_message"] = message_payload(event["user_message"])
+    if isinstance(event.get("assistant_message"), dict):
+        payload["assistant_message"] = message_payload(event["assistant_message"])
+    return payload
+
+
 @router.get("", response_model=list[ConversationOut])
 def list_conversations(kb_id: str | None = None) -> list[dict]:
     if kb_id:
@@ -101,7 +115,7 @@ async def stream_message(conversation_id: str, payload: MessageCreate) -> Stream
     async def event_stream():
         try:
             async for event in conversation_service.send_message_stream(conversation_id, payload):
-                yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+                yield f"data: {json.dumps(_stream_event(event), ensure_ascii=False)}\n\n"
         except LLMUnavailable as exc:
             yield f"data: {json.dumps({'type': 'error', 'status': 503, 'message': str(exc)}, ensure_ascii=False)}\n\n"
         except retrieval.IndexMismatch as exc:
@@ -109,6 +123,35 @@ async def stream_message(conversation_id: str, payload: MessageCreate) -> Stream
         except Exception as exc:  # noqa: BLE001 - keep the event stream well-formed
             logger.exception("stream answer failed")
             yield f"data: {json.dumps({'type': 'error', 'status': 500, 'message': f'回答生成失败：{exc}'}, ensure_ascii=False)}\n\n"
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@router.post("/{conversation_id}/regenerate/stream")
+async def regenerate_stream(conversation_id: str) -> StreamingResponse:
+    if conversation_service.get_conversation(conversation_id) is None:
+        raise HTTPException(status_code=404, detail="会话不存在")
+    if not conversation_service.can_regenerate(conversation_id):
+        raise HTTPException(status_code=400, detail="没有可重新生成的回答")
+
+    async def event_stream():
+        try:
+            async for event in conversation_service.regenerate_last_stream(conversation_id):
+                yield f"data: {json.dumps(_stream_event(event), ensure_ascii=False)}\n\n"
+        except LLMUnavailable as exc:
+            yield f"data: {json.dumps({'type': 'error', 'status': 503, 'message': str(exc)}, ensure_ascii=False)}\n\n"
+        except retrieval.IndexMismatch as exc:
+            yield f"data: {json.dumps({'type': 'error', 'status': 409, 'message': str(exc)}, ensure_ascii=False)}\n\n"
+        except Exception as exc:  # noqa: BLE001 - keep the event stream well-formed
+            logger.exception("regenerate answer failed")
+            yield f"data: {json.dumps({'type': 'error', 'status': 500, 'message': f'重新生成失败：{exc}'}, ensure_ascii=False)}\n\n"
 
     return StreamingResponse(
         event_stream(),

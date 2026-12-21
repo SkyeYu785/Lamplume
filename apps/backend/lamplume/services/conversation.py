@@ -174,14 +174,8 @@ def list_messages(conversation_id: str) -> list[dict[str, Any]]:
     )
 
 
-def _persist_turn(
-    conversation: dict[str, Any],
-    content: str,
-    query_used: str,
-    result: dict[str, Any],
-) -> dict[str, Any]:
-    conversation_id = conversation["id"]
-    meta = {
+def _assistant_meta(content: str, query_used: str, result: dict[str, Any]) -> dict[str, Any]:
+    return {
         "query_used": query_used,
         "rewritten": query_used != content,
         "citations": result.get("citations", []),
@@ -194,6 +188,16 @@ def _persist_turn(
         "llm_latency_ms": result.get("llm_latency_ms", 0),
         "latency_ms": result.get("latency_ms", 0),
     }
+
+
+def _persist_turn(
+    conversation: dict[str, Any],
+    content: str,
+    query_used: str,
+    result: dict[str, Any],
+) -> dict[str, Any]:
+    conversation_id = conversation["id"]
+    meta = _assistant_meta(content, query_used, result)
     timestamp = db.now()
     user_id = uuid.uuid4().hex
     assistant_id = uuid.uuid4().hex
@@ -239,6 +243,105 @@ def _persist_turn(
         "user_message": db.query_one("SELECT * FROM messages WHERE id = ?", (user_id,)),
         "assistant_message": db.query_one("SELECT * FROM messages WHERE id = ?", (assistant_id,)),
     }
+
+
+def _last_regenerable_turn(
+    messages: list[dict[str, Any]],
+) -> tuple[int, dict[str, Any], dict[str, Any]] | None:
+    """Find the latest assistant answer and the user question it answers."""
+    for assistant_index in range(len(messages) - 1, -1, -1):
+        if messages[assistant_index]["role"] != "assistant":
+            continue
+        for user_index in range(assistant_index - 1, -1, -1):
+            if messages[user_index]["role"] == "user":
+                return user_index, messages[user_index], messages[assistant_index]
+        return None
+    return None
+
+
+def can_regenerate(conversation_id: str) -> bool:
+    if get_conversation(conversation_id) is None:
+        return False
+    return _last_regenerable_turn(list_messages(conversation_id)) is not None
+
+
+def _replace_assistant_answer(
+    conversation_id: str,
+    user_message: dict[str, Any],
+    assistant_message: dict[str, Any],
+    query_used: str,
+    result: dict[str, Any],
+) -> dict[str, Any]:
+    timestamp = db.now()
+    meta = _assistant_meta(str(user_message["content"] or ""), query_used, result)
+    with db.transaction() as conn:
+        conn.execute(
+            "UPDATE messages SET meta = ? WHERE id = ?",
+            (json.dumps({"query_used": query_used}, ensure_ascii=False), user_message["id"]),
+        )
+        conn.execute(
+            "UPDATE messages SET content = ?, meta = ?, created_at = ? WHERE id = ?",
+            (
+                str(result.get("answer") or ""),
+                json.dumps(meta, ensure_ascii=False),
+                timestamp,
+                assistant_message["id"],
+            ),
+        )
+        conn.execute(
+            "UPDATE conversations SET updated_at = ? WHERE id = ?",
+            (timestamp, conversation_id),
+        )
+
+    return {
+        "conversation": get_conversation(conversation_id),
+        "user_message": db.query_one("SELECT * FROM messages WHERE id = ?", (user_message["id"],)),
+        "assistant_message": db.query_one(
+            "SELECT * FROM messages WHERE id = ?", (assistant_message["id"],)
+        ),
+    }
+
+
+async def regenerate_last_stream(conversation_id: str) -> AsyncIterator[dict[str, Any]]:
+    """Re-answer the latest user question and replace its assistant message in place."""
+    conversation = get_conversation(conversation_id)
+    if conversation is None:
+        return
+    messages = list_messages(conversation_id)
+    found = _last_regenerable_turn(messages)
+    if found is None:
+        return
+    user_index, user_message, assistant_message = found
+    history = messages[:user_index]
+    content = str(user_message["content"] or "")
+    payload = MessageCreate(content=content)
+    query_used = content
+    if history:
+        yield {"type": "status", "stage": "rewriting"}
+        query_used = await rewrite_query_async(content, history)
+
+    final_result: dict[str, Any] | None = None
+    async for event in answer_question_stream(
+        conversation["kb_id"],
+        content,
+        top_k=payload.top_k,
+        mode=payload.mode,
+        min_score=payload.min_score,
+        relative_cutoff=payload.relative_cutoff,
+        retrieval_query=query_used,
+        history=history,
+    ):
+        if event.get("type") == "final":
+            final_result = event.get("result")
+        else:
+            yield event
+
+    if final_result is None:
+        raise RuntimeError("答案生成未返回结果")
+    saved = _replace_assistant_answer(
+        conversation_id, user_message, assistant_message, query_used, final_result
+    )
+    yield {"type": "final", "result": final_result, **saved}
 
 
 def send_message(conversation_id: str, payload: MessageCreate) -> dict[str, Any] | None:
