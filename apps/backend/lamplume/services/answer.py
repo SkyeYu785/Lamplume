@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import time
 import uuid
@@ -17,10 +18,19 @@ REFUSAL_MARKERS = (
     "无法回答",
     "资料不足",
     "没有找到",
+    "找不到",
+    "无法找到",
     "未提供",
     "无法确定",
     "没有相关信息",
     "无法从资料",
+    "未出现",
+    "未提及",
+    "未提到",
+    "没有提及",
+    "没有提到",
+    "未包含",
+    "不包含",
 )
 
 SYSTEM_PROMPT = """你是企业知识库问答助手。只能依据用户提供的【资料】回答，禁止使用资料之外的知识。
@@ -36,13 +46,15 @@ SYSTEM_PROMPT = """你是企业知识库问答助手。只能依据用户提供�
 REFUSAL_ANSWER = "根据现有资料无法回答。"
 
 RETRY_INSTRUCTION = """
-请先在资料中找到与问题所指指标名称对应的那一行（例如问毛利率就找“毛利率”行，问现金流就找“经营活动现金流净额”行，问订阅服务就找“订阅服务”行），不要引用其他指标的行。
-然后逐字引用该行作为证据，再给出答案。
+请重新仔细阅读【资料】，找到与问题直接相关的原文句子或表格行，不要引用与问题无关的其他条目。
+先逐字摘录该处原文作为证据，再依据证据给出简洁答案。
 格式：
-证据：<原文行>
+证据：<逐字摘自资料的原文>
 答案：<回答>[n]
-证据必须逐字来自资料，不得计算、换算或推断；表格请逐行引用，不要合并表头与数据行。
-如果资料中确实没有该指标，只输出：根据现有资料无法回答。"""
+要求：
+1. 证据必须逐字来自资料，不得计算、换算或推断；表格请按“列名：值”逐行引用，不要合并表头与数据行。
+2. 只要资料中有能回答问题的信息（包括定义、说明、数值），就直接回答并标注来源编号，不要拒答。
+3. 如果资料中确实找不到能回答问题的内容，只输出：根据现有资料无法回答。"""
 
 _NUMBER_RE = re.compile(r"\d[\d,]*(?:\.\d+)?")
 _CITATION_STRIP_RE = re.compile(r"\[\d+\]")
@@ -68,8 +80,43 @@ def _extract_evidence(text: str) -> str:
     return match.group(1).strip().strip("<>《》") if match else ""
 
 
+_SENTENCE_SPLIT_RE = re.compile(r"[。！？!?\n]+")
+_AFFIRMATIVE_EVIDENCE_RE = re.compile(
+    r"(资料|原文|文档|表格)(中|里)?(提到|显示|表明|写明|记载|指出|给出)"
+)
+_CONTRAST_RE = re.compile(r"但|不过|然而")
+
+
+def _clause_answers(clause: str) -> bool:
+    """A refusal-flavoured clause that still quotes evidence is an answer attempt."""
+    stripped = _CITATION_STRIP_RE.sub("", clause)
+    if _AFFIRMATIVE_EVIDENCE_RE.search(stripped):
+        return True
+    return bool(_CONTRAST_RE.search(stripped) and re.search(r"\d", stripped))
+
+
+def _is_refusal(answer: str) -> bool:
+    """Only treat an answer as refused when no substantive content remains."""
+    text = (answer or "").strip()
+    if not text or not any(marker in text for marker in REFUSAL_MARKERS):
+        return False
+    for clause in _SENTENCE_SPLIT_RE.split(text):
+        clause = clause.strip()
+        if not clause:
+            continue
+        if any(marker in clause for marker in REFUSAL_MARKERS):
+            if _clause_answers(clause):
+                return False
+            continue
+        substance = _COMPACT_RE.sub("", _CITATION_STRIP_RE.sub("", clause))
+        if len(substance) >= 4:
+            return False
+    return True
+
+
 _QUERY_STOP_RE = re.compile(
-    r"请问|请|是多少|多少|是什么|什么|如何|怎么样|怎么|为什么|哪家|哪个|哪些|哪里|在哪|是谁|"
+    r"请问|请|是多少|有多少|多少|是什么|什么时候|什么|何时|有几|几号|几月|几天|几个|几|"
+    r"如何|怎么样|怎么|为什么|哪家|哪个|哪些|哪里|在哪|是谁|是否|有没有|"
     r"公司|集团|的|呢|吗|[0-9]|[年月日]"
 )
 
@@ -163,13 +210,50 @@ def _format_table_text(text: str) -> str:
     return "\n".join(lines)
 
 
-def _source_block(index: int, hit: dict[str, Any], limit: int = 1200) -> str:
-    text = hit.get("context") or hit["text"]
-    text = normalize(text)
+def _clip(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[: max(0, limit - 1)] + "…"
+
+
+def _window_around(context: str, child: str, limit: int) -> str:
+    """Pick a context window that always contains the matched child chunk."""
+    if not context:
+        return _clip(child, limit)
+    if len(context) <= limit:
+        return context
+    anchor = child.strip()
+    if not anchor:
+        return _clip(context, limit)
+    position = context.find(anchor)
+    if position < 0:
+        probe = anchor[: min(len(anchor), 80)]
+        position = context.find(probe) if probe else -1
+    if position < 0:
+        return _clip(anchor, limit)
+    if len(anchor) >= limit:
+        return _clip(anchor, limit)
+    remaining = limit - len(anchor)
+    lead = min(position, remaining // 4)
+    start = position - lead
+    end = start + limit
+    if end > len(context):
+        end = len(context)
+        start = max(0, end - limit)
+    prefix = "…" if start > 0 else ""
+    suffix = "…" if end < len(context) else ""
+    return f"{prefix}{context[start:end]}{suffix}"
+
+
+def _source_text(hit: dict[str, Any], limit: int = 1200) -> str:
+    child = normalize(hit["text"])
+    context = normalize(hit.get("context") or "")
     if hit.get("meta", {}).get("table"):
-        text = _format_table_text(text)
-    if len(text) > limit:
-        text = text[:limit] + "…"
+        child = _format_table_text(child)
+        context = _format_table_text(context) if context else ""
+    return _window_around(context, child, limit)
+
+
+def _source_block(index: int, hit: dict[str, Any], limit: int = 1200) -> str:
+    text = _source_text(hit, limit)
     header = f"[{index}] 《{hit['doc_name']}》"
     if hit.get("page"):
         header += f" 第 {hit['page']} 页"
@@ -199,15 +283,40 @@ def _citations(answer: str, hits: list[dict]) -> list[dict]:
     return citations
 
 
+def _refused_assistant(item: dict[str, Any]) -> bool:
+    if item.get("role") != "assistant":
+        return False
+    meta = item.get("meta")
+    if isinstance(meta, str):
+        try:
+            meta = json.loads(meta) if meta else {}
+        except ValueError:
+            meta = {}
+    return bool(isinstance(meta, dict) and meta.get("refused"))
+
+
+def clean_history(history: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    """Drop refused assistant turns (and their questions) from conversation history."""
+    cleaned: list[dict[str, Any]] = []
+    for item in history or []:
+        role = item.get("role")
+        if not str(item.get("content") or "").strip():
+            continue
+        if _refused_assistant(item):
+            if cleaned and cleaned[-1].get("role") == "user":
+                cleaned.pop()
+            continue
+        cleaned.append(item)
+    return cleaned
+
+
 def _format_history(history: list[dict[str, Any]] | None, limit: int = 6) -> str:
     if not history:
         return ""
     lines: list[str] = []
-    for item in history[-limit:]:
+    for item in clean_history(history)[-limit:]:
         role = item.get("role")
         content = str(item.get("content") or "").strip()
-        if not content:
-            continue
         if len(content) > 500:
             content = content[:500] + "…"
         label = "用户" if role == "user" else "助手"
@@ -278,7 +387,7 @@ def answer_question(
     answer = client.chat(messages, temperature=0.0)
     llm_ms = (time.perf_counter() - llm_started) * 1000
 
-    refused = any(marker in answer for marker in REFUSAL_MARKERS)
+    refused = _is_refusal(answer)
     retried = False
 
     if refused:
@@ -298,10 +407,7 @@ def answer_question(
         llm_ms += (time.perf_counter() - retry_started) * 1000
         candidate = _extract_answer(retry)
         evidence = _extract_evidence(retry)
-        if (
-            not any(marker in candidate for marker in REFUSAL_MARKERS)
-            and _retry_is_grounded(candidate, evidence, sources, query)
-        ):
+        if not _is_refusal(candidate) and _retry_is_grounded(candidate, evidence, sources, query):
             answer = candidate
             refused = False
             retried = True
@@ -321,7 +427,7 @@ def answer_question(
                 "index": index,
                 "chunk_id": hit["chunk_id"],
                 "doc_name": hit["doc_name"],
-                "text": normalize(hit.get("context") or hit["text"])[:1200],
+                "text": _source_text(hit),
             }
             for index, hit in enumerate(hits, start=1)
         ],
@@ -397,7 +503,7 @@ async def answer_question_stream(
     answer = "".join(answer_parts).strip()
     llm_ms = (time.perf_counter() - llm_started) * 1000
 
-    refused = any(marker in answer for marker in REFUSAL_MARKERS)
+    refused = _is_refusal(answer)
     retried = False
     if refused:
         retry_started = time.perf_counter()
@@ -418,10 +524,7 @@ async def answer_question_stream(
         retry = "".join(retry_parts).strip()
         candidate = _extract_answer(retry)
         evidence = _extract_evidence(retry)
-        if (
-            not any(marker in candidate for marker in REFUSAL_MARKERS)
-            and _retry_is_grounded(candidate, evidence, sources, query)
-        ):
+        if not _is_refusal(candidate) and _retry_is_grounded(candidate, evidence, sources, query):
             answer = candidate
             refused = False
             retried = True
@@ -442,7 +545,7 @@ async def answer_question_stream(
                     "index": index,
                     "chunk_id": hit["chunk_id"],
                     "doc_name": hit["doc_name"],
-                    "text": normalize(hit.get("context") or hit["text"])[:1200],
+                    "text": _source_text(hit),
                 }
                 for index, hit in enumerate(hits, start=1)
             ],

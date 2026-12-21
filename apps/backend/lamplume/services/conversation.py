@@ -22,7 +22,7 @@ from typing import Any
 
 from .. import db
 from ..models import MessageCreate
-from .answer import answer_question, answer_question_stream
+from .answer import answer_question, answer_question_stream, clean_history
 from .llm import get_llm
 
 logger = logging.getLogger(__name__)
@@ -61,7 +61,7 @@ def _clean_rewrite(raw: str, fallback: str) -> str:
 
 def _rewrite_messages(question: str, history: list[dict[str, Any]]) -> list[dict[str, str]] | None:
     lines: list[str] = []
-    for item in history[-6:]:
+    for item in clean_history(history)[-6:]:
         content = str(item.get("content") or "").strip()
         if not content:
             continue
