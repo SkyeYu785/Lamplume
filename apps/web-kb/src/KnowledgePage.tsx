@@ -1,4 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type MouseEvent as ReactMouseEvent,
+} from 'react';
+import { createPortal } from 'react-dom';
 import { api } from '@shared/api';
 import ChatPanel from './ChatPanel';
 import type {
@@ -23,7 +32,6 @@ import {
 const SUPPORTED = '.pdf,.docx,.xlsx,.pptx,.csv,.md,.markdown,.txt,.html,.htm,.eml';
 
 type DocStatusFilter = 'all' | 'ready' | 'busy' | 'failed';
-type KbSort = 'updated' | 'name' | 'docs';
 
 // ``indexed`` means parsing succeeded but vector sync is still pending (`error`
 // is set when that sync failed and needs a retry).
@@ -286,16 +294,13 @@ function ChunkPreviewModal({
   );
 }
 
-function renderMetaLine(doc: DocumentOut): string {
-  const bits: string[] = [];
+function docWarnings(doc: DocumentOut): string[] {
   const quality = doc.quality || {};
-  if (quality.engine) bits.push(quality.engine);
-  if (quality.pages) bits.push(`${quality.pages} 页`);
-  if (quality.tables) bits.push(`${quality.tables} 表`);
-  if (typeof quality.empty_pages === 'number') {
-    bits.push(quality.empty_pages ? `空页 ${quality.empty_pages}` : '无空页');
-  }
-  return bits.length ? `解析：${bits.join(' · ')}` : '';
+  const items: string[] = [];
+  if (quality.empty_pages) items.push(`空页 ${quality.empty_pages}`);
+  if (quality.bad_chars) items.push(`异常字符 ${quality.bad_chars}`);
+  if (Array.isArray(quality.warnings)) items.push(...quality.warnings);
+  return items;
 }
 
 export default function KnowledgePage({ config, health }: { config: Config; health: Health | null }) {
@@ -325,10 +330,15 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
   const [docQuery, setDocQuery] = useState('');
   const [docStatus, setDocStatus] = useState<DocStatusFilter>('all');
   const [selectedDocIds, setSelectedDocIds] = useState<Set<string>>(() => new Set());
+  const [batchMode, setBatchMode] = useState(false);
   const [batchBusy, setBatchBusy] = useState(false);
   const [rebuilding, setRebuilding] = useState(false);
   const [kbQuery, setKbQuery] = useState('');
-  const [kbSort, setKbSort] = useState<KbSort>('updated');
+  const [docMenu, setDocMenu] = useState<{
+    doc: DocumentOut;
+    top: number;
+    right: number;
+  } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const actionsRef = useRef<HTMLDivElement>(null);
   const rebuildTimerRef = useRef<number | null>(null);
@@ -405,9 +415,11 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
     setDocQuery('');
     setDocStatus('all');
     setSelectedDocIds(new Set());
+    setBatchMode(false);
     setBatchBusy(false);
     stopRebuildPolling();
     setChunkModal(null);
+    setDocMenu(null);
     if (!kbId) return;
     let cancelled = false;
     setDocsLoading(true);
@@ -478,25 +490,14 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
 
   const filteredKbs = useMemo(() => {
     const query = kbQuery.trim().toLowerCase();
-    const items = kbs.filter(
+    const sorted = [...kbs].sort((a, b) => (b.updated_at || '').localeCompare(a.updated_at || ''));
+    if (!query) return sorted;
+    return sorted.filter(
       (item) =>
-        !query ||
         item.name.toLowerCase().includes(query) ||
         (item.description || '').toLowerCase().includes(query),
     );
-    const sorted = [...items];
-    if (kbSort === 'name') {
-      sorted.sort((a, b) => a.name.localeCompare(b.name, 'zh-Hans-CN'));
-    } else if (kbSort === 'docs') {
-      sorted.sort(
-        (a, b) =>
-          b.document_count - a.document_count || a.name.localeCompare(b.name, 'zh-Hans-CN'),
-      );
-    } else {
-      sorted.sort((a, b) => (b.updated_at || '').localeCompare(a.updated_at || ''));
-    }
-    return sorted;
-  }, [kbs, kbQuery, kbSort]);
+  }, [kbs, kbQuery]);
 
   const filterActive = Boolean(docQuery.trim()) || docStatus !== 'all';
   const allVisibleSelected =
@@ -539,6 +540,30 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
       document.removeEventListener('keydown', onKeyDown);
     };
   }, [actionsOpen]);
+
+  useEffect(() => {
+    if (!docMenu) return;
+    const close = () => setDocMenu(null);
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Element | null;
+      if (!target?.closest?.('.doc-row-menu') && !target?.closest?.('.row-more')) {
+        setDocMenu(null);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setDocMenu(null);
+    };
+    document.addEventListener('pointerdown', onPointerDown, true);
+    document.addEventListener('keydown', onKeyDown);
+    window.addEventListener('scroll', close, true);
+    window.addEventListener('resize', close);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true);
+      document.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('scroll', close, true);
+      window.removeEventListener('resize', close);
+    };
+  }, [docMenu]);
 
   const uploadFiles = async (files: FileList | File[] | null) => {
     if (!kb) return;
@@ -831,6 +856,20 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
     }
   };
 
+  const openDocMenu = (event: ReactMouseEvent<HTMLButtonElement>, doc: DocumentOut) => {
+    if (docMenu?.doc.id === doc.id) {
+      setDocMenu(null);
+      return;
+    }
+    const rect = event.currentTarget.getBoundingClientRect();
+    const openAbove = rect.bottom + 100 > window.innerHeight;
+    setDocMenu({
+      doc,
+      top: openAbove ? Math.max(8, rect.top - 92) : rect.bottom + 6,
+      right: Math.max(8, window.innerWidth - rect.right),
+    });
+  };
+
   if (loading) {
     return (
       <div className="card">
@@ -862,27 +901,17 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
               +
             </button>
           </div>
-          <div className="sidebar-tools">
-            <input
-              type="search"
-              value={kbQuery}
-              onChange={(event) => setKbQuery(event.target.value)}
-              placeholder="搜索知识库…"
-              aria-label="搜索知识库"
-            />
-            <Select
-              className="sidebar-sort"
-              value={kbSort}
-              onChange={(value) => setKbSort(value as KbSort)}
-              options={[
-                { value: 'updated', label: '按最近更新排序' },
-                { value: 'name', label: '按名称排序' },
-                { value: 'docs', label: '按文档数排序' },
-              ]}
-              label="知识库排序"
-              title="排序方式"
-            />
-          </div>
+          {kbs.length > 6 || kbQuery ? (
+            <div className="sidebar-tools">
+              <input
+                type="search"
+                value={kbQuery}
+                onChange={(event) => setKbQuery(event.target.value)}
+                placeholder="搜索知识库…"
+                aria-label="搜索知识库"
+              />
+            </div>
+          ) : null}
           <ul className="item-list scroll-area">
             {!kbs.length ? (
               <li style={{ padding: '18px 12px' }} className="faint">
@@ -896,41 +925,30 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                 </button>
               </li>
             ) : (
-              filteredKbs.map((item) => {
-                const itemBusy = item.id === kbId && busyDocsCount > 0;
-                return (
-                  <li key={item.id}>
-                    <button
-                      type="button"
-                      className={`item ${item.id === kbId ? 'active' : ''}`}
-                      onClick={() => {
-                        if (item.id !== kbId) {
-                          setKbId(item.id);
-                          setConvId(null);
-                        }
-                      }}
-                    >
-                      <span className="item-icon">▤</span>
-                      <span className="item-main">
-                        <span className="item-name">{item.name}</span>
-                        <span className="item-meta">
-                          {itemBusy ? (
-                            <span className="item-busy">处理中 {busyDocsCount} · </span>
-                          ) : null}
-                          {item.document_count} 文档 · {item.chunk_count} 分块
-                        </span>
+              filteredKbs.map((item) => (
+                <li key={item.id}>
+                  <button
+                    type="button"
+                    className={`item ${item.id === kbId ? 'active' : ''}`}
+                    onClick={() => {
+                      if (item.id !== kbId) {
+                        setKbId(item.id);
+                        setConvId(null);
+                      }
+                    }}
+                  >
+                    <span className="item-icon">▤</span>
+                    <span className="item-main">
+                      <span className="item-name">{item.name}</span>
+                      <span className="item-meta">
+                        {item.document_count} 文档 · {item.chunk_count} 分块
                       </span>
-                      {itemBusy ? <span className="busy-dot" aria-label="有文档处理中" /> : null}
-                    </button>
-                  </li>
-                );
-              })
+                    </span>
+                  </button>
+                </li>
+              ))
             )}
           </ul>
-          <div className="sidebar-foot">
-            {kbQuery.trim() ? `筛选后 ${filteredKbs.length} / ${kbs.length} 个知识库` : `共 ${kbs.length} 个知识库`}
-            {busyDocsCount > 0 ? ` · 当前库 ${busyDocsCount} 个处理中` : ''}
-          </div>
         </aside>
 
         <section className="content">
@@ -939,7 +957,7 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
               <EmptyState
                 icon="▤"
                 title="还没有知识库"
-                text="创建一个知识库，上传文档后即可通过检索和多轮问答使用本地 RAG 引擎。"
+                text="创建一个知识库，上传文档后即可基于资料提问。"
                 action={
                   <button
                     type="button"
@@ -957,15 +975,8 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                 <div>
                   <h1>{kb.name}</h1>
                   <p className="sub">
-                    {kb.description || '暂无描述'} · {kb.document_count} 文档 · {kb.chunk_count} 分块
-                    {kb.embedding_sig ? (
-                      <span title={`embedding 签名：${kb.embedding_sig}`}>
-                        {' '}
-                        · {kb.embedding_provider}/{kb.embedding_model} · {kb.embedding_dim} 维
-                      </span>
-                    ) : (
-                      <span> · 尚未建立索引</span>
-                    )}
+                    {kb.description ? `${kb.description} · ` : ''}
+                    {kb.document_count} 文档 · {kb.chunk_count} 分块
                   </p>
                 </div>
                 <div className="actions">
@@ -998,6 +1009,20 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                     </button>
                     {actionsOpen ? (
                       <div className="more-menu" role="menu">
+                        {kb.embedding_sig ? (
+                          <>
+                            <div
+                              className="more-info"
+                              title={`embedding 签名：${kb.embedding_sig}`}
+                            >
+                              <span className="more-info-label">向量模型</span>
+                              <span className="more-info-value">
+                                {kb.embedding_provider}/{kb.embedding_model} · {kb.embedding_dim} 维
+                              </span>
+                            </div>
+                            <div className="more-sep" />
+                          </>
+                        ) : null}
                         <button
                           type="button"
                           role="menuitem"
@@ -1113,48 +1138,65 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                   <div className="card section">
                     <div className="section-head">
                       <h3>文档</h3>
-                      <span className="muted">
-                        {docsLoading
-                          ? '加载中…'
-                          : `${docs.length} 个文档${
-                              busyDocsCount > 0
-                                ? ` · ${busyDocsCount} 个处理中`
-                                : ` · ${readyDocsCount} 个已就绪`
-                            }${failedDocsCount ? ` · ${failedDocsCount} 个失败` : ''}`}
-                      </span>
-                    </div>
-                    <div className="doc-toolbar">
-                      <input
-                        type="search"
-                        className="doc-search"
-                        value={docQuery}
-                        onChange={(event) => setDocQuery(event.target.value)}
-                        placeholder="搜索文件名或错误信息…"
-                        aria-label="搜索文档"
-                      />
-                      <Select
-                        value={docStatus}
-                        onChange={(value) => setDocStatus(value as DocStatusFilter)}
-                        options={[
-                          { value: 'all', label: `全部状态 (${docs.length})` },
-                          { value: 'ready', label: `已就绪 (${readyDocsCount})` },
-                          { value: 'busy', label: `处理中 (${busyDocsCount})` },
-                          { value: 'failed', label: `失败 (${failedDocsCount})` },
-                        ]}
-                        title="按状态筛选文档"
-                      />
-                      {filterActive ? (
-                        <>
-                          <span className="muted doc-filter-count">
-                            筛选后 {filteredDocs.length} / {docs.length}
+                      <div className="row">
+                        {docsLoading ? (
+                          <span className="muted">加载中…</span>
+                        ) : busyDocsCount > 0 ? (
+                          <span className="muted">
+                            {busyDocsCount} 个处理中
+                            {failedDocsCount ? ` · ${failedDocsCount} 个失败` : ''}
                           </span>
-                          <button type="button" className="link-btn" onClick={clearDocFilters}>
-                            清除筛选
+                        ) : failedDocsCount > 0 ? (
+                          <span className="muted">{failedDocsCount} 个失败</span>
+                        ) : null}
+                        {docs.length > 1 || batchMode ? (
+                          <button
+                            type="button"
+                            className="link-btn"
+                            onClick={() => {
+                              setBatchMode((value) => !value);
+                              setSelectedDocIds(new Set());
+                            }}
+                          >
+                            {batchMode ? '完成' : '批量管理'}
                           </button>
-                        </>
-                      ) : null}
+                        ) : null}
+                      </div>
                     </div>
-                    {selectedDocIds.size > 0 ? (
+                    {docs.length > 6 || filterActive ? (
+                      <div className="doc-toolbar">
+                        <input
+                          type="search"
+                          className="doc-search"
+                          value={docQuery}
+                          onChange={(event) => setDocQuery(event.target.value)}
+                          placeholder="搜索文件名或错误信息…"
+                          aria-label="搜索文档"
+                        />
+                        <Select
+                          value={docStatus}
+                          onChange={(value) => setDocStatus(value as DocStatusFilter)}
+                          options={[
+                            { value: 'all', label: `全部状态 (${docs.length})` },
+                            { value: 'ready', label: `已就绪 (${readyDocsCount})` },
+                            { value: 'busy', label: `处理中 (${busyDocsCount})` },
+                            { value: 'failed', label: `失败 (${failedDocsCount})` },
+                          ]}
+                          title="按状态筛选文档"
+                        />
+                        {filterActive ? (
+                          <>
+                            <span className="muted doc-filter-count">
+                              筛选后 {filteredDocs.length} / {docs.length}
+                            </span>
+                            <button type="button" className="link-btn" onClick={clearDocFilters}>
+                              清除筛选
+                            </button>
+                          </>
+                        ) : null}
+                      </div>
+                    ) : null}
+                    {batchMode && selectedDocIds.size > 0 ? (
                       <div className="doc-batch">
                         <span className="muted">已选 {selectedDocIds.size} 项</span>
                         <button
@@ -1201,21 +1243,23 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                       <table className="table doc-table">
                         <thead>
                           <tr>
-                            <th className="check-col">
-                              <input
-                                type="checkbox"
-                                aria-label="选择全部筛选结果"
-                                checked={allVisibleSelected}
-                                ref={(element) => {
-                                  if (element) {
-                                    element.indeterminate =
-                                      someVisibleSelected && !allVisibleSelected;
-                                  }
-                                }}
-                                onChange={toggleAllVisible}
-                                disabled={!filteredDocs.length || batchBusy || rebuilding}
-                              />
-                            </th>
+                            {batchMode ? (
+                              <th className="check-col">
+                                <input
+                                  type="checkbox"
+                                  aria-label="选择全部筛选结果"
+                                  checked={allVisibleSelected}
+                                  ref={(element) => {
+                                    if (element) {
+                                      element.indeterminate =
+                                        someVisibleSelected && !allVisibleSelected;
+                                    }
+                                  }}
+                                  onChange={toggleAllVisible}
+                                  disabled={!filteredDocs.length || batchBusy || rebuilding}
+                                />
+                              </th>
+                            ) : null}
                             <th>文件名</th>
                             <th>状态</th>
                             <th>分块</th>
@@ -1228,7 +1272,7 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                           {!docs.length ? (
                             <tr>
                               <td
-                                colSpan={7}
+                                colSpan={batchMode ? 7 : 6}
                                 className="muted"
                                 style={{ padding: 22, textAlign: 'center' }}
                               >
@@ -1238,7 +1282,7 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                           ) : !filteredDocs.length ? (
                             <tr>
                               <td
-                                colSpan={7}
+                                colSpan={batchMode ? 7 : 6}
                                 className="muted"
                                 style={{ padding: 22, textAlign: 'center' }}
                               >
@@ -1255,10 +1299,7 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                           ) : (
                             filteredDocs.map((doc) => {
                               const ext = (doc.ext || '').replace('.', '').toUpperCase() || 'FILE';
-                              const qualityLine = renderMetaLine(doc);
-                              const warnings = Array.isArray(doc.quality?.warnings)
-                                ? doc.quality.warnings
-                                : [];
+                              const warnings = docWarnings(doc);
                               const selected = selectedDocIds.has(doc.id);
                               return (
                                 <tr
@@ -1270,23 +1311,22 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                                     .filter(Boolean)
                                     .join(' ')}
                                 >
-                                  <td className="check-col">
-                                    <input
-                                      type="checkbox"
-                                      aria-label={`选择 ${doc.name}`}
-                                      checked={selected}
-                                      disabled={batchBusy || rebuilding}
-                                      onChange={() => toggleDocSelection(doc.id)}
-                                    />
-                                  </td>
+                                  {batchMode ? (
+                                    <td className="check-col">
+                                      <input
+                                        type="checkbox"
+                                        aria-label={`选择 ${doc.name}`}
+                                        checked={selected}
+                                        disabled={batchBusy || rebuilding}
+                                        onChange={() => toggleDocSelection(doc.id)}
+                                      />
+                                    </td>
+                                  ) : null}
                                   <td>
                                     <div className="doc-name">
                                       <span className="file-ext">{ext}</span>
                                       <div style={{ minWidth: 0 }}>
                                         <div className="name">{doc.name}</div>
-                                        {qualityLine ? (
-                                          <div className="doc-quality">{qualityLine}</div>
-                                        ) : null}
                                         {warnings.length ? (
                                           <div className="warn-text">{warnings.join('；')}</div>
                                         ) : null}
@@ -1311,19 +1351,14 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                                     </button>
                                     <button
                                       type="button"
-                                      className="link-btn"
-                                      disabled={isDocBusy(doc) || batchBusy}
-                                      onClick={() => void reindexDocument(doc)}
+                                      className="icon-btn row-more"
+                                      aria-label={`更多操作：${doc.name}`}
+                                      aria-haspopup="menu"
+                                      aria-expanded={docMenu?.doc.id === doc.id}
+                                      title="更多操作"
+                                      onClick={(event) => openDocMenu(event, doc)}
                                     >
-                                      重解析
-                                    </button>
-                                    <button
-                                      type="button"
-                                      className="link-btn danger"
-                                      disabled={batchBusy}
-                                      onClick={() => void deleteDocument(doc)}
-                                    >
-                                      删除
+                                      ⋯
                                     </button>
                                   </td>
                                 </tr>
@@ -1385,6 +1420,44 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
           onPage={(offset) => void openChunks(chunkModal.doc, offset, chunkModal.focusId)}
         />
       ) : null}
+      {docMenu
+        ? createPortal(
+            <div
+              className="more-menu doc-row-menu"
+              role="menu"
+              style={{ position: 'fixed', top: docMenu.top, right: docMenu.right }}
+            >
+              <button
+                type="button"
+                role="menuitem"
+                className="more-item"
+                disabled={isDocBusy(docMenu.doc) || batchBusy}
+                onClick={() => {
+                  const target = docMenu.doc;
+                  setDocMenu(null);
+                  void reindexDocument(target);
+                }}
+              >
+                重解析
+              </button>
+              <div className="more-sep" />
+              <button
+                type="button"
+                role="menuitem"
+                className="more-item danger"
+                disabled={batchBusy}
+                onClick={() => {
+                  const target = docMenu.doc;
+                  setDocMenu(null);
+                  void deleteDocument(target);
+                }}
+              >
+                删除
+              </button>
+            </div>,
+            document.body,
+          )
+        : null}
       {dialog}
     </>
   );

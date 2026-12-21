@@ -20,13 +20,6 @@ type ChatStreamEvent =
   | { type: 'error'; status?: number; message?: string }
   | ChatFinalEvent;
 
-const STAGE_LABELS: Record<string, string> = {
-  rewriting: '正在结合上下文改写检索词',
-  retrieving: '正在检索知识库',
-  generating: '正在生成回答',
-  retrying: '首次回答缺少可靠依据，正在二次抽取',
-};
-
 async function* readEvents(response: Response): AsyncGenerator<ChatStreamEvent> {
   if (!response.body) throw new Error('浏览器不支持流式响应');
   const reader = response.body.getReader();
@@ -182,7 +175,6 @@ export default function ChatPanel({
   const [pendingTitle, setPendingTitle] = useState('');
   const [streamText, setStreamText] = useState('');
   const [streamStage, setStreamStage] = useState('');
-  const [streamQueryUsed, setStreamQueryUsed] = useState('');
   const [elapsedMs, setElapsedMs] = useState(0);
   const [renameTarget, setRenameTarget] = useState<Conversation | null>(null);
   const [showJump, setShowJump] = useState(false);
@@ -305,6 +297,7 @@ export default function ChatPanel({
       (conversation.title || '新对话').toLowerCase().includes(query),
     );
   }, [conversations, convQuery]);
+  const showConvSearch = conversations.length > 6 || Boolean(convQuery);
   const lastMessage = messages[messages.length - 1];
   const canRegenerateId =
     !sending && lastMessage?.role === 'assistant' ? lastMessage.id : null;
@@ -322,7 +315,6 @@ export default function ChatPanel({
     for await (const event of readEvents(response)) {
       if (event.type === 'status') {
         setStreamStage(event.stage);
-        if (event.query_used) setStreamQueryUsed(event.query_used);
       } else if (event.type === 'delta') {
         setStreamText((current) => current + event.text);
       } else if (event.type === 'reset') {
@@ -348,7 +340,6 @@ export default function ChatPanel({
     setPendingTitle(isNewConversation ? content.slice(0, 60) : '');
     setStreamText('');
     setStreamStage(isNewConversation ? 'retrieving' : 'rewriting');
-    setStreamQueryUsed('');
     setDraft('');
     startedAtRef.current = Date.now();
     setElapsedMs(0);
@@ -411,7 +402,6 @@ export default function ChatPanel({
       setPendingTitle('');
       setStreamText('');
       setStreamStage('');
-      setStreamQueryUsed('');
       setElapsedMs(0);
     }
   };
@@ -426,7 +416,6 @@ export default function ChatPanel({
     setPendingTitle('');
     setStreamText('');
     setStreamStage('retrieving');
-    setStreamQueryUsed('');
     startedAtRef.current = Date.now();
     setElapsedMs(0);
     const controller = new AbortController();
@@ -462,7 +451,6 @@ export default function ChatPanel({
       setPendingTitle('');
       setStreamText('');
       setStreamStage('');
-      setStreamQueryUsed('');
       setElapsedMs(0);
     }
   };
@@ -507,6 +495,19 @@ export default function ChatPanel({
     setDraft('');
   };
 
+  const streamingLabel =
+    streamStage === 'retrying'
+      ? '正在整理依据…'
+      : streamText
+        ? '正在生成…'
+        : regenId
+          ? '正在重新生成…'
+          : streamStage === 'retrieving'
+            ? '正在检索资料…'
+            : streamStage === 'rewriting'
+              ? '正在理解问题…'
+              : '处理中…';
+
   return (
     <section className="card section chat-shell">
       <aside className="conversation-pane">
@@ -516,7 +517,7 @@ export default function ChatPanel({
             + 新对话
           </button>
         </div>
-        {conversations.length ? (
+        {showConvSearch ? (
           <div className="conv-search">
             <input
               type="search"
@@ -605,21 +606,8 @@ export default function ChatPanel({
               {kb.name}
             </span>
           </div>
-          <span className="muted">
-            多轮问答会自动改写检索 query；历史只作上下文，不作为回答证据。
-          </span>
+          <span className="muted">回答仅基于当前知识库，点击引用可查看原文分块。</span>
         </div>
-
-        {!hasDocuments ? (
-          <div className="chat-guide">
-            <span>当前知识库还没有文档，上传并解析文档后才能基于资料回答。</span>
-            {onGoDocs ? (
-              <button type="button" className="btn sm" onClick={onGoDocs}>
-                去上传文档
-              </button>
-            ) : null}
-          </div>
-        ) : null}
 
         <div className="chat-body">
           <div
@@ -638,7 +626,7 @@ export default function ChatPanel({
                   !hasDocuments
                     ? '先到文档管理上传文档并等待解析完成，再回来提问。'
                     : config.answer
-                      ? '输入问题后，服务会检索当前知识库并持久化本轮问答。后续追问会自动进行查询改写。'
+                      ? '输入问题后，会基于当前知识库回答并附带引用来源，后续追问会结合上下文理解。'
                       : '当前服务未配置 LLM，无法生成回答。请先在桌面配置页配置 LLM 并重启服务。'
                 }
                 action={
@@ -660,30 +648,22 @@ export default function ChatPanel({
               }
               const meta = message.meta || {};
               const citations = meta.citations ?? [];
+              const showStatus = meta.refused || meta.grounded === false;
+              const hasDetails = Boolean(
+                meta.model ||
+                  meta.latency_ms != null ||
+                  meta.rewritten ||
+                  meta.retried ||
+                  meta.grounded != null ||
+                  meta.refused != null,
+              );
               return (
                 <div key={message.id} className="chat-msg assistant">
                   <div className={`answer-card ${meta.refused ? 'refused' : ''}`}>
-                    <div className="row">
-                      <span
-                        className={`pill ${meta.refused ? 'warn' : meta.grounded ? 'ok' : ''}`}
-                      >
-                        {meta.refused ? '拒绝回答' : meta.grounded ? '已引用' : '未引用'}
-                      </span>
-                      {meta.retried ? <span className="pill">二次抽取</span> : null}
-                      {meta.rewritten ? (
-                        <span
-                          className="pill info"
-                          title={meta.query_used ? `检索 query：${meta.query_used}` : undefined}
-                        >
-                          已改写 query
-                        </span>
-                      ) : null}
-                      <span className="faint chat-meta">
-                        {meta.model || 'LLM'} · {Math.round(meta.latency_ms ?? 0)} ms
-                      </span>
-                    </div>
-                    {meta.rewritten && meta.query_used ? (
-                      <div className="chat-query-used">检索 query：{meta.query_used}</div>
+                    {showStatus ? (
+                      <div className="row">
+                        <span className="pill warn">{meta.refused ? '资料不足' : '未引用'}</span>
+                      </div>
                     ) : null}
                     <Markdown text={message.content} />
                     {citations.length ? (
@@ -702,6 +682,25 @@ export default function ChatPanel({
                           </button>
                         ))}
                       </div>
+                    ) : null}
+                    {hasDetails ? (
+                      <details className="answer-details">
+                        <summary>回答细节</summary>
+                        <div className="answer-debug">
+                          <span>
+                            {meta.refused ? '拒绝回答' : meta.grounded ? '已引用来源' : '未标注引用'}
+                          </span>
+                          {meta.retried ? <span>· 二次抽取</span> : null}
+                          {meta.rewritten ? <span>· 已改写检索词</span> : null}
+                          {meta.model ? <span>· {meta.model}</span> : null}
+                          {typeof meta.latency_ms === 'number' ? (
+                            <span>· {Math.round(meta.latency_ms)} ms</span>
+                          ) : null}
+                        </div>
+                        {meta.rewritten && meta.query_used ? (
+                          <div className="chat-query-used">检索 query：{meta.query_used}</div>
+                        ) : null}
+                      </details>
                     ) : null}
                     <div className="answer-actions">
                       <button
@@ -737,30 +736,16 @@ export default function ChatPanel({
                 <div className="chat-msg assistant">
                   <div className="answer-card">
                     <div className="row">
-                      <span className="pill info">
-                        {streamStage === 'retrying'
-                          ? '二次抽取中…'
-                          : streamText
-                            ? '生成中…'
-                            : regenId
-                              ? '正在重新生成…'
-                              : '处理中…'}
-                      </span>
+                      <span className="pill info">{streamingLabel}</span>
                       <span className="faint chat-meta">
-                        {STAGE_LABELS[streamStage] || '正在准备'} · 已用时{' '}
-                        {(elapsedMs / 1000).toFixed(1)}s
+                        已用时 {(elapsedMs / 1000).toFixed(1)}s
                       </span>
                     </div>
-                    {streamQueryUsed ? (
-                      <div className="chat-query-used">检索 query：{streamQueryUsed}</div>
-                    ) : null}
                     {streamText ? (
                       <div className="answer-text">
                         {streamText}
                         <span className="stream-cursor" aria-hidden="true" />
                       </div>
-                    ) : streamStage === 'retrieving' ? (
-                      <div className="answer-text faint">正在知识库中查找相关资料…</div>
                     ) : null}
                   </div>
                 </div>
