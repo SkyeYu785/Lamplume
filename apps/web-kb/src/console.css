@@ -440,6 +440,8 @@
 }
 
 .doc-table .row-more {
+  display: inline-grid;
+  place-items: center;
   width: 26px;
   height: 26px;
   margin-left: 4px;
