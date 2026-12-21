@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { api, apiStream } from '@shared/api';
 import type {
+  Citation,
   Config,
   Conversation,
   ConversationDetail,
@@ -9,6 +10,7 @@ import type {
   SendMessageResponse,
 } from '@shared/types';
 import { EmptyState, Modal, fmtTime, useConfirm, useToast } from '@shared/ui';
+import Markdown from './Markdown';
 
 type ChatFinalEvent = SendMessageResponse & { type: 'final'; result: unknown };
 type ChatStreamEvent =
@@ -53,6 +55,29 @@ async function* readEvents(response: Response): AsyncGenerator<ChatStreamEvent> 
   } finally {
     reader.releaseLock();
   }
+}
+
+async function copyText(text: string): Promise<void> {
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return;
+    } catch {
+      // fall through to the selection-based fallback (non-secure contexts / denied permission)
+    }
+  }
+  const area = document.createElement('textarea');
+  area.value = text;
+  area.setAttribute('readonly', '');
+  area.style.position = 'fixed';
+  area.style.top = '-1000px';
+  area.style.opacity = '0';
+  document.body.appendChild(area);
+  area.select();
+  area.setSelectionRange(0, text.length);
+  const ok = document.execCommand('copy');
+  document.body.removeChild(area);
+  if (!ok) throw new Error('复制失败');
 }
 
 function RenameModal({
@@ -123,15 +148,36 @@ function RenameModal({
   );
 }
 
-export default function ChatPanel({ kb, config }: { kb: KnowledgeBase; config: Config }) {
+export default function ChatPanel({
+  kb,
+  config,
+  active = true,
+  conversationId,
+  onConversationChange,
+  hasDocuments,
+  onGoDocs,
+  onOpenCitation,
+}: {
+  kb: KnowledgeBase;
+  config: Config;
+  active?: boolean;
+  conversationId: string | null;
+  onConversationChange: (id: string | null) => void;
+  hasDocuments: boolean;
+  onGoDocs?: () => void;
+  onOpenCitation?: (citation: Citation) => void;
+}) {
   const toast = useToast();
   const { confirm, dialog } = useConfirm();
   const [conversations, setConversations] = useState<Conversation[]>([]);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [convQuery, setConvQuery] = useState('');
+  const [menuId, setMenuId] = useState<string | null>(null);
+  const selectedId = conversationId;
   const [messages, setMessages] = useState<Message[]>([]);
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
+  const [regenId, setRegenId] = useState<string | null>(null);
   const [pendingUser, setPendingUser] = useState('');
   const [pendingTitle, setPendingTitle] = useState('');
   const [streamText, setStreamText] = useState('');
@@ -139,8 +185,29 @@ export default function ChatPanel({ kb, config }: { kb: KnowledgeBase; config: C
   const [streamQueryUsed, setStreamQueryUsed] = useState('');
   const [elapsedMs, setElapsedMs] = useState(0);
   const [renameTarget, setRenameTarget] = useState<Conversation | null>(null);
+  const [showJump, setShowJump] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
   const startedAtRef = useRef(0);
+  const messagesRef = useRef<HTMLDivElement>(null);
+  const stickRef = useRef(true);
+  const canChat = config.answer && hasDocuments;
+
+  const stickToBottom = (behavior: ScrollBehavior = 'auto') => {
+    const el = messagesRef.current;
+    if (!el) return;
+    stickRef.current = true;
+    setShowJump(false);
+    el.scrollTo({ top: el.scrollHeight, behavior });
+  };
+
+  const handleMessagesScroll = () => {
+    const el = messagesRef.current;
+    if (!el) return;
+    const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const atBottom = distance <= 48;
+    stickRef.current = atBottom;
+    setShowJump(!atBottom);
+  };
 
   useEffect(() => {
     if (!sending) {
@@ -163,9 +230,6 @@ export default function ChatPanel({ kb, config }: { kb: KnowledgeBase; config: C
 
   useEffect(() => {
     let cancelled = false;
-    setSelectedId(null);
-    setMessages([]);
-    setDraft('');
     api<Conversation[]>(`/conversations?kb_id=${encodeURIComponent(kb.id)}`)
       .then((items) => {
         if (!cancelled) setConversations(items);
@@ -177,6 +241,19 @@ export default function ChatPanel({ kb, config }: { kb: KnowledgeBase; config: C
       cancelled = true;
     };
   }, [kb.id, toast]);
+
+  useEffect(() => {
+    stickRef.current = true;
+    setShowJump(false);
+  }, [selectedId]);
+
+  useEffect(() => {
+    if (!active || !stickRef.current) return;
+    const el = messagesRef.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+    setShowJump(false);
+  }, [active, messages, sending, streamText, pendingUser, loadingMessages]);
 
   useEffect(() => {
     if (!selectedId) {
@@ -192,7 +269,7 @@ export default function ChatPanel({ kb, config }: { kb: KnowledgeBase; config: C
       .catch((error: Error) => {
         if (!cancelled) {
           toast(error.message, 'err');
-          setSelectedId(null);
+          onConversationChange(null);
         }
       })
       .finally(() => {
@@ -203,17 +280,70 @@ export default function ChatPanel({ kb, config }: { kb: KnowledgeBase; config: C
     };
   }, [selectedId, toast]);
 
+  useEffect(() => {
+    if (!menuId) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Element | null;
+      if (!target?.closest?.('.conv-more-wrap')) setMenuId(null);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setMenuId(null);
+    };
+    document.addEventListener('pointerdown', onPointerDown, true);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [menuId]);
+
   const selected = conversations.find((item) => item.id === selectedId) ?? null;
+  const filteredConversations = useMemo(() => {
+    const query = convQuery.trim().toLowerCase();
+    if (!query) return conversations;
+    return conversations.filter((conversation) =>
+      (conversation.title || '新对话').toLowerCase().includes(query),
+    );
+  }, [conversations, convQuery]);
+  const lastMessage = messages[messages.length - 1];
+  const canRegenerateId =
+    !sending && lastMessage?.role === 'assistant' ? lastMessage.id : null;
+  const visibleMessages = regenId ? messages.filter((message) => message.id !== regenId) : messages;
 
   const stop = () => {
     abortRef.current?.abort();
   };
 
+  const consumeStream = async (
+    response: Response,
+    onFinal: (result: SendMessageResponse) => void,
+  ) => {
+    let finalEvent: ChatFinalEvent | null = null;
+    for await (const event of readEvents(response)) {
+      if (event.type === 'status') {
+        setStreamStage(event.stage);
+        if (event.query_used) setStreamQueryUsed(event.query_used);
+      } else if (event.type === 'delta') {
+        setStreamText((current) => current + event.text);
+      } else if (event.type === 'reset') {
+        setStreamText('');
+      } else if (event.type === 'error') {
+        throw new Error(event.message || '回答生成失败');
+      } else if (event.type === 'final') {
+        finalEvent = event;
+      }
+    }
+    if (!finalEvent) throw new Error('回答生成未返回结果');
+    onFinal(finalEvent as SendMessageResponse);
+  };
+
   const send = async () => {
     const content = draft.trim();
-    if (!content || sending || !config.answer) return;
+    if (!content || sending || !canChat) return;
     const isNewConversation = !selectedId;
     setSending(true);
+    stickRef.current = true;
+    setShowJump(false);
     setPendingUser(content);
     setPendingTitle(isNewConversation ? content.slice(0, 60) : '');
     setStreamText('');
@@ -244,35 +374,20 @@ export default function ChatPanel({ kb, config }: { kb: KnowledgeBase; config: C
         json: { content },
         signal: controller.signal,
       });
-      let finalEvent: ChatFinalEvent | null = null;
-      for await (const event of readEvents(response)) {
-        if (event.type === 'status') {
-          setStreamStage(event.stage);
-          if (event.query_used) setStreamQueryUsed(event.query_used);
-        } else if (event.type === 'delta') {
-          setStreamText((current) => current + event.text);
-        } else if (event.type === 'reset') {
-          setStreamText('');
-        } else if (event.type === 'error') {
-          throw new Error(event.message || '回答生成失败');
-        } else if (event.type === 'final') {
-          finalEvent = event;
-        }
-      }
-      if (!finalEvent) throw new Error('回答生成未返回结果');
-      const result = finalEvent as SendMessageResponse;
-      setConversations((current) => [
-        result.conversation,
-        ...current.filter((item) => item.id !== result.conversation.id),
-      ]);
-      setSelectedId(conversationId);
-      setMessages((current) =>
-        isNewConversation
-          ? [result.user_message, result.assistant_message]
-          : [...current, result.user_message, result.assistant_message],
-      );
-      createdId = null;
-      setDraft('');
+      await consumeStream(response, (result) => {
+        setConversations((current) => [
+          result.conversation,
+          ...current.filter((item) => item.id !== result.conversation.id),
+        ]);
+        onConversationChange(conversationId);
+        setMessages((current) =>
+          isNewConversation
+            ? [result.user_message, result.assistant_message]
+            : [...current, result.user_message, result.assistant_message],
+        );
+        createdId = null;
+        setDraft('');
+      });
     } catch (error) {
       if (error instanceof DOMException && error.name === 'AbortError') {
         toast('已停止生成', 'warn');
@@ -286,7 +401,7 @@ export default function ChatPanel({ kb, config }: { kb: KnowledgeBase; config: C
           // best effort cleanup of an empty conversation
         }
         setConversations((current) => current.filter((item) => item.id !== createdId));
-        setSelectedId((current) => (current === createdId ? null : current));
+        if (selectedId === createdId) onConversationChange(null);
       }
       setDraft(content);
     } finally {
@@ -298,6 +413,66 @@ export default function ChatPanel({ kb, config }: { kb: KnowledgeBase; config: C
       setStreamStage('');
       setStreamQueryUsed('');
       setElapsedMs(0);
+    }
+  };
+
+  const regenerate = async (messageId: string) => {
+    if (!selectedId || sending || !canChat || messageId !== canRegenerateId) return;
+    setSending(true);
+    stickRef.current = true;
+    setShowJump(false);
+    setRegenId(messageId);
+    setPendingUser('');
+    setPendingTitle('');
+    setStreamText('');
+    setStreamStage('retrieving');
+    setStreamQueryUsed('');
+    startedAtRef.current = Date.now();
+    setElapsedMs(0);
+    const controller = new AbortController();
+    abortRef.current = controller;
+    try {
+      const response = await apiStream(`/conversations/${selectedId}/regenerate/stream`, {
+        method: 'POST',
+        json: {},
+        signal: controller.signal,
+      });
+      await consumeStream(response, (result) => {
+        setConversations((current) => [
+          result.conversation,
+          ...current.filter((item) => item.id !== result.conversation.id),
+        ]);
+        setMessages((current) =>
+          current.map((item) =>
+            item.id === result.assistant_message.id ? result.assistant_message : item,
+          ),
+        );
+      });
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'AbortError') {
+        toast('已停止生成', 'warn');
+      } else {
+        toast(error instanceof Error ? error.message : String(error), 'err');
+      }
+    } finally {
+      abortRef.current = null;
+      setSending(false);
+      setRegenId(null);
+      setPendingUser('');
+      setPendingTitle('');
+      setStreamText('');
+      setStreamStage('');
+      setStreamQueryUsed('');
+      setElapsedMs(0);
+    }
+  };
+
+  const copyAnswer = async (text: string) => {
+    try {
+      await copyText(text);
+      toast('已复制回答', 'ok');
+    } catch {
+      toast('复制失败，请手动选择文本复制', 'err');
     }
   };
 
@@ -316,7 +491,7 @@ export default function ChatPanel({ kb, config }: { kb: KnowledgeBase; config: C
       await api(`/conversations/${conversation.id}`, { method: 'DELETE' });
       setConversations((current) => current.filter((item) => item.id !== conversation.id));
       if (selectedId === conversation.id) {
-        setSelectedId(null);
+        onConversationChange(null);
         setMessages([]);
       }
       toast('会话已删除', 'ok');
@@ -327,7 +502,7 @@ export default function ChatPanel({ kb, config }: { kb: KnowledgeBase; config: C
 
   const startNew = () => {
     if (sending) return;
-    setSelectedId(null);
+    onConversationChange(null);
     setMessages([]);
     setDraft('');
   };
@@ -341,11 +516,24 @@ export default function ChatPanel({ kb, config }: { kb: KnowledgeBase; config: C
             + 新对话
           </button>
         </div>
+        {conversations.length ? (
+          <div className="conv-search">
+            <input
+              type="search"
+              value={convQuery}
+              onChange={(event) => setConvQuery(event.target.value)}
+              placeholder="搜索会话…"
+              aria-label="搜索会话"
+            />
+          </div>
+        ) : null}
         <div className="conversation-list scroll-area">
           {!conversations.length ? (
             <p className="faint conversation-empty">还没有会话，发送一条消息开始提问。</p>
+          ) : !filteredConversations.length ? (
+            <p className="faint conversation-empty">没有匹配的会话</p>
           ) : (
-            conversations.map((conversation) => (
+            filteredConversations.map((conversation) => (
               <div
                 key={conversation.id}
                 className={`conv-row ${conversation.id === selectedId ? 'active' : ''}`}
@@ -354,30 +542,54 @@ export default function ChatPanel({ kb, config }: { kb: KnowledgeBase; config: C
                   type="button"
                   className="conv-main"
                   disabled={sending}
-                  onClick={() => setSelectedId(conversation.id)}
+                  onClick={() => onConversationChange(conversation.id)}
                 >
                   <span className="conv-title">{conversation.title || '新对话'}</span>
                   <span className="conv-meta">
                     {conversation.message_count} 条消息 · {fmtTime(conversation.updated_at)}
                   </span>
                 </button>
-                <div className="conv-actions">
+                <div className="conv-more-wrap">
                   <button
                     type="button"
-                    className="link-btn"
+                    className="conv-more"
+                    aria-label="会话操作"
+                    aria-haspopup="menu"
+                    aria-expanded={menuId === conversation.id}
                     disabled={sending}
-                    onClick={() => setRenameTarget(conversation)}
+                    onClick={() =>
+                      setMenuId((current) => (current === conversation.id ? null : conversation.id))
+                    }
                   >
-                    改名
+                    ⋯
                   </button>
-                  <button
-                    type="button"
-                    className="link-btn danger"
-                    disabled={sending}
-                    onClick={() => void removeConversation(conversation)}
-                  >
-                    删除
-                  </button>
+                  {menuId === conversation.id ? (
+                    <div className="more-menu conv-menu" role="menu">
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="more-item"
+                        onClick={() => {
+                          setMenuId(null);
+                          setRenameTarget(conversation);
+                        }}
+                      >
+                        重命名
+                      </button>
+                      <div className="more-sep" />
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="more-item danger"
+                        onClick={() => {
+                          setMenuId(null);
+                          void removeConversation(conversation);
+                        }}
+                      >
+                        删除会话
+                      </button>
+                    </div>
+                  ) : null}
                 </div>
               </div>
             ))
@@ -387,110 +599,182 @@ export default function ChatPanel({ kb, config }: { kb: KnowledgeBase; config: C
 
       <section className="chat-pane">
         <div className="chat-head">
-          <h3>{selected?.title || pendingTitle || '新对话'}</h3>
+          <div className="chat-title-row">
+            <h3>{selected?.title || pendingTitle || '新对话'}</h3>
+            <span className="pill" title="当前知识库">
+              {kb.name}
+            </span>
+          </div>
           <span className="muted">
             多轮问答会自动改写检索 query；历史只作上下文，不作为回答证据。
           </span>
         </div>
 
-        <div className="chat-messages scroll-area">
-          {loadingMessages ? <p className="faint">加载会话…</p> : null}
-          {!loadingMessages && !messages.length ? (
-            <EmptyState
-              icon="✦"
-              title={config.answer ? '开始提问' : 'LLM 未配置'}
-              text={
-                config.answer
-                  ? '输入问题后，服务会检索当前知识库并持久化本轮问答。后续追问会自动进行查询改写。'
-                  : '当前服务未配置 LLM，无法生成回答。请先在桌面配置页配置 LLM 并重启服务。'
+        {!hasDocuments ? (
+          <div className="chat-guide">
+            <span>当前知识库还没有文档，上传并解析文档后才能基于资料回答。</span>
+            {onGoDocs ? (
+              <button type="button" className="btn sm" onClick={onGoDocs}>
+                去上传文档
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+
+        <div className="chat-body">
+          <div
+            ref={messagesRef}
+            className="chat-messages scroll-area"
+            onScroll={handleMessagesScroll}
+          >
+            {loadingMessages ? <p className="faint">加载会话…</p> : null}
+            {!loadingMessages && !messages.length ? (
+              <EmptyState
+                icon="✦"
+                title={
+                  !hasDocuments ? '先把文档放进知识库' : config.answer ? '开始提问' : 'LLM 未配置'
+                }
+                text={
+                  !hasDocuments
+                    ? '先到文档管理上传文档并等待解析完成，再回来提问。'
+                    : config.answer
+                      ? '输入问题后，服务会检索当前知识库并持久化本轮问答。后续追问会自动进行查询改写。'
+                      : '当前服务未配置 LLM，无法生成回答。请先在桌面配置页配置 LLM 并重启服务。'
+                }
+                action={
+                  !hasDocuments && onGoDocs ? (
+                    <button type="button" className="btn primary" onClick={onGoDocs}>
+                      去上传文档
+                    </button>
+                  ) : undefined
+                }
+              />
+            ) : null}
+            {visibleMessages.map((message) => {
+              if (message.role === 'user') {
+                return (
+                  <div key={message.id} className="chat-msg user">
+                    <div className="chat-bubble user">{message.content}</div>
+                  </div>
+                );
               }
-            />
-          ) : null}
-          {messages.map((message) => {
-            if (message.role === 'user') {
+              const meta = message.meta || {};
+              const citations = meta.citations ?? [];
               return (
-                <div key={message.id} className="chat-msg user">
-                  <div className="chat-bubble user">{message.content}</div>
+                <div key={message.id} className="chat-msg assistant">
+                  <div className={`answer-card ${meta.refused ? 'refused' : ''}`}>
+                    <div className="row">
+                      <span
+                        className={`pill ${meta.refused ? 'warn' : meta.grounded ? 'ok' : ''}`}
+                      >
+                        {meta.refused ? '拒绝回答' : meta.grounded ? '已引用' : '未引用'}
+                      </span>
+                      {meta.retried ? <span className="pill">二次抽取</span> : null}
+                      {meta.rewritten ? (
+                        <span
+                          className="pill info"
+                          title={meta.query_used ? `检索 query：${meta.query_used}` : undefined}
+                        >
+                          已改写 query
+                        </span>
+                      ) : null}
+                      <span className="faint chat-meta">
+                        {meta.model || 'LLM'} · {Math.round(meta.latency_ms ?? 0)} ms
+                      </span>
+                    </div>
+                    {meta.rewritten && meta.query_used ? (
+                      <div className="chat-query-used">检索 query：{meta.query_used}</div>
+                    ) : null}
+                    <Markdown text={message.content} />
+                    {citations.length ? (
+                      <div className="answer-cites">
+                        {citations.map((cite) => (
+                          <button
+                            type="button"
+                            key={`${cite.index}-${cite.chunk_id}`}
+                            className="cite cite-link"
+                            title="查看对应分块"
+                            onClick={() => onOpenCitation?.(cite)}
+                          >
+                            [{cite.index}] {cite.doc_name}
+                            {cite.page ? ` · 第 ${cite.page} 页` : ''}
+                            <span className="faint"> {(cite.preview || '').slice(0, 90)}</span>
+                          </button>
+                        ))}
+                      </div>
+                    ) : null}
+                    <div className="answer-actions">
+                      <button
+                        type="button"
+                        className="link-btn"
+                        onClick={() => void copyAnswer(message.content)}
+                      >
+                        复制
+                      </button>
+                      {canRegenerateId === message.id && config.answer ? (
+                        <button
+                          type="button"
+                          className="link-btn"
+                          disabled={!canChat}
+                          title={!hasDocuments ? '知识库还没有文档' : undefined}
+                          onClick={() => void regenerate(message.id)}
+                        >
+                          重新生成
+                        </button>
+                      ) : null}
+                    </div>
+                  </div>
                 </div>
               );
-            }
-            const meta = message.meta || {};
-            const citations = meta.citations ?? [];
-            return (
-              <div key={message.id} className="chat-msg assistant">
-                <div className={`answer-card ${meta.refused ? 'refused' : ''}`}>
-                  <div className="row">
-                    <span className={`pill ${meta.refused ? 'warn' : meta.grounded ? 'ok' : ''}`}>
-                      {meta.refused ? '拒绝回答' : meta.grounded ? '已引用' : '未引用'}
-                    </span>
-                    {meta.retried ? <span className="pill">二次抽取</span> : null}
-                    {meta.rewritten ? (
-                      <span
-                        className="pill info"
-                        title={meta.query_used ? `检索 query：${meta.query_used}` : undefined}
-                      >
-                        已改写 query
+            })}
+            {sending ? (
+              <>
+                {pendingUser ? (
+                  <div className="chat-msg user">
+                    <div className="chat-bubble user">{pendingUser}</div>
+                  </div>
+                ) : null}
+                <div className="chat-msg assistant">
+                  <div className="answer-card">
+                    <div className="row">
+                      <span className="pill info">
+                        {streamStage === 'retrying'
+                          ? '二次抽取中…'
+                          : streamText
+                            ? '生成中…'
+                            : regenId
+                              ? '正在重新生成…'
+                              : '处理中…'}
                       </span>
+                      <span className="faint chat-meta">
+                        {STAGE_LABELS[streamStage] || '正在准备'} · 已用时{' '}
+                        {(elapsedMs / 1000).toFixed(1)}s
+                      </span>
+                    </div>
+                    {streamQueryUsed ? (
+                      <div className="chat-query-used">检索 query：{streamQueryUsed}</div>
                     ) : null}
-                    <span className="faint chat-meta">
-                      {meta.model || 'LLM'} · {Math.round(meta.latency_ms ?? 0)} ms
-                    </span>
+                    {streamText ? (
+                      <div className="answer-text">
+                        {streamText}
+                        <span className="stream-cursor" aria-hidden="true" />
+                      </div>
+                    ) : streamStage === 'retrieving' ? (
+                      <div className="answer-text faint">正在知识库中查找相关资料…</div>
+                    ) : null}
                   </div>
-                  {meta.rewritten && meta.query_used ? (
-                    <div className="chat-query-used">检索 query：{meta.query_used}</div>
-                  ) : null}
-                  <div className="answer-text">{message.content}</div>
-                  {citations.length ? (
-                    <div className="answer-cites">
-                      {citations.map((cite) => (
-                        <div key={`${cite.index}-${cite.chunk_id}`} className="cite">
-                          [{cite.index}] {cite.doc_name}
-                          {cite.page ? ` · 第 ${cite.page} 页` : ''}
-                          <span className="faint"> {(cite.preview || '').slice(0, 90)}</span>
-                        </div>
-                      ))}
-                    </div>
-                  ) : null}
                 </div>
-              </div>
-            );
-          })}
-          {sending ? (
-            <>
-              {pendingUser ? (
-                <div className="chat-msg user">
-                  <div className="chat-bubble user">{pendingUser}</div>
-                </div>
-              ) : null}
-              <div className="chat-msg assistant">
-                <div className="answer-card">
-                  <div className="row">
-                    <span className="pill info">
-                      {streamStage === 'retrying'
-                        ? '二次抽取中…'
-                        : streamText
-                          ? '生成中…'
-                          : '处理中…'}
-                    </span>
-                    <span className="faint chat-meta">
-                      {STAGE_LABELS[streamStage] || '正在准备'} · 已用时{' '}
-                      {(elapsedMs / 1000).toFixed(1)}s
-                    </span>
-                  </div>
-                  {streamQueryUsed ? (
-                    <div className="chat-query-used">检索 query：{streamQueryUsed}</div>
-                  ) : null}
-                  {streamText ? (
-                    <div className="answer-text">
-                      {streamText}
-                      <span className="stream-cursor" aria-hidden="true" />
-                    </div>
-                  ) : streamStage === 'retrieving' ? (
-                    <div className="answer-text faint">正在知识库中查找相关资料…</div>
-                  ) : null}
-                </div>
-              </div>
-            </>
+              </>
+            ) : null}
+          </div>
+          {showJump ? (
+            <button
+              type="button"
+              className="chat-jump"
+              onClick={() => stickToBottom('smooth')}
+            >
+              ↓ 回到底部
+            </button>
           ) : null}
         </div>
 
@@ -501,9 +785,13 @@ export default function ChatPanel({ kb, config }: { kb: KnowledgeBase; config: C
             rows={2}
             maxLength={4000}
             placeholder={
-              config.answer ? '输入问题，Enter 发送，Shift+Enter 换行' : 'LLM 未配置，无法发送消息'
+              !hasDocuments
+                ? '请先上传文档'
+                : config.answer
+                  ? '输入问题，Enter 发送，Shift+Enter 换行'
+                  : 'LLM 未配置，无法发送消息'
             }
-            disabled={!config.answer || sending}
+            disabled={!canChat || sending}
             onKeyDown={(event) => {
               if (event.key === 'Enter' && !event.shiftKey) {
                 event.preventDefault();
@@ -519,7 +807,7 @@ export default function ChatPanel({ kb, config }: { kb: KnowledgeBase; config: C
             <button
               type="submit"
               className="btn primary"
-              disabled={!config.answer || !draft.trim()}
+              disabled={!canChat || !draft.trim()}
             >
               发送
             </button>
