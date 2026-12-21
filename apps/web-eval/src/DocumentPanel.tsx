@@ -329,15 +329,15 @@ export default function DocumentPanel({
     const targetKbId = kb.id;
     const ok = await confirm({
       title: '重新解析文档',
-      message: `确定重新解析「${doc.name}」吗？会重新解析、分块、写入向量，并重建该文档的自动评测集。`,
-      confirmText: '开始重解析',
+      message: `确定重新解析「${doc.name}」吗？会重新读取原文件、重新分块并重算向量，同时重建该文档的自动评测集；分块 ID 会变化，基于旧分块的引用将失效。`,
+      confirmText: '开始重新解析',
       danger: false,
     });
     if (!ok || kbIdRef.current !== targetKbId) return;
     try {
       await api(`/documents/${doc.id}/reindex`, { method: 'POST' });
       if (kbIdRef.current !== targetKbId) return;
-      toast('已开始重新解析', 'ok');
+      toast('已开始重新解析，完成后分块与评测集会更新', 'ok');
       setPollBoost((value) => value + 1);
       await loadDocs();
       if (kbIdRef.current === targetKbId) onChanged();
@@ -537,7 +537,11 @@ export default function DocumentPanel({
                         type="button"
                         className="link-btn"
                         disabled={doc.status !== 'ready' || !config.answer}
-                        title={!config.answer ? '未配置 LLM' : undefined}
+                        title={
+                          !config.answer
+                            ? '未配置 LLM'
+                            : '仅基于当前分块重新生成评测集，不重新解析文档或重算向量'
+                        }
                         onClick={() => void regenerateEval(doc)}
                       >
                         重建评测集
@@ -546,9 +550,10 @@ export default function DocumentPanel({
                         type="button"
                         className="link-btn"
                         disabled={['processing', 'pending'].includes(doc.status)}
+                        title="重新读取原文件并重新分块，会重算向量并重建自动评测集；分块 ID 会变化"
                         onClick={() => void reindexDocument(doc)}
                       >
-                        重解析
+                        重新解析
                       </button>
                       <button
                         type="button"

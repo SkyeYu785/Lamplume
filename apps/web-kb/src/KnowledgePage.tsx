@@ -667,9 +667,9 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
     if (!selectedDocIds.size || batchBusy) return;
     const ids = [...selectedDocIds];
     const ok = await confirm({
-      title: '批量重新解析',
-      message: `确定重新解析选中的 ${ids.length} 个文档吗？会重新解析、分块并写入向量索引。`,
-      confirmText: '开始重解析',
+      title: '批量重新解析文档',
+      message: `确定重新解析选中的 ${ids.length} 个文档吗？会重新读取原文件、重新分块并重算向量；分块 ID 会变化，基于旧分块的引用将失效。`,
+      confirmText: '开始重新解析',
       danger: false,
     });
     if (!ok) return;
@@ -679,7 +679,7 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
         ids.map((id) => api(`/documents/${id}/reindex`, { method: 'POST' })),
       );
       const failed = results.filter((result) => result.status === 'rejected').length;
-      if (failed) toast(`${ids.length - failed} 个已开始重解析，${failed} 个提交失败`, 'warn');
+      if (failed) toast(`${ids.length - failed} 个已开始重新解析，${failed} 个提交失败`, 'warn');
       else toast(`已开始重新解析 ${ids.length} 个文档`, 'ok');
       await loadDocs();
       await refreshKbs();
@@ -721,8 +721,8 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
   const reindexDocument = async (doc: DocumentOut) => {
     const ok = await confirm({
       title: '重新解析文档',
-      message: `确定重新解析「${doc.name}」吗？会重新解析文档、重新分块并写入向量索引。`,
-      confirmText: '开始重解析',
+      message: `确定重新解析「${doc.name}」吗？会重新读取原文件、重新分块并重算向量；分块 ID 会变化，基于旧分块的引用将失效。`,
+      confirmText: '开始重新解析',
       danger: false,
     });
     if (!ok) return;
@@ -771,9 +771,10 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
 
   const rebuildVectors = async () => {
     if (!kb || rebuilding) return;
+    const readyCount = docs.filter((doc) => doc.status === 'ready').length;
     const ok = await confirm({
-      title: '重建知识库向量',
-      message: `确定使用当前 embedding 模型（${kb.embedding_model || config.embedding.model}）重建「${kb.name}」的全部向量吗？`,
+      title: '重建向量索引',
+      message: `将使用当前 embedding 模型（${kb.embedding_model || config.embedding.model}）为「${kb.name}」重新计算全部向量。不会重新解析文档或重新分块，分块内容与引用保持不变；仅处理「已就绪」状态的文档（当前 ${readyCount} 篇），重建期间检索结果可能暂时不完整。`,
       confirmText: '开始重建',
       danger: false,
     });
@@ -786,7 +787,7 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
     const hadDocs = docs.length > 0;
     try {
       await api(`/knowledge-bases/${targetKbId}/rebuild-vectors`, { method: 'POST' });
-      toast('已开始重建向量，正在等待索引更新…');
+      toast('已开始重建向量索引，正在等待索引更新…');
       stopRebuildPolling();
       setRebuilding(true);
       let attempts = 0;
@@ -828,15 +829,15 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
             stopRebuildPolling();
             if (failedDocs.length) {
               toast(
-                `向量重建结束，${failedDocs.length} 个文档失败：${
+                `向量索引重建结束，${failedDocs.length} 个文档失败：${
                   failedDocs[0].error || '未知错误'
                 }`,
                 'warn',
               );
             } else if (changed || nextSig !== beforeSig) {
-              toast('向量重建完成，索引已刷新', 'ok');
+              toast('向量索引重建完成，索引已刷新', 'ok');
             } else {
-              toast('已触发向量重建，列表稍后会自动刷新');
+              toast('已触发向量索引重建，列表稍后会自动刷新');
             }
             return;
           }
@@ -845,7 +846,7 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
         }
         if (attempts >= maxAttempts) {
           stopRebuildPolling();
-          toast('向量重建仍在进行，列表稍后会自动刷新');
+          toast('向量索引重建仍在进行，列表稍后会自动刷新');
           return;
         }
         rebuildTimerRef.current = window.setTimeout(() => void poll(), 1200);
@@ -986,8 +987,8 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                     </span>
                   ) : null}
                   {rebuilding ? (
-                    <span className="pill info" title="正在后台重建知识库向量">
-                      向量重建中…
+                    <span className="pill info" title="正在后台重建知识库向量索引，期间检索结果可能暂时不完整">
+                      向量索引重建中…
                     </span>
                   ) : null}
                   <button
@@ -1014,16 +1015,17 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                           role="menuitem"
                           className="more-item"
                           disabled={rebuilding}
+                          title="仅用当前 embedding 模型重新计算向量，不重新解析文档或重新分块；分块内容与引用保持不变"
                           onClick={() => {
                             setActionsOpen(false);
                             void rebuildVectors();
                           }}
                         >
                           {rebuilding
-                            ? '正在重建向量…'
+                            ? '正在重建向量索引…'
                             : kb.embedding_sig
-                              ? '重建向量'
-                              : '建立索引'}
+                              ? '重建向量索引'
+                              : '建立向量索引'}
                         </button>
                         <div className="more-sep" />
                         <button
@@ -1189,9 +1191,10 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                           type="button"
                           className="btn sm"
                           disabled={batchBusy || rebuilding}
+                          title="重新读取原文件、重新分块并重算向量；分块 ID 会变化，基于旧分块的引用将失效"
                           onClick={() => void batchReindex()}
                         >
-                          批量重解析
+                          批量重新解析
                         </button>
                         <button
                           type="button"
@@ -1418,13 +1421,14 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                 role="menuitem"
                 className="more-item"
                 disabled={isDocBusy(docMenu.doc) || batchBusy}
+                title="重新读取原文件、重新分块并重算向量；分块 ID 会变化，基于旧分块的引用将失效"
                 onClick={() => {
                   const target = docMenu.doc;
                   setDocMenu(null);
                   void reindexDocument(target);
                 }}
               >
-                重解析
+                重新解析
               </button>
               <div className="more-sep" />
               <button

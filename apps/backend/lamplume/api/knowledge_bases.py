@@ -89,8 +89,9 @@ def rebuild_knowledge_base_vectors(kb_id: str, background: BackgroundTasks) -> d
             raise HTTPException(
                 status_code=409,
                 detail=(
-                    f"知识库索引由 {stored_sig} 生成，当前 embedding 配置为 "
-                    f"{embedder.name}:{embedder.model}:*，两者不一致。"
+                    f"该知识库建索引时使用的 embedding 配置为 {stored_sig}，当前配置为 "
+                    f"{embedder.name}:{embedder.model}，两者不一致，无法重建向量索引。"
+                    "请恢复原 embedding 配置，或新建知识库后重新上传文档。"
                 ),
             )
     background.add_task(ingestion.rebuild_kb_vectors, kb_id)
