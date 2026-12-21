@@ -46,15 +46,6 @@ function ConsoleApp() {
           <span className="brand-sub">知识库</span>
         </a>
         <div className="topbar-right">
-          {health ? (
-            <span
-              className={`badge ${health.embedding.provider === 'hash' ? 'warn' : 'ghost'}`}
-              title={`embedding: ${health.embedding.provider} / ${health.embedding.model}`}
-            >
-              <span className="dot" />
-              {health.embedding.provider === 'hash' ? '内置 hash 向量' : health.embedding.model}
-            </span>
-          ) : null}
           {config && !config.llm.configured ? (
             <span className="badge warn" title="未配置 LLM，知识库问答不可用">
               <span className="dot" />

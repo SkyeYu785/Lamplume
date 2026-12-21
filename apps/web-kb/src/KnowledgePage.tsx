@@ -1009,20 +1009,6 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                     </button>
                     {actionsOpen ? (
                       <div className="more-menu" role="menu">
-                        {kb.embedding_sig ? (
-                          <>
-                            <div
-                              className="more-info"
-                              title={`embedding 签名：${kb.embedding_sig}`}
-                            >
-                              <span className="more-info-label">向量模型</span>
-                              <span className="more-info-value">
-                                {kb.embedding_provider}/{kb.embedding_model} · {kb.embedding_dim} 维
-                              </span>
-                            </div>
-                            <div className="more-sep" />
-                          </>
-                        ) : null}
                         <button
                           type="button"
                           role="menuitem"

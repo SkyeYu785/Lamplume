@@ -254,26 +254,6 @@
   background: var(--border);
 }
 
-.more-info {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 6px 10px 5px;
-  max-width: 250px;
-}
-
-.more-info-label {
-  color: var(--faint);
-  font-size: 11px;
-}
-
-.more-info-value {
-  color: var(--muted);
-  font-size: 12px;
-  line-height: 1.4;
-  overflow-wrap: anywhere;
-}
-
 .stream-cursor {
   display: inline-block;
   width: 7px;
