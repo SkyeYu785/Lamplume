@@ -454,6 +454,7 @@ function App() {
   const [dirty, setDirty] = useState(false);
   const [providerRestartNeeded, setProviderRestartNeeded] = useState(false);
   const [followLogs, setFollowLogs] = useState(true);
+  const [wrapLogs, setWrapLogs] = useState(false);
   const [closePrompt, setClosePrompt] = useState(false);
   const [closing, setClosing] = useState(false);
   const [touchedFields, setTouchedFields] = useState<Partial<Record<ValidatedField, boolean>>>({});
@@ -510,7 +511,7 @@ function App() {
   useEffect(() => {
     if (!followRef.current) return;
     if (logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight;
-  }, [status?.logs.length, logQuery, page]);
+  }, [status?.logs.length, logQuery, page, wrapLogs]);
 
   useEffect(() => {
     if (!config || !dirty) return;
@@ -1659,6 +1660,14 @@ function App() {
                 </div>
                 <button
                   type="button"
+                  className={`ghost small${wrapLogs ? '' : ' off'}`}
+                  aria-pressed={wrapLogs}
+                  onClick={() => setWrapLogs((current) => !current)}
+                >
+                  自动换行
+                </button>
+                <button
+                  type="button"
                   className={`ghost small${followLogs ? '' : ' off'}`}
                   aria-pressed={followLogs}
                   disabled={!visibleLogs.length}
@@ -1679,7 +1688,7 @@ function App() {
                 </button>
               </div>
               <div className="logs-frame">
-                <pre className="logs" ref={logRef} onScroll={handleLogScroll}>
+                <pre className={`logs${wrapLogs ? ' wrap' : ''}`} ref={logRef} onScroll={handleLogScroll}>
                   {visibleLogs.length
                     ? visibleLogs.join('\n')
                     : logs.length

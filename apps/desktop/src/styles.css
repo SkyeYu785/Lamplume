@@ -719,8 +719,8 @@ button.small {
 
 /* Logs page */
 .logs-toolbar { display: flex; align-items: center; gap: 6px; flex: none; }
-.logs-search { position: relative; display: flex; align-items: center; flex: 0 0 50%; min-width: 0; }
-.logs-toolbar > button:first-of-type { margin-left: auto; }
+.logs-toolbar > button { flex: none; white-space: nowrap; }
+.logs-search { position: relative; display: flex; align-items: center; flex: 1 1 50%; min-width: 140px; }
 .logs-search > svg { position: absolute; left: 8px; color: var(--text-3); pointer-events: none; }
 .logs-search input {
   width: 100%;
@@ -773,6 +773,10 @@ button.small {
   line-height: 1.5;
   color: var(--logs-text);
   background: transparent;
+  white-space: pre;
+  word-break: normal;
+}
+.logs.wrap {
   white-space: pre-wrap;
   word-break: break-word;
 }
