@@ -202,6 +202,8 @@ def test_is_refusal_only_matches_pure_refusals():
     assert _is_refusal("根据现有资料无法回答。") is True
     assert _is_refusal("根据现有资料无法回答。资料中未出现“灯翎”相关的信息。[1]") is True
     assert _is_refusal("资料不足，没有找到相关条款。[1]") is True
+    assert _is_refusal("根据现有资料无法回答。请补充相关文档后再试。") is True
+    assert _is_refusal("资料中没有相关信息。建议您咨询相关部门。") is True
     assert (
         _is_refusal(
             "根据现有资料无法回答。资料中提到截至2025年6月，全职员工人数为1,860人，"
@@ -211,6 +213,44 @@ def test_is_refusal_only_matches_pure_refusals():
     )
     assert _is_refusal("资料中提到截至2025年6月，全职员工人数为1,860人。[1]") is False
     assert _is_refusal("资料不足，无法确定具体金额，但2024年营收为8.62亿元[1]。") is False
+    assert _is_refusal("该套餐不包含国际漫游[1]。") is False
+    assert _is_refusal("系统找不到配置文件时会使用默认值[1]。") is False
+    assert _is_refusal("服务未包含硬件维护[1]。") is False
+
+
+def test_refusal_with_advice_still_triggers_retry(monkeypatch):
+    source = "人员规模：截至 2025 年 6 月，全职员工 1,860 人，其中研发人员占比 46%。"
+    monkeypatch.setattr(
+        "lamplume.services.answer.retrieval.retrieve",
+        lambda *args, **kwargs: ([_hit(source, source, "公司介绍.pdf")], 1, 8.0, {}),
+    )
+    fake = FakeLLM(
+        [
+            "根据现有资料无法回答。请补充相关文档后再试。",
+            f"证据：{source}\n答案：公司有 1,860 人[1]",
+        ]
+    )
+
+    result = answer_question("kb-1", "公司有多少人", llm=fake)
+
+    assert result["refused"] is False
+    assert result["retried"] is True
+    assert fake.calls == 2
+
+
+def test_negative_factual_answer_is_not_marked_refused(monkeypatch):
+    source = "国际漫游服务说明：该套餐不包含国际漫游。"
+    monkeypatch.setattr(
+        "lamplume.services.answer.retrieval.retrieve",
+        lambda *args, **kwargs: ([_hit(source, source, "套餐说明.md")], 1, 8.0, {}),
+    )
+    fake = FakeLLM("该套餐不包含国际漫游[1]。")
+
+    result = answer_question("kb-1", "该套餐包含国际漫游吗？", llm=fake)
+
+    assert result["refused"] is False
+    assert result["grounded"] is True
+    assert fake.calls == 1
 
 
 def test_mixed_refusal_answer_is_not_marked_refused(monkeypatch):
@@ -235,8 +275,13 @@ def test_mixed_refusal_answer_is_not_marked_refused(monkeypatch):
 
 def test_subject_matching_handles_general_questions():
     evidence = "人员规模：截至 2025 年 6 月，全职员工 1,860 人，其中研发人员占比 46%。"
-    assert _query_key("公司有多少人") == "人"
+    assert _query_key("公司有多少人") == "人数"
     assert _subject_matches("公司有多少人", evidence) is True
+    assert _subject_matches("公司有多少人", "其中研发人员占比 46%。") is False
+    assert (
+        _retry_is_grounded("46%[1]", "其中研发人员占比 46%。", "其中研发人员占比 46%。", "公司有多少人")
+        is False
+    )
     assert _subject_matches("公司什么时候成立的？", "公司成立于 2016 年 3 月。") is True
     assert _subject_matches("灯翎是什么", "灯翎（Lamplume）是一个 RAG 检索后端。") is True
 

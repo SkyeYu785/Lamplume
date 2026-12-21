@@ -17,20 +17,14 @@ CITATION_RE = re.compile(r"\[(\d{1,2})\]")
 REFUSAL_MARKERS = (
     "无法回答",
     "资料不足",
-    "没有找到",
-    "找不到",
-    "无法找到",
-    "未提供",
     "无法确定",
     "没有相关信息",
     "无法从资料",
-    "未出现",
-    "未提及",
-    "未提到",
-    "没有提及",
-    "没有提到",
-    "未包含",
-    "不包含",
+)
+_MATERIAL_REFUSAL_RE = re.compile(
+    r"(资料|文档|原文|知识库|材料|表格|内容|上下文)[^。！？!?\n]{0,12}"
+    r"(没有找到|未找到|找不到|无法找到|未提供|未出现|未提及|未提到|"
+    r"没有提及|没有提到|未包含|不包含)"
 )
 
 SYSTEM_PROMPT = """你是企业知识库问答助手。只能依据用户提供的【资料】回答，禁止使用资料之外的知识。
@@ -87,33 +81,48 @@ _AFFIRMATIVE_EVIDENCE_RE = re.compile(
 _CONTRAST_RE = re.compile(r"但|不过|然而")
 
 
-def _clause_answers(clause: str) -> bool:
-    """A refusal-flavoured clause that still quotes evidence is an answer attempt."""
+def _is_refusal_clause(clause: str) -> bool:
+    return any(marker in clause for marker in REFUSAL_MARKERS) or bool(
+        _MATERIAL_REFUSAL_RE.search(clause)
+    )
+
+
+def _has_evidence_signal(clause: str) -> bool:
     stripped = _CITATION_STRIP_RE.sub("", clause)
     if _AFFIRMATIVE_EVIDENCE_RE.search(stripped):
         return True
     return bool(_CONTRAST_RE.search(stripped) and re.search(r"\d", stripped))
 
 
+def _is_substantive_clause(clause: str) -> bool:
+    if _has_evidence_signal(clause):
+        return True
+    stripped = _CITATION_STRIP_RE.sub("", clause)
+    if not _COMPACT_RE.sub("", stripped):
+        return False
+    return bool(CITATION_RE.search(clause) or re.search(r"\d", stripped))
+
+
 def _is_refusal(answer: str) -> bool:
     """Only treat an answer as refused when no substantive content remains."""
     text = (answer or "").strip()
-    if not text or not any(marker in text for marker in REFUSAL_MARKERS):
+    if not text or not _is_refusal_clause(text):
         return False
     for clause in _SENTENCE_SPLIT_RE.split(text):
         clause = clause.strip()
         if not clause:
             continue
-        if any(marker in clause for marker in REFUSAL_MARKERS):
-            if _clause_answers(clause):
+        if _is_refusal_clause(clause):
+            if _has_evidence_signal(clause):
                 return False
             continue
-        substance = _COMPACT_RE.sub("", _CITATION_STRIP_RE.sub("", clause))
-        if len(substance) >= 4:
+        if _is_substantive_clause(clause):
             return False
     return True
 
 
+_QUERY_NORMALIZE_RE = re.compile(r"有多少人|多少人|有几个人|几个人")
+_HEADCOUNT_RE = re.compile(r"\d[\d,]*(?:\.\d+)?\s*(?:人|名|位)")
 _QUERY_STOP_RE = re.compile(
     r"请问|请|是多少|有多少|多少|是什么|什么时候|什么|何时|有几|几号|几月|几天|几个|几|"
     r"如何|怎么样|怎么|为什么|哪家|哪个|哪些|哪里|在哪|是谁|是否|有没有|"
@@ -123,7 +132,8 @@ _QUERY_STOP_RE = re.compile(
 
 def _query_key(query: str) -> str:
     """Strip question scaffolding and numbers, leaving the subject phrase."""
-    return _QUERY_STOP_RE.sub("", query).strip(" ，。？?！!：:")
+    normalized = _QUERY_NORMALIZE_RE.sub("人数", query)
+    return _QUERY_STOP_RE.sub("", normalized).strip(" ，。？?！!：:")
 
 
 def _subject_matches(query: str, evidence: str) -> bool:
@@ -134,6 +144,8 @@ def _subject_matches(query: str, evidence: str) -> bool:
     """
     key = _query_key(query)
     if not key:
+        return True
+    if key == "人数" and _HEADCOUNT_RE.search(evidence):
         return True
     compact_evidence = _compact(evidence)
     if key in compact_evidence:
