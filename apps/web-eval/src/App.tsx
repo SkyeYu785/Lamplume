@@ -3,6 +3,7 @@ import { api, subscribeAuthState } from '@shared/api';
 import EvalPage from './EvalPage';
 import type { Config, Health } from '@shared/types';
 import { ApiKeyGate, EmptyState, LogoMark, ToastProvider } from '@shared/ui';
+import { ThemeToggle } from '@shared/theme';
 
 function ConsoleApp() {
   const [config, setConfig] = useState<Config | null>(null);
@@ -60,6 +61,7 @@ function ConsoleApp() {
               LLM 未配置
             </span>
           ) : null}
+          <ThemeToggle />
         </div>
       </header>
 

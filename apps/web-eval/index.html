@@ -6,6 +6,23 @@
     <title>灯翎 · 评测中心</title>
     <meta name="description" content="灯翎 Lamplume · 评测中心：文档上传、自动生成评测集、检索与答案评测" />
     <meta name="theme-color" content="#F4F6F9" />
+    <script>
+      (function () {
+        try {
+          var pref = window.localStorage.getItem('lamplume.theme');
+          if (pref !== 'light' && pref !== 'dark' && pref !== 'system') pref = 'system';
+          var dark =
+            pref === 'dark' ||
+            (pref === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+          document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+          document.documentElement.dataset.themePref = pref;
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) meta.setAttribute('content', dark ? '#10151C' : '#F4F6F9');
+        } catch (error) {
+          document.documentElement.dataset.theme = 'light';
+        }
+      })();
+    </script>
     <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
   </head>
   <body>
