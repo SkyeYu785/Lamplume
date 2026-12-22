@@ -48,7 +48,8 @@
                     └───────┬────────┘     └───────┬────────┘
                             │                      │
                     ┌───────▼──────────────────────▼────────┐
-                    │  SQLite：documents / chunks / 向量 BLOB │
+                    │  SQLite：documents / chunks / 元数据   │
+                    │  Chroma：child 向量（HNSW）            │
                     └───────────────────────────────────────┘
 ```
 
@@ -105,14 +106,13 @@ pnpm dev:desktop    # http://localhost:5175（Tauri 配置页）
 pnpm install
 
 # 2. 在仓库根目录手动创建 Python 3.12 虚拟环境并安装后端依赖
-#    桌面端强制使用嵌入式 Chroma，因此需要带 [chroma]
 uv venv --python 3.12 .venv
-uv pip install --python .venv\Scripts\python.exe -e "./apps/backend[dev,chroma]"
+uv pip install --python .venv\Scripts\python.exe -e "./apps/backend[dev]"
 
 # 未安装 uv 时，也可用 conda 创建专用环境（启动桌面端前需激活，或设置 LAMPLUME_PYTHON）：
 # conda create -n lamplume python=3.12 -y
 # conda activate lamplume
-# pip install -e "./apps/backend[dev,chroma]"
+# pip install -e "./apps/backend[dev]"
 
 # 3. 构建两个 Web 页面产物（桌面端启动服务时会检查 apps/web-kb/dist 与 apps/web-eval/dist）
 pnpm build
@@ -148,7 +148,7 @@ pnpm tauri:build                                                    # 打包（�
 
 `build_runtime.py` 默认增量执行：复用已有 `runtime/` 中的 Python 解释器；`pyproject.toml` 未变化时只重新安装本地 `lamplume` 包（不重装第三方依赖），依赖变化时才全量重装依赖。需要彻底重建运行时（例如切换 Python 版本或运行时损坏）时再加 `--force`。
 
-本地开发（debug 构建）只使用仓库根目录 `.venv` 中的 Python（Windows：`.venv\Scripts\python.exe`，macOS / Linux：`.venv/bin/python3`）与 PATH 中的 `python` / `python3`，不会使用 `runtime/`；也可通过 `LAMPLUME_PYTHON=/path/to/python` 指定解释器。桌面启动器默认使用嵌入式 Chroma，开发环境需安装 `pip install -e "./apps/backend[dev,chroma]"`。
+本地开发（debug 构建）只使用仓库根目录 `.venv` 中的 Python（Windows：`.venv\Scripts\python.exe`，macOS / Linux：`.venv/bin/python3`）与 PATH 中的 `python` / `python3`，不会使用 `runtime/`；也可通过 `LAMPLUME_PYTHON=/path/to/python` 指定解释器。桌面启动器使用嵌入式 Chroma，开发环境安装 `pip install -e "./apps/backend[dev]"` 即可。
 
 ## Embedding 配置
 
@@ -380,7 +380,7 @@ python apps/backend/scripts/eval_baseline.py --dataset "E-201离心泵手册 · 
 | `LAMPLUME_RELATIVE_CUTOFF` | `0` | 低于 `top × 该值` 的结果丢弃；0 关闭，建议用评测集标定 |
 | `LAMPLUME_MAX_PER_DOC` | `0` | 每文档最多返回的分块数，0 不限 |
 | `LAMPLUME_DEDUPE_PARENT` | `true` | 同一父块只保留最高分子块 |
-| `LAMPLUME_VECTOR_STORE` | `memory` | `memory` / `chroma` |
+| `LAMPLUME_VECTOR_STORE` | `chroma` | 仅支持 `chroma`（`memory` 模式已移除） |
 | `LAMPLUME_CHROMA_PATH` | `chroma` | 相对 `LAMPLUME_DATA_DIR` 的本地目录 |
 | `LAMPLUME_CHROMA_URL` | – | 设置后改用 Chroma server |
 | `LAMPLUME_CHROMA_COLLECTION` | `lamplume_chunks` | collection 名称 |
@@ -487,32 +487,23 @@ python apps/backend/scripts/make_test_docs.py --out testdata/p0
 
 `pytest apps/backend/tests/test_p0_documents.py`（在 `apps/backend` 下执行）会现场生成这些文件并断言上述行为。
 
-### 向量存储（memory / Chroma）
+### 向量存储（Chroma）
 
-向量层有两套实现，通过 `LAMPLUME_VECTOR_STORE` 切换：
+向量层统一使用嵌入式 Chroma（`chromadb` 已作为后端必装依赖），通过 `LAMPLUME_VECTOR_STORE` 配置（默认 `chroma`，仅支持 `chroma`）：
 
-| | `memory`（默认） | `chroma` |
-| --- | --- | --- |
-| 向量位置 | SQLite `chunks.embedding` | Chroma collection |
-| 检索时 | 全量载入 numpy 矩阵 | 查询 Chroma（HNSW） |
-| 文档变更 | 整库重建向量索引 | 只 upsert/delete 该文档 |
-| 规模 | 约十万级 | 百万级（视资源） |
-| 依赖 | 无 | `chromadb` |
+| | 说明 |
+| --- | --- |
+| 向量位置 | Chroma collection（SQLite 只保留文本与元数据） |
+| 检索时 | 查询 Chroma（HNSW，cosine） |
+| 文档变更 | 只 upsert / delete 该文档 |
 
 ```bash
-pip install -e "./apps/backend[chroma]"
-
 # 环境变量
 LAMPLUME_VECTOR_STORE=chroma
 LAMPLUME_CHROMA_PATH=chroma
 LAMPLUME_CHROMA_COLLECTION=lamplume_chunks
 LAMPLUME_CHROMA_SEARCH_EF=100
-
-# 把已有 SQLite 向量回填到 Chroma（可重复执行）
-python apps/backend/scripts/migrate_vectors.py
 ```
-
-回滚只需把 `LAMPLUME_VECTOR_STORE` 改回 `memory`——SQLite 里的向量一直都在。
 
 > 注意：Chroma 只接管向量层，BM25 仍在进程内全量构建；要做到完全增量，下一步需要把 BM25 迁到 FTS5 或搜索引擎。
 
@@ -658,7 +649,7 @@ apps/
         embedding.py   hash / sentence-transformers / openai
         bm25.py        中文 uni/bi-gram BM25
         rerank.py      rerank 客户端（HTTP / 本地 CrossEncoder）
-        vector_store.py 向量存储（memory / Chroma）
+        vector_store.py 向量存储（Chroma）
         llm.py         OpenAI 兼容 LLM 客户端
         answer.py      检索 + 引用生成 + 拒答 + 证据重试
         answer_eval.py 答案级评测（LLM judge）
@@ -692,7 +683,7 @@ cd apps/backend && pytest
 
 ## 设计取舍与已知限制
 
-- **单机 SQLite + 内存向量检索（默认）**：目标是单机 10 万级分块以内、开箱即用。更大的数据量请启用 `LAMPLUME_VECTOR_STORE=chroma`，或替换为 Milvus / Qdrant / pgvector（`vector_store.py` 是唯一入口）
+- **SQLite 元数据 + 嵌入式 Chroma 向量检索**：开箱即用、单机可运行；如未来需要更大规模，可替换为 Milvus / Qdrant / pgvector（`vector_store.py` 是唯一入口）
 - **OCR 为可选依赖**：默认安装不含 OCR，图片上传、扫描件 PDF 与未启用 OCR 时的嵌入图片会给出明确提示；安装 `lamplume[ocr]` 或 Tesseract 后自动启用（单份 PDF 默认最多 OCR 50 页/图片，可通过 `LAMPLUME_OCR_MAX_PAGES` 调整）。OCR 只提取图片中的文字，不描述纯图形、照片或复杂图表结构
 - **PDF 解析依赖 pdfplumber**：有边框的表格会抽成结构化表格；无边框表格和多栏排版仍可能退化成文本
 - **EML 附件正文不递归解析**：邮件会列出附件名，但不会把附件内容继续展开入库

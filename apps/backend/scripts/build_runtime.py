@@ -220,7 +220,7 @@ def main() -> int:
                     "--link-mode",
                     "copy",
                     "--compile-bytecode",
-                    ".[chroma]",
+                    ".",
                 ]
             )
             trim_runtime(site_packages)

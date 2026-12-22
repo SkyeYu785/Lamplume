@@ -10,36 +10,36 @@ from lamplume.services import retrieval
 from lamplume.services.embedding import get_embedder
 from lamplume.services.vector_store import (
     ChromaVectorStore,
-    MemoryVectorStore,
     VectorRecord,
     get_vector_store,
 )
 
 
-def test_memory_store_is_the_default(client, kb):
+def test_chroma_store_is_the_default(client, kb):
     upload(client, kb["id"], "E-201.md", SAMPLE)
     store = get_vector_store()
 
-    assert isinstance(store, MemoryVectorStore)
+    assert isinstance(store, ChromaVectorStore)
     vector = get_embedder().embed_query("最大工作压力")
     hits = store.query(kb["id"], vector, 3)
     assert hits
     assert all(isinstance(chunk_id, str) for chunk_id, _ in hits)
 
 
-def test_memory_store_invalidates_after_change(client, kb):
-    upload(client, kb["id"], "E-201.md", SAMPLE)
-    store = get_vector_store()
-    vector = get_embedder().embed_query("机械密封")
-    assert store.query(kb["id"], vector, 5)
-
-    retrieval.invalidate(kb["id"])
-    assert store.query(kb["id"], vector, 5)
+def test_memory_mode_is_rejected(client, kb, monkeypatch):
+    monkeypatch.setenv("LAMPLUME_VECTOR_STORE", "memory")
+    get_settings.cache_clear()
+    get_vector_store.cache_clear()
+    try:
+        with pytest.raises(RuntimeError, match="memory 模式已移除"):
+            get_vector_store()
+    finally:
+        monkeypatch.undo()
+        get_settings.cache_clear()
+        get_vector_store.cache_clear()
 
 
 def test_chroma_store_roundtrip_and_delete(tmp_path):
-    pytest.importorskip("chromadb")
-
     store = ChromaVectorStore(
         path=str(tmp_path / "chroma"), url="", collection="lamplume_test"
     )
@@ -78,42 +78,33 @@ def test_chroma_store_roundtrip_and_delete(tmp_path):
     assert store._collection.get(ids=["c1", "c2"])["ids"] == []
 
 
-def test_chroma_mode_keeps_vectors_out_of_sqlite(client, kb, monkeypatch, tmp_path):
-    pytest.importorskip("chromadb")
-    monkeypatch.setenv("LAMPLUME_VECTOR_STORE", "chroma")
-    monkeypatch.setenv("LAMPLUME_CHROMA_PATH", str(tmp_path / "chroma"))
-    get_settings.cache_clear()
-    get_vector_store.cache_clear()
-    get_embedder.cache_clear()
-    try:
-        result = upload(client, kb["id"], "E-201.md", SAMPLE)
-        doc_id = result["accepted"][0]["id"]
-        assert client.get(f"/v1/documents/{doc_id}").json()["status"] == "ready"
+def test_vectors_live_in_chroma_not_sqlite(client, kb):
+    result = upload(client, kb["id"], "E-201.md", SAMPLE)
+    doc_id = result["accepted"][0]["id"]
+    assert client.get(f"/v1/documents/{doc_id}").json()["status"] == "ready"
 
-        rows = db.query_all(
-            "SELECT embedding, dim, embedding_sig FROM chunks"
-            " WHERE doc_id = ? AND level = 'child'",
-            (doc_id,),
-        )
-        assert rows
-        assert all(row["embedding"] is None for row in rows)
-        assert all(row["dim"] == 256 for row in rows)
-        assert all(row["embedding_sig"] == "hash:hashing-256:256" for row in rows)
+    columns = {
+        row["name"] for row in db.query_all("PRAGMA table_info(chunks)")
+    }
+    assert "embedding" not in columns
+    rows = db.query_all(
+        "SELECT dim, embedding_sig FROM chunks"
+        " WHERE doc_id = ? AND level = 'child'",
+        (doc_id,),
+    )
+    assert rows
+    assert all(row["dim"] == 256 for row in rows)
+    assert all(row["embedding_sig"] == "hash:hashing-256:256" for row in rows)
 
-        store = get_vector_store()
-        assert isinstance(store, ChromaVectorStore)
-        stored = store._collection.get(where={"doc_id": doc_id}, include=["documents"])
-        assert stored["ids"]
-        assert all(document is None for document in stored["documents"])
+    store = get_vector_store()
+    stored = store._collection.get(where={"doc_id": doc_id}, include=["documents"])
+    assert stored["ids"]
+    assert all(document is None for document in stored["documents"])
 
-        hits = client.post(
-            "/v1/retrieve",
-            json={"kb_id": kb["id"], "query": "E-201 最大工作压力", "top_k": 3},
-        ).json()["hits"]
-        assert hits
-        assert any("0.8MPa" in hit["text"] for hit in hits)
-    finally:
-        monkeypatch.undo()
-        get_settings.cache_clear()
-        get_vector_store.cache_clear()
-        get_embedder.cache_clear()
+    hits = client.post(
+        "/v1/retrieve",
+        json={"kb_id": kb["id"], "query": "E-201 最大工作压力", "top_k": 3},
+    ).json()["hits"]
+    assert hits
+    assert any("0.8MPa" in hit["text"] for hit in hits)
+    assert retrieval.get_index(kb["id"]).size == len(rows)

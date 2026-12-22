@@ -40,7 +40,7 @@ async def lifespan(_: FastAPI):
     db.init_db()
     try:
         summary = ingestion.reconcile_vectors_on_startup()
-        if summary["synced"] or summary["failed"] or summary["cleared_blobs"] or summary["backfilled_kb"]:
+        if summary["synced"] or summary["failed"]:
             logger.info("startup reconciliation: %s", summary)
     except Exception:  # noqa: BLE001 - /health/ready reports a broken vector store
         logger.warning("startup vector reconciliation failed", exc_info=True)

@@ -23,7 +23,6 @@ from lamplume.services.embedding import OpenAIEmbedder, get_embedder
 from lamplume.services.llm import LLMUnavailable
 from lamplume.services.vector_store import (
     ChromaVectorStore,
-    MemoryVectorStore,
     get_vector_store,
 )
 
@@ -206,17 +205,29 @@ def test_kb_embedding_metadata_and_mismatch(client, kb):
     ).status_code == 200
 
 
-class FailingChromaLikeStore(MemoryVectorStore):
+class FailingChromaLikeStore:
     name = "chroma"
 
     def __init__(self) -> None:
-        super().__init__()
         self.fail = True
         self.status_at_upsert: str | None = None
         self.records = []
 
-    def delete(self, kb_id: str, doc_id: str | None = None) -> None:
+    def invalidate(self, kb_id: str | None = None) -> None:
         return None
+
+    def delete(self, kb_id: str, doc_id: str | None = None) -> None:
+        if doc_id is None:
+            self.records = [r for r in self.records if r.metadata.get("kb_id") != kb_id]
+        else:
+            self.records = [
+                r
+                for r in self.records
+                if not (
+                    r.metadata.get("kb_id") == kb_id
+                    and r.metadata.get("doc_id") == doc_id
+                )
+            ]
 
     def upsert(self, records) -> None:
         if self.fail:
@@ -227,6 +238,19 @@ class FailingChromaLikeStore(MemoryVectorStore):
                 )["status"]
             raise RuntimeError("chroma write boom")
         self.records.extend(records)
+
+    def query(self, kb_id: str, vector, limit: int) -> list[tuple[str, float]]:
+        rows = [r for r in self.records if r.metadata.get("kb_id") == kb_id]
+        if not rows or limit <= 0:
+            return []
+        query = np.asarray(vector, dtype=np.float32)
+        scored = []
+        for record in rows:
+            candidate = np.asarray(record.embedding, dtype=np.float32)
+            denominator = float(np.linalg.norm(query) * np.linalg.norm(candidate)) or 1.0
+            scored.append((record.id, float(np.dot(query, candidate) / denominator)))
+        scored.sort(key=lambda item: item[1], reverse=True)
+        return scored[:limit]
 
     def doc_counts(self) -> dict[str, int]:
         counts: dict[str, int] = {}
@@ -239,6 +263,7 @@ class FailingChromaLikeStore(MemoryVectorStore):
 def test_chroma_write_failure_keeps_document_indexed_and_startup_backfills(client, kb, monkeypatch):
     fake = FailingChromaLikeStore()
     monkeypatch.setattr("lamplume.services.ingestion.get_vector_store", lambda: fake)
+    monkeypatch.setattr("lamplume.services.retrieval.get_vector_store", lambda: fake)
 
     result = upload(client, kb["id"], "E-201.md", SAMPLE)
     doc_id = result["accepted"][0]["id"]
@@ -248,9 +273,9 @@ def test_chroma_write_failure_keeps_document_indexed_and_startup_backfills(clien
     assert fake.status_at_upsert == "indexed"
 
     rows = db.query_all(
-        "SELECT embedding FROM chunks WHERE doc_id = ? AND level = 'child'", (doc_id,)
+        "SELECT id FROM chunks WHERE doc_id = ? AND level = 'child'", (doc_id,)
     )
-    assert rows and all(row["embedding"] is None for row in rows)
+    assert rows
 
     # indexed documents are not retrieved.
     hits = client.post(
@@ -274,60 +299,32 @@ def test_chroma_write_failure_keeps_document_indexed_and_startup_backfills(clien
     assert any("0.8MPa" in hit["text"] for hit in hits)
 
 
-def test_chroma_startup_migrates_legacy_blobs_and_repairs_missing_vectors(client, kb, tmp_path):
-    # First index in memory mode (legacy style: SQLite holds vector BLOBs).
+def test_chroma_startup_repairs_missing_vectors(client, kb):
     result = upload(client, kb["id"], "E-201.md", SAMPLE)
     doc_id = result["accepted"][0]["id"]
     assert client.get(f"/v1/documents/{doc_id}").json()["status"] == "ready"
     chunk_count = client.get(f"/v1/documents/{doc_id}").json()["chunk_count"]
-    legacy_blobs = db.query_one(
-        "SELECT COUNT(*) AS n FROM chunks WHERE doc_id = ? AND embedding IS NOT NULL",
-        (doc_id,),
-    )["n"]
-    assert legacy_blobs == chunk_count
 
-    # Simulate a pre-Phase-1 database with missing KB metadata.
+    # Simulate a missing Chroma index (SQLite text is the source of truth).
+    store = get_vector_store()
+    assert isinstance(store, ChromaVectorStore)
+    store.delete(kb["id"], doc_id)
+    assert store.count(kb["id"]) == 0
     db.execute(
-        "UPDATE knowledge_bases SET embedding_provider = '', embedding_model = '',"
-        " embedding_dim = 0, embedding_sig = '' WHERE id = ?",
-        (kb["id"],),
+        "UPDATE documents SET status = 'indexed', error = NULL WHERE id = ?", (doc_id,)
     )
 
-    with env_vars(
-        LAMPLUME_VECTOR_STORE="chroma",
-        LAMPLUME_CHROMA_PATH=str(tmp_path / "chroma"),
-    ):
-        store = get_vector_store()
-        assert isinstance(store, ChromaVectorStore)
-        summary = ingestion.reconcile_vectors_on_startup()
-        assert summary["backfilled_kb"] == 1
-        assert summary["synced"] == 1
-        assert summary["cleared_blobs"] == legacy_blobs
-        assert store.count(kb["id"]) == chunk_count
+    summary = ingestion.reconcile_vectors_on_startup()
+    assert summary["synced"] == 1
+    assert summary["failed"] == 0
+    assert store.count(kb["id"]) == chunk_count
+    assert client.get(f"/v1/documents/{doc_id}").json()["status"] == "ready"
 
-        kb_payload = client.get(f"/v1/knowledge-bases/{kb['id']}").json()
-        assert kb_payload["embedding_sig"] == "hash:hashing-256:256"
-        assert kb_payload["embedding_dim"] == 256
-        assert db.query_one(
-            "SELECT COUNT(*) AS n FROM chunks WHERE embedding IS NOT NULL"
-        )["n"] == 0
-
-        # Simulate a missing Chroma index (SQLite text is the source of truth).
-        store.delete(kb["id"], doc_id)
-        assert store.count(kb["id"]) == 0
-        db.execute(
-            "UPDATE documents SET status = 'indexed', error = NULL WHERE id = ?", (doc_id,)
-        )
-        summary = ingestion.reconcile_vectors_on_startup()
-        assert summary["synced"] == 1
-        assert store.count(kb["id"]) == chunk_count
-        assert client.get(f"/v1/documents/{doc_id}").json()["status"] == "ready"
-
-        hits = client.post(
-            "/v1/retrieve", json={"kb_id": kb["id"], "query": "最大工作压力", "top_k": 3}
-        ).json()["hits"]
-        assert hits
-        assert any("0.8MPa" in hit["text"] for hit in hits)
+    hits = client.post(
+        "/v1/retrieve", json={"kb_id": kb["id"], "query": "最大工作压力", "top_k": 3}
+    ).json()["hits"]
+    assert hits
+    assert any("0.8MPa" in hit["text"] for hit in hits)
 
 
 def test_rebuild_kb_vectors_endpoint_restores_chroma(client, kb, tmp_path):
@@ -357,18 +354,13 @@ def test_rebuild_kb_vectors_endpoint_restores_chroma(client, kb, tmp_path):
         assert hits
 
 
-def test_rebuild_kb_vectors_memory_updates_sqlite_blobs(client, kb):
+def test_rebuild_kb_vectors_keeps_vectors_in_chroma(client, kb):
     result = upload(client, kb["id"], "E-201.md", SAMPLE)
     doc_id = result["accepted"][0]["id"]
     chunk_count = client.get(f"/v1/documents/{doc_id}").json()["chunk_count"]
     assert client.post(f"/v1/knowledge-bases/{kb['id']}/rebuild-vectors").status_code == 202
     assert client.get(f"/v1/documents/{doc_id}").json()["status"] == "ready"
-    blobs = db.query_one(
-        "SELECT COUNT(*) AS n FROM chunks WHERE doc_id = ? AND level = 'child'"
-        " AND embedding IS NOT NULL",
-        (doc_id,),
-    )["n"]
-    assert blobs == chunk_count
+    assert get_vector_store().count(kb["id"]) == chunk_count
     hits = client.post(
         "/v1/retrieve", json={"kb_id": kb["id"], "query": "机械密封", "top_k": 3}
     ).json()["hits"]

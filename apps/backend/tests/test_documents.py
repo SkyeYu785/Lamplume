@@ -30,7 +30,7 @@ def test_liveness_readiness_and_public_config(client):
         "status": "ready",
         "checks": {"database": True, "embedding": True, "vector_store": True},
         "embedding_provider": "hash",
-        "vector_store": "memory",
+        "vector_store": "chroma",
     }
 
     config = client.get("/v1/config").json()
@@ -39,7 +39,7 @@ def test_liveness_readiness_and_public_config(client):
     assert config["answer"] is False
     assert config["llm"]["configured"] is False
     assert config["rerank"]["configured"] is False
-    assert config["vector_store"] == "memory"
+    assert config["vector_store"] == "chroma"
     assert "api_key" not in json.dumps(config)
 
 

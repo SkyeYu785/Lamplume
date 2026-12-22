@@ -169,7 +169,7 @@ def get_settings() -> Settings:
         ocr_lang=_str("LAMPLUME_OCR_LANG", "chi_sim+eng"),
         ocr_resolution=max(72, min(_int("LAMPLUME_OCR_RESOLUTION", 300), 400)),
         ocr_max_pages=max(0, _int("LAMPLUME_OCR_MAX_PAGES", 50)),
-        vector_store=_str("LAMPLUME_VECTOR_STORE", "memory").lower(),
+        vector_store=_str("LAMPLUME_VECTOR_STORE", "chroma").lower(),
         chroma_path=data_dir / _str("LAMPLUME_CHROMA_PATH", "chroma"),
         chroma_url=_str("LAMPLUME_CHROMA_URL"),
         chroma_collection=_str("LAMPLUME_CHROMA_COLLECTION", "lamplume_chunks"),

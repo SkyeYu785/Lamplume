@@ -105,17 +105,15 @@ def main() -> int:
     conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row
     rows = conn.execute(
-        "SELECT embedding IS NOT NULL AS has_blob, dim, embedding_sig"
-        " FROM chunks WHERE doc_id = ? AND level = 'child'",
+        "SELECT dim, embedding_sig FROM chunks WHERE doc_id = ? AND level = 'child'",
         (doc_id,),
     ).fetchall()
     conn.close()
-    blobs = sum(1 for row in rows if row["has_blob"])
     dims = sorted({row["dim"] for row in rows})
     sigs = sorted({row["embedding_sig"] for row in rows})
-    print("sqlite chunks:", {"count": len(rows), "with_embedding_blob": blobs, "dims": dims, "sigs": sigs})
-    if not rows or blobs != 0 or dims != [512]:
-        print("SQLite vector storage check failed", file=sys.stderr)
+    print("sqlite chunks:", {"count": len(rows), "dims": dims, "sigs": sigs})
+    if not rows or dims != [512]:
+        print("SQLite vector metadata check failed", file=sys.stderr)
         return 1
 
     try:

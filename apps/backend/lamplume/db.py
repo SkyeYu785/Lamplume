@@ -1,9 +1,7 @@
 """SQLite persistence layer.
 
-Everything lives in a single SQLite file (metadata plus, in the default memory
-vector mode, chunk embeddings), so the project can be started with zero
-external services. In Chroma mode SQLite remains the source of truth for
-documents and text while ``chunks.embedding`` is kept NULL.
+SQLite remains the source of truth for documents, chunks and metadata. Vectors
+live in Chroma.
 """
 
 from __future__ import annotations
@@ -63,7 +61,6 @@ CREATE TABLE IF NOT EXISTS chunks (
     start_offset  INTEGER,
     end_offset    INTEGER,
     excluded      INTEGER NOT NULL DEFAULT 0,
-    embedding     BLOB,
     dim           INTEGER NOT NULL DEFAULT 0,
     meta          TEXT NOT NULL DEFAULT '{}',
     embedding_sig TEXT NOT NULL DEFAULT ''

@@ -46,14 +46,7 @@ def _stored_kb_signature(kb_id: str) -> str:
         "SELECT embedding_sig FROM knowledge_bases WHERE id = ?",
         (kb_id,),
     )
-    if kb and kb["embedding_sig"]:
-        return str(kb["embedding_sig"])
-    row = db.query_one(
-        "SELECT embedding_sig FROM chunks"
-        " WHERE kb_id = ? AND level = 'child' AND embedding_sig != '' LIMIT 1",
-        (kb_id,),
-    )
-    return str(row["embedding_sig"]) if row else ""
+    return str(kb["embedding_sig"]) if kb and kb["embedding_sig"] else ""
 
 
 def assert_embedding_compatible(kb_id: str, signature: str) -> str:
@@ -73,35 +66,6 @@ def _kb_embedding_columns(signature: str) -> tuple[str, str, int, str]:
         provider, model, dim = parts
         return provider, model, dim, signature
     return "", signature, 0, signature
-
-
-def backfill_kb_embedding_metadata() -> int:
-    """Populate KB-level embedding metadata for databases created pre-Phase 1."""
-    rows = db.query_all(
-        "SELECT id FROM knowledge_bases"
-        " WHERE embedding_sig = '' OR embedding_dim = 0 OR embedding_provider = ''"
-    )
-    updated = 0
-    for kb in rows:
-        chunk = db.query_one(
-            "SELECT embedding_sig, dim FROM chunks"
-            " WHERE kb_id = ? AND level = 'child' AND embedding_sig != ''"
-            " ORDER BY ordinal LIMIT 1",
-            (kb["id"],),
-        )
-        if chunk is None:
-            continue
-        signature = str(chunk["embedding_sig"])
-        parts = signature_parts(signature)
-        dim = int(chunk["dim"] or 0) or (parts[2] if parts else 0)
-        provider, model = (parts[0], parts[1]) if parts else ("", signature)
-        db.execute(
-            "UPDATE knowledge_bases SET embedding_provider = ?, embedding_model = ?,"
-            " embedding_dim = ?, embedding_sig = ? WHERE id = ?",
-            (provider, model, dim, signature, kb["id"]),
-        )
-        updated += 1
-    return updated
 
 
 def process_document(doc_id: str) -> None:
@@ -148,14 +112,11 @@ def process_document(doc_id: str) -> None:
         provider, model, dim, signature = _kb_embedding_columns(signature)
 
         store = get_vector_store()
-        # Chroma owns the vectors.  Keep SQLite free of duplicate float32 BLOBs
-        # so a desktop install does not store every vector twice.
-        keep_sqlite_embedding = store.name == "memory"
 
         # parents first: children reference them through parent_id
         parent_ids = {chunk.key: uuid.uuid4().hex for chunk in parents if chunk.key}
         parent_rows = [
-            _chunk_row(parent_ids[chunk.key], kb_id, doc_id, ordinal, chunk, embedding=None, signature="")
+            _chunk_row(parent_ids[chunk.key], kb_id, doc_id, ordinal, chunk, signature="")
             for ordinal, chunk in enumerate(parents)
         ]
         child_rows = []
@@ -170,7 +131,6 @@ def process_document(doc_id: str) -> None:
                     doc_id,
                     ordinal,
                     chunk,
-                    embedding=matrix[ordinal] if keep_sqlite_embedding else None,
                     signature=signature,
                     parent_id=parent_id,
                     dim=vector_dim,
@@ -199,8 +159,8 @@ def process_document(doc_id: str) -> None:
                 """
                 INSERT INTO chunks
                     (id, kb_id, doc_id, ordinal, level, parent_id, text, page, token_count,
-                     start_offset, end_offset, embedding, dim, meta, embedding_sig)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     start_offset, end_offset, dim, meta, embedding_sig)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 parent_rows + child_rows,
             )
@@ -274,13 +234,11 @@ def _chunk_row(
     doc_id: str,
     ordinal: int,
     chunk: Chunk,
-    embedding: np.ndarray | None,
     signature: str,
     parent_id: str | None = None,
     dim: int | None = None,
 ) -> tuple:
-    vector = None if embedding is None else np.asarray(embedding, dtype=np.float32)
-    actual_dim = int(vector.shape[0]) if vector is not None else int(dim or 0)
+    # Vectors live in Chroma; SQLite only keeps text and metadata.
     return (
         chunk_id,
         kb_id,
@@ -293,8 +251,7 @@ def _chunk_row(
         count_tokens(chunk.text),
         chunk.start_offset,
         chunk.end_offset,
-        None if vector is None else vector.tobytes(),
-        actual_dim,
+        int(dim or 0),
         json.dumps(chunk.meta, ensure_ascii=False),
         signature,
     )
@@ -303,30 +260,10 @@ def _chunk_row(
 def _child_rows(doc_id: str) -> list[dict]:
     return db.query_all(
         "SELECT id, kb_id, doc_id, ordinal, text, page, parent_id, excluded,"
-        " embedding, dim, embedding_sig"
+        " dim, embedding_sig"
         " FROM chunks WHERE doc_id = ? AND level = 'child' ORDER BY ordinal",
         (doc_id,),
     )
-
-
-def _matrix_from_blobs(rows: list[dict]) -> np.ndarray | None:
-    vectors: list[np.ndarray] = []
-    dim = 0
-    for row in rows:
-        blob = row.get("embedding")
-        if blob is None:
-            return None
-        vector = np.frombuffer(blob, dtype=np.float32)
-        if vector.size == 0:
-            return None
-        if dim == 0:
-            dim = int(vector.size)
-        elif vector.size != dim:
-            return None
-        vectors.append(vector)
-    if not vectors:
-        return None
-    return np.vstack(vectors).astype(np.float32)
 
 
 def _records_for_rows(rows: list[dict], matrix: np.ndarray) -> list[VectorRecord]:
@@ -347,17 +284,8 @@ def _records_for_rows(rows: list[dict], matrix: np.ndarray) -> list[VectorRecord
     ]
 
 
-def sync_document_vectors(
-    doc_id: str,
-    *,
-    use_stored_embeddings: bool = True,
-    mark_ready: bool = True,
-) -> int:
-    """Write one document's child vectors into the active vector store.
-
-    When legacy embeddings are present in SQLite (and ``use_stored_embeddings``
-    is true) they are migrated without calling the embedding API again.
-    """
+def sync_document_vectors(doc_id: str, *, mark_ready: bool = True) -> int:
+    """Embed one document's child chunks and write them into Chroma."""
     document = db.query_one("SELECT * FROM documents WHERE id = ?", (doc_id,))
     if document is None:
         return 0
@@ -368,31 +296,15 @@ def sync_document_vectors(
 
     kb = db.query_one("SELECT * FROM knowledge_bases WHERE id = ?", (kb_id,))
     kb_sig = str(kb["embedding_sig"]) if kb and kb["embedding_sig"] else ""
-    row_sigs = {str(row["embedding_sig"]) for row in rows if row["embedding_sig"]}
-    stored_sig = kb_sig or (sorted(row_sigs)[0] if row_sigs else "")
 
-    matrix = _matrix_from_blobs(rows) if use_stored_embeddings else None
-    if matrix is not None:
-        dim = int(matrix.shape[1])
-        signature = stored_sig
-        if not signature:
-            embedder = get_embedder()
-            signature = embedder.signature
-            dim = int(matrix.shape[1])
-            if parsed := signature_parts(signature):
-                if parsed[2] != dim:
-                    raise RuntimeError("SQLite 中旧向量的维度与当前 embedding 配置不一致")
-        if kb_sig and kb_sig != signature:
-            raise RuntimeError(_mismatch_message(kb_sig, signature))
-    else:
-        embedder = get_embedder()
-        matrix = embedder.embed_documents([row["text"] for row in rows])
-        if len(matrix) != len(rows):
-            raise RuntimeError("embedding 返回的向量数量与分块数量不一致")
-        dim = int(matrix.shape[1])
-        signature = embedder.signature
-        if stored_sig and stored_sig != signature:
-            raise RuntimeError(_mismatch_message(stored_sig, signature))
+    embedder = get_embedder()
+    matrix = embedder.embed_documents([row["text"] for row in rows])
+    if len(matrix) != len(rows):
+        raise RuntimeError("embedding 返回的向量数量与分块数量不一致")
+    dim = int(matrix.shape[1])
+    signature = embedder.signature
+    if kb_sig and kb_sig != signature:
+        raise RuntimeError(_mismatch_message(kb_sig, signature))
 
     store = get_vector_store()
     records = _records_for_rows(rows, matrix)
@@ -425,33 +337,11 @@ def sync_document_vectors(
 def reconcile_vectors_on_startup() -> dict[str, int]:
     """Repair vector-store drift after a restart.
 
-    * Backfills KB embedding metadata for pre-Phase-1 databases.
-    * In Chroma mode, writes vectors for ``indexed`` documents and documents
-      whose Chroma vector count differs from SQLite.
-    * Clears legacy ``chunks.embedding`` BLOBs in Chroma mode (they are
-      migrated to Chroma first when possible).
+    Writes vectors for ``indexed`` documents and documents whose Chroma vector
+    count differs from SQLite.
     """
-    summary = {"backfilled_kb": backfill_kb_embedding_metadata(), "synced": 0, "failed": 0, "cleared_blobs": 0}
+    summary = {"synced": 0, "failed": 0}
     store = get_vector_store()
-    if store.name != "chroma":
-        if store.name == "memory":
-            # Vectors live in SQLite in memory mode; finish a document that
-            # crashed after the SQLite commit but before the ready update.
-            indexed = db.query_all("SELECT id FROM documents WHERE status = 'indexed'")
-            changed = False
-            for document in indexed:
-                rows = _child_rows(document["id"])
-                if rows and all(row.get("embedding") is not None for row in rows):
-                    db.execute(
-                        "UPDATE documents SET status = 'ready', error = NULL, updated_at = ? WHERE id = ?",
-                        (db.now(), document["id"]),
-                    )
-                    summary["synced"] += 1
-                    changed = True
-            if changed:
-                retrieval.invalidate()
-        return summary
-
     documents = db.query_all(
         """
         SELECT d.id, d.kb_id, d.status, COUNT(c.id) AS child_count
@@ -478,7 +368,7 @@ def reconcile_vectors_on_startup() -> dict[str, int]:
         if document["status"] != "indexed" and actual == expected:
             continue
         try:
-            sync_document_vectors(doc_id, use_stored_embeddings=True, mark_ready=True)
+            sync_document_vectors(doc_id, mark_ready=True)
             summary["synced"] += 1
         except Exception as exc:  # noqa: BLE001 - leave the doc non-ready for a later retry
             logger.warning("startup vector sync failed for %s: %s", doc_id, exc)
@@ -495,10 +385,6 @@ def reconcile_vectors_on_startup() -> dict[str, int]:
                 )
             summary["failed"] += 1
 
-    # Chroma owns all vectors now; never keep a duplicate copy in SQLite.
-    summary["cleared_blobs"] = int(
-        db.execute("UPDATE chunks SET embedding = NULL WHERE embedding IS NOT NULL")
-    )
     return summary
 
 
@@ -507,8 +393,6 @@ def rebuild_kb_vectors(kb_id: str) -> dict[str, object]:
     kb = db.query_one("SELECT * FROM knowledge_bases WHERE id = ?", (kb_id,))
     if kb is None:
         raise KeyError(kb_id)
-    backfill_kb_embedding_metadata()
-    kb = db.query_one("SELECT * FROM knowledge_bases WHERE id = ?", (kb_id,))
     kb_sig = str(kb["embedding_sig"]) if kb and kb["embedding_sig"] else ""
 
     embedder = get_embedder()
@@ -521,12 +405,7 @@ def rebuild_kb_vectors(kb_id: str) -> dict[str, object]:
         (kb_id,),
     )
 
-    if store.name == "memory" and not documents:
-        # Nothing to re-embed, but drop any stale cache entries.
-        retrieval.invalidate(kb_id)
-        return {"kb_id": kb_id, "documents": 0, "chunks": 0, "failed": 0}
-    if store.name == "chroma":
-        store.delete(kb_id)
+    store.delete(kb_id)
 
     synced_docs = 0
     total_chunks = 0
@@ -553,38 +432,18 @@ def rebuild_kb_vectors(kb_id: str) -> dict[str, object]:
                 )
                 kb_sig = signature
 
-            if store.name == "memory":
-                updates = [
-                    (
-                        np.asarray(matrix[index], dtype=np.float32).tobytes(),
-                        dim,
-                        signature,
-                        row["id"],
-                    )
-                    for index, row in enumerate(rows)
-                ]
-                with db.transaction() as conn:
-                    conn.executemany(
-                        "UPDATE chunks SET embedding = ?, dim = ?, embedding_sig = ? WHERE id = ?",
-                        updates,
-                    )
-                    conn.execute(
-                        "UPDATE documents SET status = 'ready', error = NULL, updated_at = ? WHERE id = ?",
-                        (db.now(), doc_id),
-                    )
-            else:
-                records = _records_for_rows(rows, matrix)
-                store.delete(kb_id, doc_id)
-                store.upsert(records)
-                with db.transaction() as conn:
-                    conn.execute(
-                        "UPDATE chunks SET dim = ?, embedding_sig = ? WHERE doc_id = ? AND level = 'child'",
-                        (dim, signature, doc_id),
-                    )
-                    conn.execute(
-                        "UPDATE documents SET status = 'ready', error = NULL, updated_at = ? WHERE id = ?",
-                        (db.now(), doc_id),
-                    )
+            records = _records_for_rows(rows, matrix)
+            store.delete(kb_id, doc_id)
+            store.upsert(records)
+            with db.transaction() as conn:
+                conn.execute(
+                    "UPDATE chunks SET dim = ?, embedding_sig = ? WHERE doc_id = ? AND level = 'child'",
+                    (dim, signature, doc_id),
+                )
+                conn.execute(
+                    "UPDATE documents SET status = 'ready', error = NULL, updated_at = ? WHERE id = ?",
+                    (db.now(), doc_id),
+                )
             synced_docs += 1
             total_chunks += len(rows)
         except Exception as exc:  # noqa: BLE001 - keep the doc non-ready for a retry
