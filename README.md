@@ -6,6 +6,7 @@
 
 ```
 文档入库  PDF / DOCX / XLSX / PPTX / CSV / Markdown / TXT / HTML / EML
+          EPUB / RTF / ODT·ODS·ODP / JSON·JSONL / Jupyter Notebook / SRT·VTT / 图片 OCR
 分块      结构感知，parent（小节/整表）+ child（检索单元），token 口径计量
 检索      向量（dense）+ BM25（sparse），RRF 融合，命中 child、返回 parent 上下文
 评测      Hit@k / Recall@k / MRR / nDCG@k，逐条可追溯到检索结果
@@ -16,13 +17,15 @@
 - **零外部服务**：SQLite 存元数据与向量，进程内暴力检索；不需要 Milvus / ES / Redis
 - **中文友好**：BM25 使用汉字 uni/bi-gram，无需 jieba；混合检索对中文短查询更稳
 - **父子块检索**：小块建索引保证精度，命中后回填父块保证上下文完整
-- **表格行展开**：PDF / DOCX / XLSX / CSV 的表格按 `列名: 值` 渲染，表头随每个分块重复
+- **表格行展开**：PDF / DOCX / XLSX / CSV / Markdown / HTML / EPUB / ODT·ODS / JSON 的表格按 `列名: 值` 渲染，表头随每个分块重复
 - **重排 + 过滤**：可选 cross-encoder 重排（HTTP / 本地），再按相对分、父块去重和每文档上限收敛结果
 - **可插拔向量存储**：默认 SQLite + 进程内矩阵；可选 Chroma，按文档增量 upsert/delete
 - **可选 LLM 问答**：`POST /v1/answer` 检索后生成带引用的回答，资料不足时拒答；LLM 未配置时该接口返回 503，不影响检索
 - **自动评测集**：配置 LLM 后，每篇文档解析完成即自动生成一个专属评测集：逐分块提取简洁问答，参考分块固定为当前分块，重解析时自动重建
-- **解析质量报告**：每份文档记录解析引擎、页数、表格数、空页、无法识别字符，异常在 UI 标出
-- **解析器可插拔**：注册一个 `ParserSpec` 即可支持新格式，上传校验自动更新
+- **解析质量报告**：每份文档记录解析引擎、页数、表格数、空页、OCR 页数/图片数、无法识别字符，UI 可展开「解析详情」查看
+- **内容嗅探 + 可插拔解析器**：上传先按文件内容识别真实格式（改后缀也能正确解析），注册一个 `ParserSpec` 即可支持新格式，上传校验与前端支持列表自动更新
+- **个人知识库常备格式**：电子书 EPUB、RTF、LibreOffice ODT/ODS/ODP、JSON/JSONL、Jupyter Notebook、SRT/VTT 字幕与转写；图片、扫描件 PDF 与图文混合 PDF 中的嵌入截图/图片可选 OCR
+- **现代结构化解析**：HTML 去除导航/脚本/页脚并保留标题层级与合并单元格表格；Markdown 支持 front matter、标题、代码块与管道表格；DOCX 识别大纲级别与超链接；XLSX 展开合并单元格并跳过隐藏工作表；PPTX 读取组合形状与图表数据
 - **统一文档模型**：解析结果同时提供扁平 sections 和带类型的 blocks（heading/paragraph/table，含 page/level/bbox）
 - **去页眉页脚/水印**：跨页重复的短行和页码自动剔除，减少检索噪声
 - **可插拔 embedding**：V1 默认只支持任意 OpenAI 兼容 `/embeddings` 接口（OpenAI、DashScope、DeepSeek、Ollama、vLLM），自动探测真实维度；内置离线 hash 向量仅保留给测试/离线开发
@@ -392,6 +395,10 @@ python apps/backend/scripts/eval_baseline.py --dataset "E-201离心泵手册 · 
 | `LAMPLUME_PDF_ENGINE` | `auto` | `auto` / `pdfplumber` / `pypdf` |
 | `LAMPLUME_STRIP_BOILERPLATE` | `true` | 去除跨页重复的页眉页脚/水印/页码 |
 | `LAMPLUME_PDF_TABLE_FALLBACK` | `true` | 无框线表格的文本策略回退 |
+| `LAMPLUME_OCR_MODE` | `auto` | `auto` 自动识别无文本页与嵌入图片 / `off` 关闭 OCR（需安装 `ocr` 可选依赖） |
+| `LAMPLUME_OCR_LANG` | `chi_sim+eng` | Tesseract 语言包；RapidOCR 使用内置中英文模型 |
+| `LAMPLUME_OCR_RESOLUTION` | `300` | 扫描页渲染 DPI（72–400）；300 DPI 可减少小字号漏行 |
+| `LAMPLUME_OCR_MAX_PAGES` | `50` | 单份 PDF 最多 OCR 的页数与嵌入图片数，`0` 表示不限制 |
 | `LAMPLUME_HOST` / `LAMPLUME_PORT` | `127.0.0.1` / `8000` | 监听地址 |
 | `LAMPLUME_CORS_ORIGINS` | `*` | 逗号分隔的允许来源 |
 | `LAMPLUME_WEB_DIST` | `apps/web-kb/dist` | 知识库管理与问答页面静态产物目录（桌面端指向打包的 `web/kb/`） |
@@ -420,7 +427,8 @@ PDF 是最容易"看起来能用、实际一团糟"的格式。解析时做了�
 3. **段落还原**：PDF 抽取是逐"视觉行"输出，一行一个 `\n`。利用"行末是否有空格"区分真实段落边界和自动换行，把被折断的句子接回去；
 4. **标题识别**：按字号（相对正文 ≥1.25 倍）和编号（`一、`、`1.2`、`第 3 章`）识别标题，写入 heading 路径，分块不再跨章节；
 5. **表格标题/单位**：紧邻表格上方的短行（如「按产品线划分（单位：亿元）：」）会作为表标题并入分块，数值不会被抽离单位；
-6. **伪表格过滤**：覆盖整页或越界的表格框会被丢弃，避免正文被当成表格吞掉。
+6. **伪表格过滤**：覆盖整页或越界的表格框会被丢弃，避免正文被当成表格吞掉；
+7. **嵌入图片 OCR**：图文混合 PDF 中带文字层的页面会按版面顺序裁出嵌入图片，优先直接读取 PDF 内的原始图片（无二次缩放）、否则按页面区域渲染，识别结果与上下文按位置合并；小图标、表格内图片和已有文本层的整页扫描图会跳过，避免噪声与重复。
 
 表格使用 pdfplumber 按 bbox 单独抽取，单元格内的换行也会合并，最终生成 `列名: 值` 的结构化分块。**换解析器后需要对已有 PDF 执行「重解析」**（文档列表里的按钮，或 `POST /v1/documents/{id}/reindex`）。
 
@@ -470,7 +478,7 @@ python apps/backend/scripts/make_test_docs.py --out testdata/p0
 
 | 文件 | 验证点 |
 | --- | --- |
-| `scanned.pdf` | 无文本层 → 明确报「可能是扫描件」，不返回空结果 |
+| `scanned.pdf` | 无文本层 → 安装 OCR 时自动识别，未安装时明确报「可能是扫描件」，不返回空结果 |
 | `two_column.pdf` | 双栏阅读顺序，左右列不得交错 |
 | `header_footer.pdf` | 页眉、页脚、斜向水印、页码去除 |
 | `merged_cells.docx` | 横/纵向合并单元格不丢列 |
@@ -515,20 +523,65 @@ python apps/backend/scripts/migrate_vectors.py
 ```json
 {
   "engine": "pdfplumber",
+  "format": "pdf",
   "pages": 20,
   "tables": 30,
   "table_rows": 87,
   "empty_pages": 0,
   "bad_chars": 0,
+  "ocr_pages": 2,
+  "ocr_images": 1,
+  "ocr_engine": "rapidocr",
   "boilerplate_lines": 4,
+  "table_continuations": 3,
   "blocks": 59,
   "chunks": 101,
   "tokens": 18342,
-  "warnings": []
+  "warnings": [
+    "2 页通过 OCR 识别（rapidocr）",
+    "1 张嵌入图片通过 OCR 识别（rapidocr）"
+  ]
 }
 ```
 
-`empty_pages > 0` 通常意味着扫描页或解析失败；`bad_chars` 是清洗后仍无法识别的替换字符。有异常时文档列表会在文件名下方标黄，方便先处理"脏数据"再谈检索效果。
+`empty_pages > 0` 通常意味着扫描页或解析失败；`bad_chars` 是清洗后仍无法识别的替换字符；`ocr_pages` 记录通过 OCR 兜底识别的页数，`ocr_images` 记录图文混合 PDF 中通过 OCR 识别出文字的嵌入图片数。有异常时文档列表会在文件名下方标黄，点击「解析详情」可查看完整诊断，方便先处理"脏数据"再谈检索效果。
+
+### 支持的文档类型
+
+格式识别优先看**文件内容**（`%PDF`、ZIP 结构、RTF/图片头、邮件头、JSON/字幕特征），扩展名只作兜底；因此改名或没有扩展名的文件也能进入正确的解析器。`GET /v1/health` 的 `formats` 字段会返回运行时注册的完整格式列表，两个前端的上传 `accept` 与提示均来自它。
+
+| 类型 | 扩展名 | 解析要点 |
+| --- | --- | --- |
+| PDF | `.pdf` | 表格/多栏/标题/页眉页脚；无文本页与嵌入图片/截图可选 OCR |
+| Word | `.docx` | 段落样式与大纲级别标题、超链接、文本表格、合并单元格 |
+| Excel | `.xlsx` | 多工作表、合并单元格展开、单格标题行、跳过隐藏工作表 |
+| PowerPoint | `.pptx` | 组合形状递归、表格、图表分类/系列数据、演讲者备注 |
+| CSV / TSV | `.csv` `.tsv` `.tab` | 自动嗅探 `,` `;` `\t` `|` 分隔符 |
+| Markdown | `.md` `.markdown` `.mdx` | YAML front matter、ATX/setext 标题、代码块、管道表格、链接清理 |
+| HTML | `.html` `.htm` `.xhtml` | 去除 nav/footer/aside/script/style，保留标题与 colspan/rowspan 表格 |
+| 邮件 | `.eml` | 头部信息、纯文本/HTML 正文、去引用历史、附件清单 |
+| 纯文本 | `.txt` `.log` | BOM/UTF-8/GB18030 自动解码 |
+| EPUB | `.epub` | 按 OPF spine 顺序读取章节，保留标题与表格 |
+| RTF | `.rtf` | 无外部依赖，支持 `\uN` Unicode、代码页 `\'hh`、段落/表格换行 |
+| OpenDocument | `.odt` `.ods` `.odp` | 直接解析 ZIP 内 XML，无需 LibreOffice；保留标题/表格/幻灯片 |
+| JSON / JSONL | `.json` `.jsonl` `.ndjson` | 对象数组转表格，嵌套字段拍平为 `路径: 值`，JSONL 跳过坏行 |
+| Jupyter Notebook | `.ipynb` | Markdown 单元按 Markdown 解析，代码与输出保留上下文 |
+| 字幕 / 转写 | `.srt` `.vtt` | 去掉时间轴和 cue 编号，保留对白文本 |
+| 图片 | `.png` `.jpg` `.jpeg` `.webp` `.bmp` `.gif` `.tif` `.tiff` | 需要可选 OCR 引擎，未安装时给出安装提示 |
+
+#### 可选 OCR
+
+OCR 不是默认依赖，保持普通安装轻量：
+
+```bash
+# 推荐：RapidOCR（ONNX、CPU 即可，中英文内置）
+pip install -e "./apps/backend[ocr]"
+
+# 或使用 Tesseract（另需安装 tesseract 可执行文件与中文语言包）
+pip install pytesseract
+```
+
+安装后图片可直接入库，扫描件 PDF 的空页以及图文混合 PDF 中的嵌入截图/图片会自动走 OCR；`/v1/health` 的 `ocr` 字段返回 `{available, engine, hint}`。OCR 结果会写入解析质量报告的 `ocr_pages` / `ocr_images` / `ocr_engine`，并在 UI 提示。关闭 OCR 可设置 `LAMPLUME_OCR_MODE=off`。
 
 ### 扩展解析器
 
@@ -544,7 +597,9 @@ def parse_jsonl(path):
 register_parser(ParserSpec("jsonl", (".jsonl",), parse_jsonl, "JSON Lines"))
 ```
 
-注册后上传校验（`SUPPORTED_EXTENSIONS`）、`parse_file` 会自动包含新格式。解析器优先按**内容**判断类型（`%PDF`、ZIP 里的 `word/`/`xl/`/`ppt/`、邮件头），扩展名只作兜底。
+注册后上传校验（`SUPPORTED_EXTENSIONS`）、`parse_file` 会自动包含新格式，`/v1/health` 的 `formats` 与前端上传列表也会同步更新。解析器优先按**内容**判断类型（`%PDF`、RTF/图片文件头、ZIP 内的 `word/`/`xl/`/`ppt/`/EPUB/OpenDocument 结构、邮件头、JSON/Notebook/字幕特征），扩展名只作兜底。
+
+解析器实现按格式拆分在 `services/` 下：`parsing.py`（核心 Office/PDF/CSV/文本注册与增强）、`parsing_extra.py`（新增格式注册）、`html_doc.py`、`markdown_doc.py`、`rtf_doc.py`、`odf_doc.py`、`json_doc.py`、`subtitle_doc.py`、`ocr.py`，公共注册表与格式嗅探在 `parser_core.py`。
 
 ### 检索结果如何收敛
 
@@ -586,7 +641,16 @@ apps/
       models.py        Pydantic 请求/响应模型
       api/             knowledge_bases · documents · retrieval · evaluation
       services/
-        parsing.py     解析器注册表 + PDF / DOCX / XLSX / PPTX / CSV / HTML / EML
+        parser_core.py 解析器注册表、内容格式嗅探、文本解码与表格表头辅助
+        parsing.py     PDF / DOCX / XLSX / PPTX / CSV / 文本核心解析与增强
+        parsing_extra.py EPUB / RTF / ODF / JSON / Notebook / 字幕 / 图片注册
+        html_doc.py    结构化 HTML 解析（标题、正文、表格，去导航/脚本）
+        markdown_doc.py Markdown 解析（front matter、标题、代码块、表格）
+        rtf_doc.py     无依赖 RTF 文本抽取
+        odf_doc.py     OpenDocument ODT / ODS / ODP 解析
+        json_doc.py    JSON / JSONL / Jupyter Notebook 解析
+        subtitle_doc.py SRT / WebVTT 字幕解析
+        ocr.py         可选 OCR（RapidOCR / Tesseract）与图片解析
         document.py    统一文档模型（Block / Page / Section）
         pdf_text.py    PDF 控制字符清理、兼容字形还原、段落重排、页眉页脚去除
         chunking.py    parent/child 分块、表格行展开、token 计量
@@ -629,9 +693,9 @@ cd apps/backend && pytest
 ## 设计取舍与已知限制
 
 - **单机 SQLite + 内存向量检索（默认）**：目标是单机 10 万级分块以内、开箱即用。更大的数据量请启用 `LAMPLUME_VECTOR_STORE=chroma`，或替换为 Milvus / Qdrant / pgvector（`vector_store.py` 是唯一入口）
-- **不做 OCR**：扫描件 PDF 会明确报错，而不是返回空结果
-- **PDF 解析依赖 pdfplumber**：有边框的表格会抽成结构化表格；无边框表格和多栏排版仍会退化成文本
-- **Markdown / HTML 里的表格**仍按普通文本处理
+- **OCR 为可选依赖**：默认安装不含 OCR，图片上传、扫描件 PDF 与未启用 OCR 时的嵌入图片会给出明确提示；安装 `lamplume[ocr]` 或 Tesseract 后自动启用（单份 PDF 默认最多 OCR 50 页/图片，可通过 `LAMPLUME_OCR_MAX_PAGES` 调整）。OCR 只提取图片中的文字，不描述纯图形、照片或复杂图表结构
+- **PDF 解析依赖 pdfplumber**：有边框的表格会抽成结构化表格；无边框表格和多栏排版仍可能退化成文本
+- **EML 附件正文不递归解析**：邮件会列出附件名，但不会把附件内容继续展开入库
 - **没有鉴权与多租户**：请只在内网或反向代理之后暴露
 - **LLM 只用于可选能力**：检索链路不依赖模型；配置 LLM 后才启用问答和自动评测集生成，未配置时两者自动跳过
 - **BM25 索引在进程内构建**：知识库发生变化时按 `version` 自动重建，重启后首次查询会重建一次
@@ -639,7 +703,8 @@ cd apps/backend && pytest
 ## Roadmap
 
 - [ ] 可插拔向量后端（Qdrant / pgvector）
-- [ ] 扫描件 OCR（PaddleOCR / MinerU）与表格结构化
+- [x] 扫描件/图片 OCR（可选 RapidOCR / Tesseract）与表格结构化
+- [ ] 邮件附件递归解析与更多电子书/音视频转录格式
 - [ ] 语义分块与可配置窗口（滑窗 / 句窗 / 章节树）
 - [ ] 评测：LLM-as-judge 的答案质量指标、A/B 对比视图
 - [ ] API Key 鉴权与知识库级权限
