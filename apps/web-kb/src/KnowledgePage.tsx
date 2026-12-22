@@ -1166,6 +1166,51 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
     }
   };
 
+  const exportKb = async () => {
+    if (!kb) return;
+    try {
+      const { blob, filename } = await apiDownload(`/knowledge-bases/${kb.id}/export`);
+      const href = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = href;
+      anchor.download = filename || `${kb.name}.zip`;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      URL.revokeObjectURL(href);
+      toast('已开始导出知识库', 'ok');
+    } catch (error) {
+      toast(error instanceof Error ? error.message : String(error), 'err');
+    }
+  };
+
+  const importKbFile = async (file: File | null | undefined) => {
+    if (!file || importingKb) return;
+    setImportingKb(true);
+    try {
+      const form = new FormData();
+      form.append('file', file);
+      const result = await api<KnowledgeBaseImportResponse>('/knowledge-bases/import', {
+        method: 'POST',
+        form,
+      });
+      toast(
+        `已导入知识库「${result.kb.name}」：${result.documents} 篇文档${
+          result.conversations ? `，${result.conversations} 个会话` : ''
+        }`,
+        'ok',
+      );
+      await refreshKbs();
+      setKbId(result.kb.id);
+      setConvId(null);
+      setTab('docs');
+    } catch (error) {
+      toast(error instanceof Error ? error.message : String(error), 'err');
+    } finally {
+      setImportingKb(false);
+    }
+  };
+
   const rebuildVectors = async () => {
     if (!kb || rebuilding) return;
     const readyCount = docs.filter((doc) => doc.status === 'ready').length;
@@ -1290,14 +1335,37 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
         <aside className="card sidebar">
           <div className="sidebar-head">
             <h2>知识库</h2>
-            <button
-              type="button"
-              className="icon-btn"
-              title="新建知识库"
-              onClick={() => setKbModal({ mode: 'create' })}
-            >
-              +
-            </button>
+            <div className="sidebar-head-actions">
+              <input
+                ref={importInputRef}
+                type="file"
+                accept=".zip,application/zip"
+                hidden
+                onChange={(event) => {
+                  const file = event.target.files?.[0];
+                  event.target.value = '';
+                  void importKbFile(file);
+                }}
+              />
+              <button
+                type="button"
+                className="icon-btn"
+                title="导入知识库（.zip）"
+                aria-label="导入知识库"
+                disabled={importingKb}
+                onClick={() => importInputRef.current?.click()}
+              >
+                {importingKb ? '…' : '⇩'}
+              </button>
+              <button
+                type="button"
+                className="icon-btn"
+                title="新建知识库"
+                onClick={() => setKbModal({ mode: 'create' })}
+              >
+                +
+              </button>
+            </div>
           </div>
           {kbs.length > 6 || kbQuery ? (
             <div className="sidebar-tools">
@@ -1424,6 +1492,18 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                               ? '重建向量索引'
                               : '建立向量索引'}
                         </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="more-item"
+                          title="将知识库文档与会话打包为 zip 文件"
+                          onClick={() => {
+                            setActionsOpen(false);
+                            void exportKb();
+                          }}
+                        >
+                          导出知识库
+                        </button>
                         <div className="more-sep" />
                         <button
                           type="button"
@@ -1519,6 +1599,18 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                       </div>
                     </div>
                     <span className="btn sm dz-action">{uploading ? '上传中…' : '选择文件'}</span>
+                  </div>
+
+                  <div className="source-bar">
+                    <button type="button" className="btn sm" onClick={() => setUrlOpen(true)}>
+                      ＋ 导入网页
+                    </button>
+                    <button type="button" className="btn sm" onClick={() => setSourcesOpen(true)}>
+                      文件夹同步
+                    </button>
+                    <span className="muted source-bar-hint">
+                      支持增量同步本地文件夹，或输入网址抓取网页正文
+                    </span>
                   </div>
 
                   <div className="card section">
