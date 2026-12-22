@@ -27,6 +27,7 @@ __pycache__/
 *.egg-info/
 .pytest_cache/
 .venv/
+/apps/backend/build/
 
 # 测试素材
 testdata/
