@@ -616,7 +616,7 @@ export default function ChatPanel({
             onScroll={handleMessagesScroll}
           >
             {loadingMessages ? <p className="faint">加载会话…</p> : null}
-            {!loadingMessages && !messages.length ? (
+            {!loadingMessages && !messages.length && !sending ? (
               <EmptyState
                 icon="✦"
                 title={
