@@ -11,13 +11,17 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import time
 from collections import Counter
 from functools import lru_cache
+from typing import Callable
 
 import numpy as np
 
 from ..config import get_settings
 from .text import tokenize
+
+ProgressCallback = Callable[[int, int], None]
 
 logger = logging.getLogger(__name__)
 
@@ -39,7 +43,11 @@ class EmbeddingProvider:
     def dim(self) -> int:  # pragma: no cover - overridden
         raise NotImplementedError
 
-    def embed_documents(self, texts: list[str]) -> np.ndarray:  # pragma: no cover
+    def embed_documents(
+        self,
+        texts: list[str],
+        on_progress: ProgressCallback | None = None,
+    ) -> np.ndarray:  # pragma: no cover
         raise NotImplementedError
 
     def embed_query(self, text: str) -> np.ndarray:
@@ -78,10 +86,21 @@ class HashEmbedder(EmbeddingProvider):
             vector /= norm
         return vector
 
-    def embed_documents(self, texts: list[str]) -> np.ndarray:
+    def embed_documents(
+        self,
+        texts: list[str],
+        on_progress: ProgressCallback | None = None,
+    ) -> np.ndarray:
         if not texts:
             return np.zeros((0, self._dim), dtype=np.float32)
-        return np.vstack([self._vector(text) for text in texts])
+        if on_progress:
+            on_progress(0, len(texts))
+        vectors = []
+        for index, text in enumerate(texts, start=1):
+            vectors.append(self._vector(text))
+            if on_progress and (index % 64 == 0 or index == len(texts)):
+                on_progress(index, len(texts))
+        return np.vstack(vectors)
 
 
 class SentenceTransformerEmbedder(EmbeddingProvider):
@@ -103,9 +122,15 @@ class SentenceTransformerEmbedder(EmbeddingProvider):
     def dim(self) -> int:
         return int(self._load().get_sentence_embedding_dimension())
 
-    def embed_documents(self, texts: list[str]) -> np.ndarray:
+    def embed_documents(
+        self,
+        texts: list[str],
+        on_progress: ProgressCallback | None = None,
+    ) -> np.ndarray:
         if not texts:
             return np.zeros((0, self.dim), dtype=np.float32)
+        if on_progress:
+            on_progress(0, len(texts))
         matrix = self._load().encode(
             texts,
             batch_size=32,
@@ -113,6 +138,8 @@ class SentenceTransformerEmbedder(EmbeddingProvider):
             show_progress_bar=False,
             convert_to_numpy=True,
         )
+        if on_progress:
+            on_progress(len(texts), len(texts))
         return np.asarray(matrix, dtype=np.float32)
 
 
@@ -133,7 +160,41 @@ class OpenAIEmbedder(EmbeddingProvider):
             self._request(["dimension probe"])
         return self._dim
 
-    def _request(self, texts: list[str]) -> np.ndarray:
+    def _post_batch(self, client, url: str, headers: dict, batch: list[str]):
+        """POST one batch with retry/backoff for transient failures."""
+        import httpx
+
+        attempts = 3
+        for attempt in range(attempts):
+            try:
+                response = client.post(
+                    url,
+                    headers=headers,
+                    json={"model": self.model, "input": batch},
+                )
+                response.raise_for_status()
+                return response
+            except httpx.HTTPStatusError as exc:
+                status = exc.response.status_code
+                if status not in {429, 500, 502, 503, 504} or attempt == attempts - 1:
+                    raise
+                retry_after = exc.response.headers.get("Retry-After") if exc.response.headers else None
+                try:
+                    wait = float(retry_after) if retry_after else 0.5 * (2**attempt)
+                except ValueError:
+                    wait = 0.5 * (2**attempt)
+                time.sleep(min(wait, 8.0))
+            except httpx.HTTPError:
+                if attempt == attempts - 1:
+                    raise
+                time.sleep(0.5 * (2**attempt))
+        raise RuntimeError("embedding 请求重试后仍失败")
+
+    def _request(
+        self,
+        texts: list[str],
+        on_progress: ProgressCallback | None = None,
+    ) -> np.ndarray:
         import httpx
 
         headers = {"Content-Type": "application/json"}
@@ -141,15 +202,11 @@ class OpenAIEmbedder(EmbeddingProvider):
             headers["Authorization"] = f"Bearer {self.api_key}"
         vectors: list[list[float]] = []
         batch_size = 64
+        url = f"{self.base_url}/embeddings"
         with httpx.Client(timeout=120.0) as client:
             for start in range(0, len(texts), batch_size):
                 batch = texts[start : start + batch_size]
-                response = client.post(
-                    f"{self.base_url}/embeddings",
-                    headers=headers,
-                    json={"model": self.model, "input": batch},
-                )
-                response.raise_for_status()
+                response = self._post_batch(client, url, headers, batch)
                 payload = response.json()
                 data = sorted(payload.get("data") or [], key=lambda item: item.get("index", 0))
                 if len(data) != len(batch):
@@ -161,6 +218,8 @@ class OpenAIEmbedder(EmbeddingProvider):
                     if not isinstance(vector, list) or not vector:
                         raise RuntimeError("embedding 返回了无效的向量")
                     vectors.append(vector)
+                if on_progress:
+                    on_progress(min(start + batch_size, len(texts)), len(texts))
         matrix = np.asarray(vectors, dtype=np.float32)
         if matrix.ndim != 2 or matrix.shape[0] != len(texts) or matrix.shape[1] <= 0:
             raise RuntimeError("embedding 返回了无效的向量矩阵")
@@ -172,11 +231,15 @@ class OpenAIEmbedder(EmbeddingProvider):
         norms[norms == 0] = 1.0
         return matrix / norms
 
-    def embed_documents(self, texts: list[str]) -> np.ndarray:
+    def embed_documents(
+        self,
+        texts: list[str],
+        on_progress: ProgressCallback | None = None,
+    ) -> np.ndarray:
         if not texts:
             dim = self._dim or get_settings().embedding_dim
             return np.zeros((0, dim), dtype=np.float32)
-        return self._request(texts)
+        return self._request(texts, on_progress=on_progress)
 
 
 def embedding_config_status() -> dict[str, object]:

@@ -53,6 +53,17 @@ async def lifespan(_: FastAPI):
             logger.info("startup reconciliation: %s", summary)
     except Exception:  # noqa: BLE001 - /health/ready reports a broken vector store
         logger.warning("startup vector reconciliation failed", exc_info=True)
+    try:
+        interrupted = ingestion.recover_interrupted_documents()
+        if interrupted:
+            logger.info("resuming %d interrupted document(s)", len(interrupted))
+            ingestion.start_background_processing(interrupted)
+    except Exception:  # noqa: BLE001 - never block startup on recovery
+        logger.warning("startup document recovery failed", exc_info=True)
+    try:
+        sources_service.start_startup_folder_sync()
+    except Exception:  # noqa: BLE001 - never block startup on folder sync
+        logger.warning("startup folder sync failed", exc_info=True)
     yield
 
 

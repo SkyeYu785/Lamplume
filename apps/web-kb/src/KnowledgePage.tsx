@@ -1389,6 +1389,20 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                                   </td>
                                   <td>
                                     <StatusPill status={doc.status} />
+                                    {isDocBusy(doc) && (doc.progress ?? 0) > 0 ? (
+                                      <div className="doc-progress" title={doc.stage || '处理中'}>
+                                        <div className="doc-progress-track">
+                                          <span
+                                            style={{
+                                              width: `${Math.min(100, doc.progress ?? 0)}%`,
+                                            }}
+                                          />
+                                        </div>
+                                        <span className="faint">
+                                          {doc.stage || '处理中'} {doc.progress}%
+                                        </span>
+                                      </div>
+                                    ) : null}
                                   </td>
                                   <td className="num">{doc.chunk_count}</td>
                                   <td className="num">{fmtBytes(doc.size)}</td>

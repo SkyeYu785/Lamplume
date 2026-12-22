@@ -124,7 +124,8 @@ def reindex_document(doc_id: str, background: BackgroundTasks) -> dict:
     if row is None:
         raise HTTPException(status_code=404, detail="文档不存在")
     db.execute(
-        "UPDATE documents SET status = 'pending', error = NULL, updated_at = ? WHERE id = ?",
+        "UPDATE documents SET status = 'pending', error = NULL, progress = 0,"
+        " stage = '排队中', updated_at = ? WHERE id = ?",
         (db.now(), doc_id),
     )
     background.add_task(ingestion.process_document, doc_id)
