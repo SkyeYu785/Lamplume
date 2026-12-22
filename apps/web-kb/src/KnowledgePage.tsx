@@ -8,15 +8,19 @@ import {
   type MouseEvent as ReactMouseEvent,
 } from 'react';
 import { createPortal } from 'react-dom';
-import { api } from '@shared/api';
+import { api, apiDownload } from '@shared/api';
 import ChatPanel from './ChatPanel';
 import type {
+  ChunkDetail,
   ChunkPage,
   Citation,
   Config,
   DocumentOut,
+  FolderSource,
+  FolderSyncResponse,
   Health,
   KnowledgeBase,
+  KnowledgeBaseImportResponse,
 } from '@shared/types';
 import {
   EmptyState,
@@ -177,6 +181,7 @@ function ChunkPreviewModal({
   focusId,
   onClose,
   onPage,
+  onChunkUpdated,
 }: {
   doc: DocumentOut;
   offset: number;
@@ -185,13 +190,56 @@ function ChunkPreviewModal({
   focusId: string | null;
   onClose: () => void;
   onPage: (offset: number) => void;
+  onChunkUpdated: (chunk: ChunkDetail) => void;
 }) {
+  const toast = useToast();
   const total = page?.total ?? 0;
   const hasPager = total > 20;
   const pageCount = Math.max(1, Math.ceil(total / 20));
   const currentPage = Math.floor(offset / 20) + 1;
   const [jump, setJump] = useState(String(currentPage));
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editText, setEditText] = useState('');
+  const [savingId, setSavingId] = useState<string | null>(null);
   const focusRef = useRef<HTMLDivElement>(null);
+
+  const patchChunk = async (chunkId: string, payload: { text?: string; excluded?: boolean }) => {
+    setSavingId(chunkId);
+    try {
+      const updated = await api<ChunkDetail>(`/chunks/${chunkId}`, {
+        method: 'PATCH',
+        json: payload,
+      });
+      onChunkUpdated(updated);
+      return updated;
+    } catch (error) {
+      toast(error instanceof Error ? error.message : String(error), 'err');
+      return null;
+    } finally {
+      setSavingId(null);
+    }
+  };
+
+  const saveEdit = async (chunkId: string) => {
+    const value = editText.trim();
+    if (!value) {
+      toast('分块内容不能为空', 'warn');
+      return;
+    }
+    const updated = await patchChunk(chunkId, { text: value });
+    if (updated) {
+      setEditingId(null);
+      setEditText('');
+      toast('分块已更新并重新向量化', 'ok');
+    }
+  };
+
+  const toggleExcluded = async (item: ChunkPage['items'][number]) => {
+    const updated = await patchChunk(item.id, { excluded: !item.excluded });
+    if (updated) {
+      toast(updated.excluded ? '分块已停用，不参与检索' : '分块已启用并重新向量化', 'ok');
+    }
+  };
 
   useEffect(() => {
     setJump(String(currentPage));
@@ -279,23 +327,343 @@ function ChunkPreviewModal({
         aria-busy={loading}
       >
         {loading && !page ? <p className="faint">加载分块…</p> : null}
-        {page?.items.map((item) => (
-          <div
-            className={`hit ${item.id === focusId ? 'hit-focus' : ''}`}
-            key={item.id}
-            ref={item.id === focusId ? focusRef : undefined}
-          >
-            <div className="hit-head">
-              <span className="hit-rank">#{item.ordinal + 1}</span>
-              {item.page ? <span className="pill">第 {item.page} 页</span> : null}
-              <span className="hit-score">{item.tokens || item.text.length} tokens</span>
+        {page?.items.map((item) => {
+          const editing = editingId === item.id;
+          const saving = savingId === item.id;
+          return (
+            <div
+              className={`hit ${item.id === focusId ? 'hit-focus' : ''} ${
+                item.excluded ? 'hit-excluded' : ''
+              }`}
+              key={item.id}
+              ref={item.id === focusId ? focusRef : undefined}
+            >
+              <div className="hit-head">
+                <span className="hit-rank">#{item.ordinal + 1}</span>
+                {item.page ? <span className="pill">第 {item.page} 页</span> : null}
+                {item.excluded ? <span className="pill warn">已停用</span> : null}
+                <span className="hit-score">{item.tokens || item.text.length} tokens</span>
+                <span className="hit-actions">
+                  {editing ? (
+                    <>
+                      <button
+                        type="button"
+                        className="link-btn"
+                        disabled={saving}
+                        onClick={() => void saveEdit(item.id)}
+                      >
+                        {saving ? '保存中…' : '保存'}
+                      </button>
+                      <button
+                        type="button"
+                        className="link-btn"
+                        disabled={saving}
+                        onClick={() => {
+                          setEditingId(null);
+                          setEditText('');
+                        }}
+                      >
+                        取消
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        className="link-btn"
+                        disabled={saving}
+                        onClick={() => {
+                          setEditingId(item.id);
+                          setEditText(item.text);
+                        }}
+                      >
+                        编辑
+                      </button>
+                      <button
+                        type="button"
+                        className="link-btn"
+                        disabled={saving}
+                        onClick={() => void toggleExcluded(item)}
+                      >
+                        {item.excluded ? '启用' : '停用'}
+                      </button>
+                    </>
+                  )}
+                </span>
+              </div>
+              {editing ? (
+                <div className="chunk-edit">
+                  <textarea
+                    value={editText}
+                    onChange={(event) => setEditText(event.target.value)}
+                    rows={Math.min(12, Math.max(4, editText.split('\n').length))}
+                    maxLength={20000}
+                    aria-label="编辑分块内容"
+                  />
+                </div>
+              ) : (
+                <div className="hit-text">
+                  <LinkText text={item.text} />
+                </div>
+              )}
             </div>
-            <div className="hit-text">
-              <LinkText text={item.text} />
-            </div>
-          </div>
-        ))}
+          );
+        })}
         {!loading && page && !page.items.length ? <p className="faint">没有分块</p> : null}
+      </div>
+    </Modal>
+  );
+}
+
+function FolderSourcesModal({
+  kb,
+  onClose,
+  onChanged,
+}: {
+  kb: KnowledgeBase;
+  onClose: () => void;
+  onChanged: () => void;
+}) {
+  const toast = useToast();
+  const { confirm, dialog } = useConfirm();
+  const [items, setItems] = useState<FolderSource[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [path, setPath] = useState('');
+  const [adding, setAdding] = useState(false);
+  const [syncingId, setSyncingId] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      const list = await api<FolderSource[]>(`/knowledge-bases/${kb.id}/sources`);
+      setItems(list);
+    } catch (error) {
+      toast(error instanceof Error ? error.message : String(error), 'err');
+    } finally {
+      setLoading(false);
+    }
+  }, [kb.id, toast]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const add = async () => {
+    const value = path.trim();
+    if (!value) {
+      toast('请输入文件夹路径', 'warn');
+      return;
+    }
+    setAdding(true);
+    try {
+      await api<FolderSource>(`/knowledge-bases/${kb.id}/sources`, {
+        method: 'POST',
+        json: { path: value },
+      });
+      setPath('');
+      toast('文件夹已添加，正在同步文档', 'ok');
+      await load();
+      onChanged();
+    } catch (error) {
+      toast(error instanceof Error ? error.message : String(error), 'err');
+    } finally {
+      setAdding(false);
+    }
+  };
+
+  const sync = async (source: FolderSource) => {
+    setSyncingId(source.id);
+    try {
+      const result = await api<FolderSyncResponse>(`/sources/${source.id}/sync`, {
+        method: 'POST',
+      });
+      const summary = `新增 ${result.added}，更新 ${result.updated}，移除 ${result.removed}，跳过 ${result.skipped}`;
+      toast(
+        result.errors.length
+          ? `同步完成：${summary}；${result.errors.length} 个文件出错`
+          : `同步完成：${summary}`,
+        result.errors.length ? 'warn' : 'ok',
+      );
+      await load();
+      onChanged();
+    } catch (error) {
+      toast(error instanceof Error ? error.message : String(error), 'err');
+    } finally {
+      setSyncingId(null);
+    }
+  };
+
+  const remove = async (source: FolderSource) => {
+    const ok = await confirm({
+      title: '移除文件夹同步',
+      message: `移除「${source.name || source.path}」会同时删除通过该文件夹同步的 ${source.document_count} 篇文档，确定吗？`,
+    });
+    if (!ok) return;
+    try {
+      await api(`/sources/${source.id}`, { method: 'DELETE' });
+      toast('已移除文件夹同步', 'ok');
+      await load();
+      onChanged();
+    } catch (error) {
+      toast(error instanceof Error ? error.message : String(error), 'err');
+    }
+  };
+
+  return (
+    <Modal
+      title={`文件夹同步 · ${kb.name}`}
+      onClose={onClose}
+      width={700}
+      footer={
+        <button type="button" className="btn" onClick={onClose}>
+          关闭
+        </button>
+      }
+    >
+      <p className="muted modal-hint">
+        添加本地文件夹后，灯翎会递归扫描支持格式的文件并增量同步；点击同步会新增、更新变更文件并移除已删除文件，应用启动时也会自动同步。
+      </p>
+      <form
+        className="source-add"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void add();
+        }}
+      >
+        <input
+          type="text"
+          value={path}
+          onChange={(event) => setPath(event.target.value)}
+          placeholder="输入文件夹绝对路径，例如 /Users/me/Notes"
+          aria-label="文件夹路径"
+          autoFocus
+        />
+        <button type="submit" className="btn primary" disabled={adding}>
+          {adding ? '添加中…' : '添加文件夹'}
+        </button>
+      </form>
+      {loading ? (
+        <p className="faint">加载同步来源…</p>
+      ) : !items.length ? (
+        <p className="faint">还没有同步文件夹</p>
+      ) : (
+        <div className="source-list">
+          {items.map((source) => (
+            <div className="source-row" key={source.id}>
+              <div className="source-main">
+                <div className="source-name">{source.name || source.path}</div>
+                <div className="source-path mono">{source.path}</div>
+                <div className="source-meta muted">
+                  {source.document_count} 篇文档 ·{' '}
+                  {source.last_scan_at ? `上次同步 ${fmtTime(source.last_scan_at)}` : '尚未同步'}
+                </div>
+              </div>
+              <div className="source-row-actions">
+                <button
+                  type="button"
+                  className="btn sm"
+                  disabled={syncingId === source.id}
+                  onClick={() => void sync(source)}
+                >
+                  {syncingId === source.id ? '同步中…' : '同步'}
+                </button>
+                <button
+                  type="button"
+                  className="link-btn danger"
+                  onClick={() => void remove(source)}
+                >
+                  移除
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+      {dialog}
+    </Modal>
+  );
+}
+
+function UrlImportModal({
+  kb,
+  onClose,
+  onDone,
+}: {
+  kb: KnowledgeBase;
+  onClose: () => void;
+  onDone: () => void;
+}) {
+  const toast = useToast();
+  const [url, setUrl] = useState('');
+  const [name, setName] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  const submit = async () => {
+    const value = url.trim();
+    if (!value) {
+      toast('请输入网页地址', 'warn');
+      return;
+    }
+    setSaving(true);
+    try {
+      await api<DocumentOut>(`/knowledge-bases/${kb.id}/import-url`, {
+        method: 'POST',
+        json: { url: value, name: name.trim() },
+      });
+      toast('已抓取网页，正在解析入库', 'ok');
+      onDone();
+      onClose();
+    } catch (error) {
+      toast(error instanceof Error ? error.message : String(error), 'err');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Modal
+      title={`导入网页 · ${kb.name}`}
+      onClose={onClose}
+      width={560}
+      footer={
+        <>
+          <button type="button" className="btn" onClick={onClose}>
+            取消
+          </button>
+          <button
+            type="button"
+            className="btn primary"
+            disabled={saving}
+            onClick={() => void submit()}
+          >
+            {saving ? '抓取中…' : '导入网页'}
+          </button>
+        </>
+      }
+    >
+      <div className="field">
+        <label htmlFor="url-import-url">网页地址</label>
+        <input
+          id="url-import-url"
+          type="url"
+          value={url}
+          onChange={(event) => setUrl(event.target.value)}
+          placeholder="https://example.com/article"
+          autoFocus
+          onKeyDown={(event) => {
+            if (event.key === 'Enter') void submit();
+          }}
+        />
+      </div>
+      <div className="field" style={{ marginBottom: 0 }}>
+        <label htmlFor="url-import-name">标题（可选）</label>
+        <input
+          id="url-import-name"
+          type="text"
+          value={name}
+          maxLength={200}
+          onChange={(event) => setName(event.target.value)}
+          placeholder="不填写则使用网页标题"
+        />
       </div>
     </Modal>
   );
@@ -304,6 +672,7 @@ function ChunkPreviewModal({
 function docWarnings(doc: DocumentOut): string[] {
   const quality = doc.quality || {};
   const items: string[] = [];
+  if (doc.parser_outdated) items.push('由旧版解析器处理，建议重新解析');
   if (quality.empty_pages) items.push(`空页 ${quality.empty_pages}`);
   if (quality.bad_chars) items.push(`异常字符 ${quality.bad_chars}`);
   if (Array.isArray(quality.warnings)) items.push(...quality.warnings);
@@ -335,6 +704,10 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
     focusId: string | null;
   } | null>(null);
   const [detailDoc, setDetailDoc] = useState<DocumentOut | null>(null);
+  const [sourcesOpen, setSourcesOpen] = useState(false);
+  const [urlOpen, setUrlOpen] = useState(false);
+  const [importingKb, setImportingKb] = useState(false);
+  const importInputRef = useRef<HTMLInputElement>(null);
   const [docQuery, setDocQuery] = useState('');
   const [docStatus, setDocStatus] = useState<DocStatusFilter>('all');
   const [selectedDocIds, setSelectedDocIds] = useState<Set<string>>(() => new Set());
@@ -428,6 +801,8 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
     stopRebuildPolling();
     setChunkModal(null);
     setDocMenu(null);
+    setSourcesOpen(false);
+    setUrlOpen(false);
     if (!kbId) return;
     let cancelled = false;
     setDocsLoading(true);
@@ -616,35 +991,23 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
   };
 
   const openCitation = async (citation: Citation) => {
-    const doc = docs.find((item) => item.id === citation.doc_id);
-    if (!doc) {
-      toast('引用对应的文档已不存在，可能已被删除', 'warn');
-      return;
-    }
     try {
-      let ordinal: number | null = null;
-      let offset = 0;
-      for (;;) {
-        const page = await api<ChunkPage>(
-          `/documents/${doc.id}/chunks?offset=${offset}&limit=200`,
-        );
-        const found = page.items.find((item) => item.id === citation.chunk_id);
-        if (found) {
-          ordinal = found.ordinal;
-          break;
-        }
-        offset += page.items.length;
-        if (!page.items.length || offset >= page.total) break;
-      }
-      if (ordinal === null) {
-        toast('没有找到引用对应的分块，文档可能已重新解析', 'warn');
-        void openChunks(doc, 0);
+      const detail = await api<ChunkDetail>(`/chunks/${citation.chunk_id}`);
+      const doc = docs.find((item) => item.id === detail.doc_id) ||
+        docs.find((item) => item.id === citation.doc_id);
+      if (!doc) {
+        toast('引用对应的文档已不存在，可能已被删除', 'warn');
         return;
       }
-      const pageOffset = Math.floor(ordinal / 20) * 20;
-      void openChunks(doc, pageOffset, citation.chunk_id);
+      const pageOffset = Math.floor(detail.ordinal / 20) * 20;
+      void openChunks(doc, pageOffset, detail.id);
     } catch (error) {
-      toast(error instanceof Error ? error.message : String(error), 'err');
+      const message = error instanceof Error ? error.message : String(error);
+      if (message.includes('不存在')) {
+        toast('没有找到引用对应的分块，文档可能已重新解析', 'warn');
+      } else {
+        toast(message, 'err');
+      }
     }
   };
 
@@ -1485,10 +1848,51 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
           focusId={chunkModal.focusId}
           onClose={() => setChunkModal(null)}
           onPage={(offset) => void openChunks(chunkModal.doc, offset, chunkModal.focusId)}
+          onChunkUpdated={(updated) =>
+            setChunkModal((current) => {
+              if (!current?.page) return current;
+              return {
+                ...current,
+                page: {
+                  ...current.page,
+                  items: current.page.items.map((item) =>
+                    item.id === updated.id
+                      ? {
+                          ...item,
+                          text: updated.text,
+                          tokens: updated.tokens,
+                          excluded: updated.excluded,
+                        }
+                      : item,
+                  ),
+                },
+              };
+            })
+          }
         />
       ) : null}
       {detailDoc ? (
         <ParseDetailsModal doc={detailDoc} onClose={() => setDetailDoc(null)} />
+      ) : null}
+      {sourcesOpen && kb ? (
+        <FolderSourcesModal
+          kb={kb}
+          onClose={() => setSourcesOpen(false)}
+          onChanged={() => {
+            void loadDocs();
+            void refreshKbs();
+          }}
+        />
+      ) : null}
+      {urlOpen && kb ? (
+        <UrlImportModal
+          kb={kb}
+          onClose={() => setUrlOpen(false)}
+          onDone={() => {
+            void loadDocs();
+            void refreshKbs();
+          }}
+        />
       ) : null}
       {docMenu
         ? createPortal(

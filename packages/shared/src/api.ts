@@ -142,6 +142,55 @@ export async function api<T>(path: string, options: ApiOptions = {}): Promise<T>
   return request<T>(path, options, false);
 }
 
+function filenameFromDisposition(value: string | null): string | null {
+  if (!value) return null;
+  const encoded = /filename\*=UTF-8''([^;]+)/i.exec(value);
+  if (encoded) {
+    try {
+      return decodeURIComponent(encoded[1]);
+    } catch {
+      // fall through to the plain filename parameter
+    }
+  }
+  const plain = /filename="?([^";]+)"?/i.exec(value);
+  return plain ? plain[1] : null;
+}
+
+/** Download a binary endpoint (e.g. knowledge-base export) with API-key handling. */
+export async function apiDownload(path: string): Promise<{ blob: Blob; filename: string | null }> {
+  const build = (key: string): RequestInit => ({
+    method: 'GET',
+    headers: key ? { Authorization: `Bearer ${key}` } : {},
+  });
+  const usedKey = readStoredKey();
+  let response = await fetch(`/v1${path}`, build(usedKey));
+  if (response.status === 401) {
+    const refreshed = await refreshFromLocalSession();
+    if (refreshed && refreshed !== usedKey) {
+      response = await fetch(`/v1${path}`, build(refreshed));
+    }
+    if (response.status === 401) {
+      writeStoredKey('');
+      setAuthRequired(true);
+      throw new AuthRequiredError('API Key 缺失或已失效，请输入新的 API Key');
+    }
+  }
+  if (!response.ok) {
+    let detail = `请求失败（HTTP ${response.status}）`;
+    try {
+      const data = await response.json();
+      if (typeof data?.detail === 'string') detail = data.detail;
+    } catch {
+      // keep the default message
+    }
+    throw new ApiError(detail);
+  }
+  return {
+    blob: await response.blob(),
+    filename: filenameFromDisposition(response.headers.get('content-disposition')),
+  };
+}
+
 type StreamOptions = {
   method?: string;
   json?: unknown;

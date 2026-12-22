@@ -164,8 +164,137 @@ def list_chunks(
     )["n"]
     rows = db.query_all(
         "SELECT id, doc_id, ordinal, text, page, token_count AS tokens, level,"
-        " start_offset, end_offset FROM chunks"
+        " excluded, start_offset, end_offset FROM chunks"
         " WHERE doc_id = ? AND level = 'child' ORDER BY ordinal LIMIT ? OFFSET ?",
         (doc_id, limit, offset),
     )
     return {"total": total, "items": rows}
+
+
+def _chunk_detail(chunk_id: str) -> dict:
+    row = db.query_one(
+        "SELECT c.*, d.name AS doc_name FROM chunks c"
+        " JOIN documents d ON d.id = c.doc_id WHERE c.id = ?",
+        (chunk_id,),
+    )
+    if row is None:
+        raise HTTPException(status_code=404, detail="分块不存在")
+    context = None
+    if row.get("parent_id"):
+        parent = db.query_one(
+            "SELECT text FROM chunks WHERE id = ?", (row["parent_id"],)
+        )
+        if parent is not None:
+            context = parent["text"]
+    return {
+        "id": row["id"],
+        "kb_id": row["kb_id"],
+        "doc_id": row["doc_id"],
+        "doc_name": row.get("doc_name") or "",
+        "ordinal": int(row["ordinal"]),
+        "text": row["text"],
+        "page": row.get("page"),
+        "tokens": int(row.get("token_count") or 0),
+        "level": row.get("level") or "child",
+        "excluded": bool(row.get("excluded")),
+        "parent_id": row.get("parent_id"),
+        "context": context,
+        "meta": db.loads(row.get("meta"), {}),
+        "start_offset": row.get("start_offset"),
+        "end_offset": row.get("end_offset"),
+    }
+
+
+@router.get("/chunks/{chunk_id}", response_model=ChunkDetail)
+def get_chunk(chunk_id: str) -> dict:
+    return _chunk_detail(chunk_id)
+
+
+@router.patch("/chunks/{chunk_id}", response_model=ChunkDetail)
+def update_chunk(chunk_id: str, body: ChunkUpdate) -> dict:
+    row = db.query_one("SELECT * FROM chunks WHERE id = ?", (chunk_id,))
+    if row is None:
+        raise HTTPException(status_code=404, detail="分块不存在")
+
+    new_text = row["text"]
+    if body.text is not None:
+        candidate = body.text.strip()
+        if not candidate:
+            raise HTTPException(status_code=400, detail="分块内容不能为空")
+        new_text = candidate
+    text_changed = new_text != row["text"]
+
+    was_excluded = bool(row.get("excluded"))
+    new_excluded = was_excluded if body.excluded is None else bool(body.excluded)
+    excluded_changed = new_excluded != was_excluded
+
+    if not text_changed and not excluded_changed:
+        return _chunk_detail(chunk_id)
+
+    kb_id = row["kb_id"]
+    is_child = (row.get("level") or "child") == "child"
+    dim = int(row.get("dim") or 0)
+    signature = row.get("embedding_sig") or ""
+
+    if is_child:
+        need_embed = not new_excluded and (
+            text_changed or (excluded_changed and was_excluded)
+        )
+        store = get_vector_store()
+        if new_excluded:
+            try:
+                store.delete_ids([chunk_id])
+            except Exception as exc:  # noqa: BLE001
+                raise HTTPException(status_code=500, detail=f"更新向量索引失败：{exc}") from exc
+        elif need_embed:
+            try:
+                embedder = get_embedder()
+                signature = embedder.signature
+                ingestion.assert_embedding_compatible(kb_id, signature)
+                vector = embedder.embed_query(new_text)
+                dim = int(vector.shape[0]) if getattr(vector, "ndim", 1) else 0
+                if dim <= 0:
+                    raise RuntimeError("embedding 返回了空向量")
+                store.upsert(
+                    [
+                        VectorRecord(
+                            id=chunk_id,
+                            text=new_text,
+                            embedding=vector,
+                            metadata={
+                                "kb_id": kb_id,
+                                "doc_id": row["doc_id"],
+                                "parent_id": row.get("parent_id") or "",
+                                "page": row.get("page") or 0,
+                                "ordinal": int(row["ordinal"]),
+                            },
+                        )
+                    ]
+                )
+            except HTTPException:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                raise HTTPException(
+                    status_code=400, detail=f"重新向量化失败：{exc}"
+                ) from exc
+
+    with db.transaction() as conn:
+        conn.execute(
+            "UPDATE chunks SET text = ?, token_count = ?, excluded = ?,"
+            " dim = ?, embedding_sig = ? WHERE id = ?",
+            (
+                new_text,
+                count_tokens(new_text),
+                1 if new_excluded else 0,
+                dim,
+                signature,
+                chunk_id,
+            ),
+        )
+        conn.execute(
+            "UPDATE documents SET updated_at = ? WHERE id = ?",
+            (db.now(), row["doc_id"]),
+        )
+    db.bump_kb_version(kb_id)
+    retrieval.invalidate(kb_id)
+    return _chunk_detail(chunk_id)

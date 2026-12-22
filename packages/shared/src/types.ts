@@ -108,6 +108,7 @@ export type ChunkItem = {
   page: number | null;
   tokens: number;
   level: string;
+  excluded?: boolean;
   start_offset: number | null;
   end_offset: number | null;
 };
@@ -115,6 +116,41 @@ export type ChunkItem = {
 export type ChunkPage = {
   total: number;
   items: ChunkItem[];
+};
+
+export type ChunkDetail = ChunkItem & {
+  kb_id: string;
+  doc_name: string;
+  parent_id: string | null;
+  context: string | null;
+  meta: Record<string, unknown>;
+};
+
+export type FolderSource = {
+  id: string;
+  kb_id: string;
+  path: string;
+  name: string;
+  enabled: boolean;
+  document_count: number;
+  last_scan_at: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type FolderSyncResponse = {
+  source: FolderSource;
+  added: number;
+  updated: number;
+  removed: number;
+  skipped: number;
+  errors: string[];
+};
+
+export type KnowledgeBaseImportResponse = {
+  kb: KnowledgeBase;
+  documents: number;
+  conversations: number;
 };
 
 export type RetrievalMode = 'hybrid' | 'vector' | 'keyword';

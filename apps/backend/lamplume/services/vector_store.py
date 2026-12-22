@@ -88,6 +88,11 @@ class ChromaVectorStore:
             where = {"$and": [{"kb_id": kb_id}, {"doc_id": doc_id}]}
         self._collection.delete(where=where)
 
+    def delete_ids(self, chunk_ids: list[str]) -> None:
+        if not chunk_ids:
+            return
+        self._collection.delete(ids=chunk_ids)
+
     def query(self, kb_id: str, vector: np.ndarray, limit: int) -> list[tuple[str, float]]:
         if limit <= 0:
             return []

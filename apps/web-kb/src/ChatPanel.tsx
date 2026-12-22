@@ -648,6 +648,7 @@ export default function ChatPanel({
               }
               const meta = message.meta || {};
               const citations = meta.citations ?? [];
+              const citationByIndex = new Map(citations.map((cite) => [cite.index, cite]));
               const showStatus = meta.refused || meta.grounded === false;
               const hasDetails = Boolean(
                 meta.model ||
@@ -665,7 +666,13 @@ export default function ChatPanel({
                         <span className="pill warn">{meta.refused ? '资料不足' : '未引用'}</span>
                       </div>
                     ) : null}
-                    <Markdown text={message.content} />
+                    <Markdown
+                      text={message.content}
+                      onCitation={(index) => {
+                        const cite = citationByIndex.get(index);
+                        if (cite) onOpenCitation?.(cite);
+                      }}
+                    />
                     {citations.length ? (
                       <div className="answer-cites">
                         {citations.map((cite) => (
@@ -745,8 +752,8 @@ export default function ChatPanel({
                       </span>
                     </div>
                     {streamText ? (
-                      <div className="answer-text">
-                        {streamText}
+                      <div className="answer-text streaming">
+                        <Markdown text={streamText} />
                         <span className="stream-cursor" aria-hidden="true" />
                       </div>
                     ) : null}
