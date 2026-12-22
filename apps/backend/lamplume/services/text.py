@@ -100,6 +100,10 @@ def tokenize(text: str) -> list[str]:
     return tokens
 
 
+_MD_LINK_RE = re.compile(r"\[([^\]\n]+)\]\(https?://[^)\s]+\)")
+
+
 def snippet(text: str, limit: int = 240) -> str:
+    text = _MD_LINK_RE.sub(r"\1", text)
     text = normalize(text).replace("\n", " ")
     return text if len(text) <= limit else text[: limit - 1] + "…"

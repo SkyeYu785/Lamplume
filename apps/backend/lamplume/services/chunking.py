@@ -25,6 +25,7 @@ from .tokens import count_tokens, trim_to_tokens
 
 _HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
 _SPLIT_RE = re.compile(r"(?<=[。！？；])|(?<=[.!?])\s+|\n+")
+_MD_LINK_RE = re.compile(r"\[[^\[\]\n]+\]\(https?://[^\s)]+\)")
 
 
 @dataclass
@@ -157,6 +158,13 @@ def _make_part(segment: str, base: int, max_tokens: int) -> list[Part]:
     return _hard_split(stripped, max_tokens, start)
 
 
+def _extend_past_link(text: str, end: int) -> int:
+    for match in _MD_LINK_RE.finditer(text):
+        if match.start() < end < match.end():
+            return match.end()
+    return end
+
+
 def _hard_split(text: str, max_tokens: int, base: int | None) -> list[Part]:
     """Split on character boundaries with a binary search on token count."""
     parts: list[Part] = []
@@ -170,7 +178,7 @@ def _hard_split(text: str, max_tokens: int, base: int | None) -> list[Part]:
                 low = middle
             else:
                 high = middle - 1
-        end = max(low, index + 1)
+        end = _extend_past_link(text, max(low, index + 1))
         segment = text[index:end]
         stripped = segment.strip()
         if stripped:
@@ -254,6 +262,21 @@ def _group_bounds(group: list[Part]) -> tuple[int, int] | None:
     return min(starts), max(ends)
 
 
+def _overlap_tail(text: str, max_tokens: int) -> str:
+    """Trim an overlap tail without leaving a half Markdown link behind."""
+    tail = trim_to_tokens(text, max_tokens)
+    if not tail:
+        return tail
+    tail = re.sub(r"\[[^\[\]\n]*\]\([^\s)]*$|\[[^\[\]\n]*$", "", tail).rstrip()
+    close = tail.find("](")
+    opening = tail.find("[")
+    if close != -1 and (opening == -1 or close < opening):
+        end = tail.find(")", close)
+        if end != -1:
+            tail = tail[end + 1 :].lstrip()
+    return tail
+
+
 def _pack_parts(
     parts: list[Part], budget: int, overlap_tokens: int, table: bool = False
 ) -> list[list[Part]]:
@@ -279,7 +302,7 @@ def _pack_parts(
         groups.append(current)
         carry: Part | None = None
         if overlap_tokens > 0:
-            tail = trim_to_tokens(_group_text(current, table), overlap_tokens)
+            tail = _overlap_tail(_group_text(current, table), overlap_tokens)
             if tail and count_tokens(tail) + tokens + 1 <= budget:
                 carry = Part(tail)
         current = [carry, part] if carry is not None else [part]

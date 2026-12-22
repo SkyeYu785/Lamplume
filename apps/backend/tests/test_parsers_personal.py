@@ -725,6 +725,30 @@ def test_mixed_pdf_without_ocr_reports_image_warning(tmp_path, monkeypatch):
     assert any("1 张嵌入图片未识别文字" in item for item in quality["warnings"])
 
 
+def test_pdf_text_layer_preserves_hyperlinks(tmp_path):
+    from reportlab.pdfgen import canvas
+
+    path = tmp_path / "links.pdf"
+    pdf = canvas.Canvas(str(path))
+    pdf.setFont("Helvetica", 14)
+    pdf.drawString(72, 720, "See TensorFlow docs here")
+    pdf.linkURL("https://www.tensorflow.org/", (100, 714, 190, 734))
+    pdf.drawString(72, 690, "And PaddleOCR again PaddleOCR")
+    pdf.linkURL("https://github.com/PaddlePaddle/PaddleOCR", (100, 684, 177, 704))
+    pdf.linkURL("https://paddlepaddle.org.cn/", (216, 684, 294, 704))
+    pdf.showPage()
+    pdf.save()
+
+    parsed = parse_file(path)
+    text = "\n".join(section.text for section in parsed.sections if section.text)
+    assert "[TensorFlow](https://www.tensorflow.org/)" in text
+    assert "[PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR)" in text
+    assert "[PaddleOCR](https://paddlepaddle.org.cn/)" in text
+    chunks = chunk_sections(parsed.sections, child_tokens=320, parent_tokens=1400)
+    chunk_text = "\n".join(chunk.text for chunk in chunks)
+    assert "[TensorFlow](https://www.tensorflow.org/)" in chunk_text
+
+
 # --------------------------------------------------------------------------- #
 # OCR reflow and chunking
 # --------------------------------------------------------------------------- #

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '@shared/api';
 import type { ChunkPage, Config, DocumentOut, Health, KnowledgeBase } from '@shared/types';
 import {
+  LinkText,
   Modal,
   StatusPill,
   fmtBytes,
@@ -163,7 +164,9 @@ function ChunkPreviewModal({
                 复制 ID
               </button>
             </div>
-            <div className="hit-text">{item.text}</div>
+            <div className="hit-text">
+              <LinkText text={item.text} />
+            </div>
           </div>
         ))}
         {!loading && page && !page.items.length ? <p className="faint">没有分块</p> : null}

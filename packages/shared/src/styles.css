@@ -1308,6 +1308,13 @@ textarea {
   color: var(--text);
 }
 
+.hit-text a {
+  color: var(--accent-text);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  word-break: break-all;
+}
+
 .hit-scores {
   margin-top: 8px;
   font-family: var(--mono);

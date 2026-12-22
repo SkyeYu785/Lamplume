@@ -135,20 +135,116 @@ def _parse_pdf(path: Path) -> ParsedDocument:
     return _parse_pdf_pypdf(path)
 
 
+_LINK_URI_PREFIXES = ("http://", "https://")
+
+
+def _page_links(page) -> list[tuple[tuple[float, float, float, float], str]]:
+    """Return external hyperlink annotations as ``(rect, uri)`` pairs."""
+    try:
+        annots = page.annots
+    except Exception:  # noqa: BLE001 - annotations are best effort
+        return []
+    links: list[tuple[tuple[float, float, float, float], str]] = []
+    for annot in annots or []:
+        uri = annot.get("uri")
+        if not isinstance(uri, str):
+            continue
+        uri = uri.strip()
+        if not uri.lower().startswith(_LINK_URI_PREFIXES):
+            continue
+        try:
+            rect = (
+                float(annot["x0"]),
+                float(annot["top"]),
+                float(annot["x1"]),
+                float(annot["bottom"]),
+            )
+        except (KeyError, TypeError, ValueError):
+            continue
+        if rect[2] <= rect[0] or rect[3] <= rect[1]:
+            continue
+        links.append((rect, uri))
+    return links
+
+
+def _char_link_uri(char: dict[str, Any], links) -> str | None:
+    try:
+        cx = (float(char["x0"]) + float(char["x1"])) / 2
+        cy = (float(char["top"]) + float(char["bottom"])) / 2
+    except (KeyError, TypeError, ValueError):
+        return None
+    for (x0, top, x1, bottom), uri in links:
+        if x0 - 1 <= cx <= x1 + 1 and top - 1 <= cy <= bottom + 1:
+            return uri
+    return None
+
+
+def _line_with_links(line: dict[str, Any], links) -> str:
+    """Wrap the characters covered by link annotations in Markdown links."""
+    text = str(line.get("text") or "")
+    chars = line.get("chars") or []
+    if not text or not chars:
+        return text
+
+    spans: list[list[Any]] = []  # [start, end, uri]
+    cursor = 0
+    for char in chars:
+        token = str(char.get("text") or "")
+        if not token:
+            continue
+        start = text.find(token, cursor)
+        if start < 0:
+            continue
+        end = start + len(token)
+        cursor = end
+        uri = _char_link_uri(char, links)
+        if uri is None:
+            continue
+        if spans and spans[-1][2] == uri and spans[-1][1] == start:
+            spans[-1][1] = end
+        else:
+            spans.append([start, end, uri])
+
+    if not spans:
+        return text
+    parts: list[str] = []
+    last = 0
+    for start, end, uri in spans:
+        parts.append(text[last:start])
+        label = text[start:end].strip()
+        parts.append(f"[{label}]({uri})" if label else text[start:end])
+        last = end
+    parts.append(text[last:])
+    return "".join(parts)
+
+
+def _region_text(page) -> str:
+    links = _page_links(page)
+    if not links:
+        return page.extract_text() or ""
+    try:
+        lines = page.extract_text_lines(strip=False)
+    except Exception:  # noqa: BLE001 - fall back to plain text
+        return page.extract_text() or ""
+    return "\n".join(_line_with_links(line, links) for line in lines)
+
+
 def _page_region_raw(page, top: float, bottom: float, width: float, gap: float | None) -> str:
     """Raw text of a page region (cleaned, not reflowed).
 
     Two-column pages are read column by column so the text does not interleave.
+    Hyperlinks in the PDF text layer become Markdown links; OCR results never
+    pass through here, so their source badges are unaffected.
     """
     if bottom - top < 2:
         return ""
     try:
         if gap:
-            left = page.crop((0, top, gap, bottom)).extract_text() or ""
-            right = page.crop((gap, top, width, bottom)).extract_text() or ""
+            left = _region_text(page.crop((0, top, gap, bottom)))
+            right = _region_text(page.crop((gap, top, width, bottom)))
             raw = f"{left}\n\n{right}"
         else:
-            raw = page.crop((0, top, width, bottom)).extract_text() or ""
+            raw = _region_text(page.crop((0, top, width, bottom)))
     except Exception:  # noqa: BLE001 - keep the rest of the page
         return ""
     return clean_text(raw)

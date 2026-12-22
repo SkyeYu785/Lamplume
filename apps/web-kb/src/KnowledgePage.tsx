@@ -20,6 +20,7 @@ import type {
 } from '@shared/types';
 import {
   EmptyState,
+  LinkText,
   Modal,
   Select,
   StatusPill,
@@ -289,7 +290,9 @@ function ChunkPreviewModal({
               {item.page ? <span className="pill">第 {item.page} 页</span> : null}
               <span className="hit-score">{item.tokens || item.text.length} tokens</span>
             </div>
-            <div className="hit-text">{item.text}</div>
+            <div className="hit-text">
+              <LinkText text={item.text} />
+            </div>
           </div>
         ))}
         {!loading && page && !page.items.length ? <p className="faint">没有分块</p> : null}

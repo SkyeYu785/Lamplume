@@ -337,6 +337,27 @@ export function EmptyState({
   );
 }
 
+const INLINE_LINK_RE = /\[([^\]\n]+)\]\((https?:\/\/[^)\s]+)\)/g;
+
+/** Render plain text while turning `[label](https://...)` into links. */
+export function LinkText({ text }: { text: string }) {
+  const nodes: ReactNode[] = [];
+  let last = 0;
+  let key = 0;
+  for (const match of text.matchAll(INLINE_LINK_RE)) {
+    const index = match.index ?? 0;
+    if (index > last) nodes.push(text.slice(last, index));
+    nodes.push(
+      <a key={key++} href={match[2]} target="_blank" rel="noreferrer noopener">
+        {match[1]}
+      </a>,
+    );
+    last = index + match[0].length;
+  }
+  if (last < text.length) nodes.push(text.slice(last));
+  return <>{nodes}</>;
+}
+
 export function ApiKeyGate({
   onSubmitted,
   error,
