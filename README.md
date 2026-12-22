@@ -26,6 +26,9 @@
 - **内容嗅探 + 可插拔解析器**：上传先按文件内容识别真实格式（改后缀也能正确解析），注册一个 `ParserSpec` 即可支持新格式，上传校验与前端支持列表自动更新
 - **个人知识库常备格式**：电子书 EPUB、RTF、LibreOffice ODT/ODS/ODP、JSON/JSONL、Jupyter Notebook、SRT/VTT 字幕与转写；图片、扫描件 PDF 与图文混合 PDF 中的嵌入截图/图片可选 OCR
 - **现代结构化解析**：HTML 去除导航/脚本/页脚并保留标题层级与合并单元格表格；Markdown 支持 front matter、标题、代码块与管道表格；DOCX 识别大纲级别与超链接；XLSX 展开合并单元格并跳过隐藏工作表；PPTX 读取组合形状与图表数据
+- **个人知识库管理闭环**：上传内容哈希去重、文件夹增量同步（新增/更新/移除，应用启动自动扫描）、网页 URL 导入、知识库 zip 导出与导入（含文档与会话）、解析器版本标记与旧文档一键重解析
+- **分块可纠错**：分块预览支持在线编辑、停用/启用（停用后不参与检索），修改后自动重新向量化
+- **问答引用直达**：正文 `[1]` 引用可直接点击定位到原文分块；流式回答阶段即按 Markdown 渲染；文档处理进度、失败恢复与 embedding 自动重试退避
 - **统一文档模型**：解析结果同时提供扁平 sections 和带类型的 blocks（heading/paragraph/table，含 page/level/bbox）
 - **去页眉页脚/水印**：跨页重复的短行和页码自动剔除，减少检索噪声
 - **可插拔 embedding**：V1 默认只支持任意 OpenAI 兼容 `/embeddings` 接口（OpenAI、DashScope、DeepSeek、Ollama、vLLM），自动探测真实维度；内置离线 hash 向量仅保留给测试/离线开发
@@ -401,7 +404,7 @@ python apps/backend/scripts/eval_baseline.py --dataset "E-201离心泵手册 · 
 | `LAMPLUME_PDF_ENGINE` | `auto` | `auto` / `pdfplumber` / `pypdf` |
 | `LAMPLUME_STRIP_BOILERPLATE` | `true` | 去除跨页重复的页眉页脚/水印/页码 |
 | `LAMPLUME_PDF_TABLE_FALLBACK` | `true` | 无框线表格的文本策略回退 |
-| `LAMPLUME_OCR_MODE` | `auto` | `auto` 自动识别无文本页与嵌入图片 / `off` 关闭 OCR（需安装 `ocr` 可选依赖） |
+| `LAMPLUME_OCR_MODE` | `auto` | `auto` 自动识别无文本页与嵌入图片 / `off` 关闭 OCR（桌面端已内置，自托管需安装 `ocr` 可选依赖） |
 | `LAMPLUME_OCR_LANG` | `chi_sim+eng` | Tesseract 语言包；RapidOCR 使用内置中英文模型 |
 | `LAMPLUME_OCR_RESOLUTION` | `300` | 扫描页渲染 DPI（72–400）；300 DPI 可减少小字号漏行 |
 | `LAMPLUME_OCR_MAX_PAGES` | `50` | 单份 PDF 最多 OCR 的页数与嵌入图片数，`0` 表示不限制 |
@@ -566,11 +569,11 @@ LAMPLUME_CHROMA_SEARCH_EF=100
 | JSON / JSONL | `.json` `.jsonl` `.ndjson` | 对象数组转表格，嵌套字段拍平为 `路径: 值`，JSONL 跳过坏行 |
 | Jupyter Notebook | `.ipynb` | Markdown 单元按 Markdown 解析，代码与输出保留上下文 |
 | 字幕 / 转写 | `.srt` `.vtt` | 去掉时间轴和 cue 编号，保留对白文本 |
-| 图片 | `.png` `.jpg` `.jpeg` `.webp` `.bmp` `.gif` `.tif` `.tiff` | 需要可选 OCR 引擎，未安装时给出安装提示 |
+| 图片 | `.png` `.jpg` `.jpeg` `.webp` `.bmp` `.gif` `.tif` `.tiff` | 需要 OCR 引擎；桌面端安装包已内置 RapidOCR，自托管安装可选装 |
 
-#### 可选 OCR
+#### OCR
 
-OCR 不是默认依赖，保持普通安装轻量：
+桌面端安装包已内置 RapidOCR，图片与扫描件 PDF 开箱即用。自托管部署时 OCR 仍是可选依赖，保持普通安装轻量：
 
 ```bash
 # 推荐：RapidOCR（ONNX、CPU 即可，中英文内置）
@@ -692,7 +695,7 @@ cd apps/backend && pytest
 ## 设计取舍与已知限制
 
 - **SQLite 元数据 + 嵌入式 Chroma 向量检索**：开箱即用、单机可运行；如未来需要更大规模，可替换为 Milvus / Qdrant / pgvector（`vector_store.py` 是唯一入口）
-- **OCR 为可选依赖**：默认安装不含 OCR，图片上传、扫描件 PDF 与未启用 OCR 时的嵌入图片会给出明确提示；安装 `lamplume[ocr]` 或 Tesseract 后自动启用（单份 PDF 默认最多 OCR 50 页/图片，可通过 `LAMPLUME_OCR_MAX_PAGES` 调整）。OCR 只提取图片中的文字，不描述纯图形、照片或复杂图表结构
+- **OCR 默认随桌面端内置**：桌面安装包内置 RapidOCR；自托管安装默认不含 OCR，图片上传、扫描件 PDF 会给出明确提示，安装 `lamplume[ocr]` 或 Tesseract 后自动启用（单份 PDF 默认最多 OCR 50 页/图片，可通过 `LAMPLUME_OCR_MAX_PAGES` 调整）。OCR 只提取图片中的文字，不描述纯图形、照片或复杂图表结构
 - **PDF 解析依赖 pdfplumber**：有边框的表格会抽成结构化表格；无边框表格和多栏排版仍可能退化成文本
 - **EML 附件正文不递归解析**：邮件会列出附件名，但不会把附件内容继续展开入库
 - **没有鉴权与多租户**：请只在内网或反向代理之后暴露
