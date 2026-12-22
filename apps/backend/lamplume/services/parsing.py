@@ -6,7 +6,10 @@ table, so the chunker can keep table headers attached to every row chunk.
 
 Parsers are pluggable: register a :class:`ParserSpec` with
 :func:`register_parser` and it becomes available to ``parse_file`` and the
-upload validator automatically.
+upload validator automatically.  The registry and format sniffing live in
+:mod:`lamplume.services.parser_core`; extra personal-knowledge-base formats
+(EPUB, RTF, OpenDocument, JSON, notebooks, subtitles, images) are registered
+from :mod:`lamplume.services.parsing_extra`.
 """
 
 from __future__ import annotations
@@ -15,17 +18,29 @@ import csv
 import io
 import logging
 import re
-import zipfile
-from dataclasses import dataclass
+from collections import Counter
+from datetime import date, datetime
 from email import policy as email_policy
 from email.parser import BytesParser
-from html.parser import HTMLParser
 from pathlib import Path
-from typing import Any, Callable, Iterator
-from collections import Counter
+from typing import Any, Iterator
 
 from ..config import get_settings
-from .document import Block, Page, ParsedDocument, Section, Table, blocks_from_sections
+from .document import ParsedDocument, Section, Table
+from .html_doc import html_to_text, parse_html_text
+from .markdown_doc import parse_markdown
+from .parser_core import (
+    ParseError,
+    ParserSpec,
+    detect_extension,
+    detect_extension_from_bytes,
+    format_catalog,
+    parse_file,
+    read_text,
+    register_parser,
+    split_header,
+    supported_extensions,
+)
 from .pdf_text import (
     clean_text,
     detect_boilerplate,
@@ -46,110 +61,9 @@ _QUOTE_START = re.compile(
     re.IGNORECASE,
 )
 
-
-class ParseError(Exception):
-    """Raised when a file cannot be turned into text."""
-
-
-@dataclass(frozen=True)
-class ParserSpec:
-    name: str
-    extensions: tuple[str, ...]
-    parse: Callable[[Path], ParsedDocument]
-    description: str = ""
-
-
-_REGISTRY: list[ParserSpec] = []
-
-
-def register_parser(spec: ParserSpec) -> ParserSpec:
-    """Register a parser. Later registrations win for overlapping extensions."""
-    _REGISTRY.insert(0, spec)
-    _EXT_TO_SPEC.update({extension: spec for extension in spec.extensions})
-    return spec
-
-
-def detect_extension(path: Path) -> str:
-    """Sniff the real format from file content, falling back to the suffix."""
-    path = Path(path)
-    suffix = path.suffix.lower()
-    try:
-        head = path.open("rb").read(512)
-    except OSError:
-        return suffix
-
-    stripped = head.lstrip()
-    if stripped.startswith(b"%PDF"):
-        return ".pdf"
-
-    if head.startswith(b"PK\x03\x04"):
-        try:
-            with zipfile.ZipFile(path) as archive:
-                names = archive.namelist()
-        except zipfile.BadZipFile:
-            return suffix
-        if any(name.startswith("word/") for name in names):
-            return ".docx"
-        if any(name.startswith("xl/") for name in names):
-            return ".xlsx"
-        if any(name.startswith("ppt/") for name in names):
-            return ".pptx"
-        return suffix
-
-    if suffix == ".eml" or stripped.startswith(
-        (b"Return-Path:", b"Received:", b"MIME-Version:")
-    ):
-        return ".eml"
-
-    return suffix
-
-
-def parse_file(path: Path, ext: str | None = None) -> ParsedDocument:
-    path = Path(path)
-    suffix = detect_extension(path)
-    spec = _EXT_TO_SPEC.get(suffix)
-    if spec is None and ext:
-        spec = _EXT_TO_SPEC.get(ext.lower())
-    if spec is None:
-        raise ParseError(f"不支持的文件类型: {suffix or '未知'}")
-    return spec.parse(path)
-
-
-# --------------------------------------------------------------------------- #
-# helpers
-# --------------------------------------------------------------------------- #
-def _split_header(rows: list[list[str]], prefix: str) -> Table | None:
-    """Treat the first non-empty row as the header row."""
-    cleaned = []
-    for row in rows:
-        cells = [" ".join(cell.split()) for cell in row]
-        if any(cells):
-            cleaned.append(cells)
-    if not cleaned:
-        return None
-
-    headers = cleaned[0]
-    width = len(headers)
-    for index, cell in enumerate(headers):
-        if not cell:
-            headers[index] = f"{prefix}列{index + 1}"
-
-    data = []
-    for row in cleaned[1:]:
-        if len(row) < width:
-            row = row + [""] * (width - len(row))
-        data.append(row[:width] if width else row)
-    return Table(headers=headers, rows=data)
-
-
-def _read_text(path: Path) -> str:
-    raw = path.read_bytes()
-    for encoding in ("utf-8-sig", "utf-8", "gb18030", "utf-16"):
-        try:
-            return raw.decode(encoding)
-        except (UnicodeDecodeError, UnicodeError):
-            continue
-    return raw.decode("utf-8", errors="ignore")
+# Backwards-compatible aliases used by the parsers below.
+_split_header = split_header
+_read_text = read_text
 
 
 # --------------------------------------------------------------------------- #
@@ -162,8 +76,20 @@ def _parse_text(path: Path) -> ParsedDocument:
     return ParsedDocument(sections=[Section(text=text)], meta={"engine": "text"})
 
 
+def _parse_markdown(path: Path) -> ParsedDocument:
+    return parse_markdown(path)
+
+
 def _parse_csv(path: Path) -> ParsedDocument:
-    reader = csv.reader(io.StringIO(_read_text(path)))
+    text = _read_text(path)
+    delimiter = "\t" if path.suffix.lower() in {".tsv", ".tab"} else ","
+    if delimiter == ",":
+        try:
+            dialect = csv.Sniffer().sniff(text[:8192], delimiters=",;\t|")
+            delimiter = dialect.delimiter
+        except csv.Error:
+            delimiter = ","
+    reader = csv.reader(io.StringIO(text), delimiter=delimiter)
     rows: list[list[str]] = []
     for index, row in enumerate(reader):
         if index > 20000:
@@ -176,50 +102,13 @@ def _parse_csv(path: Path) -> ParsedDocument:
         raise ParseError("CSV 中没有可读取的行")
     table.title = path.stem
     return ParsedDocument(
-        sections=[Section(table=table)], meta={"engine": "csv", "rows": len(table.rows)}
+        sections=[Section(table=table)],
+        meta={"engine": "csv", "rows": len(table.rows), "delimiter": delimiter},
     )
 
 
-class _HTMLTextExtractor(HTMLParser):
-    skip_tags = {"script", "style", "noscript", "template"}
-
-    def __init__(self) -> None:
-        super().__init__(convert_charrefs=True)
-        self._parts: list[str] = []
-        self._skip_depth = 0
-        self._block_tags = {
-            "p", "div", "br", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "section", "article",
-        }
-
-    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if tag in self.skip_tags:
-            self._skip_depth += 1
-        elif tag in self._block_tags:
-            self._parts.append("\n")
-        elif tag in {"td", "th"}:
-            self._parts.append(" | ")
-
-    def handle_endtag(self, tag: str) -> None:
-        if tag in self.skip_tags and self._skip_depth:
-            self._skip_depth -= 1
-        elif tag in self._block_tags:
-            self._parts.append("\n")
-
-    def handle_data(self, data: str) -> None:
-        if not self._skip_depth and data.strip():
-            self._parts.append(data)
-
-    def text(self) -> str:
-        return normalize("".join(self._parts))
-
-
 def _parse_html(path: Path) -> ParsedDocument:
-    parser = _HTMLTextExtractor()
-    parser.feed(_read_text(path))
-    text = parser.text()
-    if not text:
-        raise ParseError("HTML 中没有可提取的文本")
-    return ParsedDocument(sections=[Section(text=text)], meta={"engine": "html"})
+    return parse_html_text(_read_text(path), engine="html", source=path.name)
 
 
 # --------------------------------------------------------------------------- #
@@ -236,7 +125,12 @@ def _parse_pdf(path: Path) -> ParsedDocument:
                 raise ParseError("缺少 pdfplumber 依赖，无法解析 PDF") from None
             logger.info("pdfplumber 未安装，PDF 解析回退到 pypdf")
         else:
-            return _parse_pdf_pdfplumber(path)
+            try:
+                return _parse_pdf_pdfplumber(path)
+            except ParseError:
+                if engine == "pdfplumber":
+                    raise
+                logger.info("pdfplumber 解析失败，回退到 pypdf", exc_info=True)
     return _parse_pdf_pypdf(path)
 
 
@@ -671,6 +565,48 @@ def _iter_docx_blocks(document) -> Iterator[Any]:
             yield DocxTable(child, document)
 
 
+def _docx_paragraph_text(paragraph) -> str:
+    """Extract text including hyperlinks, text boxes and manual breaks."""
+    from docx.oxml.ns import qn
+
+    parts: list[str] = []
+    for node in paragraph._p.iter():
+        if node.tag == qn("w:t") and node.text:
+            parts.append(node.text)
+        elif node.tag == qn("w:tab"):
+            parts.append("\t")
+        elif node.tag in {qn("w:br"), qn("w:cr")}:
+            parts.append("\n")
+    return "".join(parts).strip()
+
+
+def _docx_heading_level(paragraph) -> int:
+    """Detect headings from built-in styles, localized style names or outline level."""
+    from docx.oxml.ns import qn
+
+    style = getattr(paragraph, "style", None)
+    style_id = str(getattr(style, "style_id", "") or "") if style is not None else ""
+    name = str(getattr(style, "name", "") or "") if style is not None else ""
+    for candidate in (style_id, name):
+        match = re.search(r"(?:heading|标题)\s*([1-9])", candidate, re.IGNORECASE)
+        if match:
+            return int(match.group(1))
+    if style_id.lower() in {"title", "标题"} or name.lower() in {"title", "标题"}:
+        return 1
+
+    p_pr = getattr(paragraph._p, "pPr", None)
+    if p_pr is not None:
+        outline = p_pr.find(qn("w:outlineLvl"))
+        if outline is not None:
+            value = outline.get(qn("w:val"))
+            if value is not None:
+                try:
+                    return max(1, min(int(value) + 1, 6))
+                except ValueError:
+                    pass
+    return 0
+
+
 def _docx_table(table, title: str) -> Table | None:
     rows: list[list[str]] = []
     for row in table.rows:
@@ -696,6 +632,7 @@ def _parse_docx(path: Path) -> ParsedDocument:
     sections: list[Section] = []
     buffer: list[str] = []
     table_count = 0
+    paragraph_count = 0
 
     def flush() -> None:
         nonlocal buffer
@@ -706,12 +643,12 @@ def _parse_docx(path: Path) -> ParsedDocument:
 
     for block in _iter_docx_blocks(document):
         if isinstance(block, Paragraph):
-            text = block.text.strip()
+            text = _docx_paragraph_text(block)
             if not text:
                 continue
-            style = (block.style.name or "") if block.style is not None else ""
-            if style.lower().startswith("heading"):
-                level = int("".join(ch for ch in style if ch.isdigit()) or "1")
+            paragraph_count += 1
+            level = _docx_heading_level(block)
+            if level:
                 buffer.append("#" * min(level, 6) + " " + text)
             else:
                 buffer.append(text)
@@ -726,7 +663,26 @@ def _parse_docx(path: Path) -> ParsedDocument:
 
     if not sections:
         raise ParseError("DOCX 中没有可提取的文本")
-    return ParsedDocument(sections=sections, meta={"engine": "docx", "tables": table_count})
+    return ParsedDocument(
+        sections=sections,
+        meta={
+            "engine": "docx",
+            "tables": table_count,
+            "paragraphs": paragraph_count,
+        },
+    )
+
+
+def _xlsx_value(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, datetime):
+        return value.isoformat(sep=" ")
+    if isinstance(value, date):
+        return value.isoformat()
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value).strip()
 
 
 def _parse_xlsx(path: Path) -> ParsedDocument:
@@ -735,29 +691,71 @@ def _parse_xlsx(path: Path) -> ParsedDocument:
     except ImportError as exc:  # pragma: no cover
         raise ParseError("缺少 openpyxl 依赖，无法解析 XLSX") from exc
 
-    workbook = load_workbook(str(path), read_only=True, data_only=True)
+    workbook = load_workbook(str(path), data_only=True)
     sections: list[Section] = []
     try:
-        for sheet in workbook.worksheets:
+        visible = [sheet for sheet in workbook.worksheets if sheet.sheet_state == "visible"]
+        for sheet in visible or workbook.worksheets:
+            merged: dict[tuple[int, int], Any] = {}
+            merged_title_rows: set[int] = set()
+            try:
+                ranges = list(sheet.merged_cells.ranges)
+            except Exception:  # noqa: BLE001 - read-only/odd workbooks
+                ranges = []
+            for cell_range in ranges:
+                anchor = sheet.cell(cell_range.min_row, cell_range.min_col).value
+                if anchor is None:
+                    continue
+                if (
+                    cell_range.min_row == cell_range.max_row
+                    and cell_range.max_col > cell_range.min_col
+                ):
+                    merged_title_rows.add(cell_range.min_row)
+                for row_index in range(cell_range.min_row, cell_range.max_row + 1):
+                    for column_index in range(cell_range.min_col, cell_range.max_col + 1):
+                        merged[(row_index, column_index)] = anchor
+
             rows: list[list[str]] = []
-            for index, row in enumerate(sheet.iter_rows(values_only=True)):
-                if index > 5000:
-                    break
-                cells = ["" if cell is None else str(cell).strip() for cell in row]
+            row_numbers: list[int] = []
+            max_row = min(sheet.max_row or 0, 20000)
+            for row in sheet.iter_rows(min_row=1, max_row=max_row):
+                cells = [
+                    _xlsx_value(
+                        merged.get((cell.row, cell.column), cell.value)
+                    )
+                    for cell in row
+                ]
                 while cells and not cells[-1]:
                     cells.pop()
                 if any(cells):
                     rows.append(cells)
+                    row_numbers.append(row[0].row if row else 0)
 
             if not rows:
                 continue
 
+            def is_title_row(index: int) -> bool:
+                if row_numbers[index] not in merged_title_rows:
+                    return False
+                values = [cell for cell in rows[index] if cell]
+                return len(values) >= 2 and len(set(values)) == 1
+
             # a merged single-cell title row above the real header is common
             header_index = next(
-                (i for i, row in enumerate(rows) if sum(1 for cell in row if cell) >= 2),
+                (
+                    index
+                    for index, row in enumerate(rows)
+                    if not is_title_row(index)
+                    and sum(1 for cell in row if cell) >= 2
+                ),
                 0,
             )
-            title = "；".join(cell for row in rows[:header_index] for cell in row if cell)
+            title_cells: list[str] = []
+            for row in rows[:header_index]:
+                for cell in row:
+                    if cell and cell not in title_cells:
+                        title_cells.append(cell)
+            title = "；".join(title_cells)
             table = _split_header(rows[header_index:], f"{sheet.title}列")
             if table is not None:
                 table.title = f"工作表 {sheet.title}" + (f"：{title}" if title else "")
@@ -768,7 +766,8 @@ def _parse_xlsx(path: Path) -> ParsedDocument:
     if not sections:
         raise ParseError("XLSX 中没有可读取的内容")
     return ParsedDocument(
-        sections=sections, meta={"engine": "xlsx", "sheets": len(sections)}
+        sections=sections,
+        meta={"engine": "xlsx", "sheets": len(sections)},
     )
 
 
@@ -783,6 +782,46 @@ def _pptx_table(table, title: str) -> Table | None:
     if parsed is not None:
         parsed.title = title
     return parsed
+
+
+def _pptx_chart_table(chart, title: str) -> Table | None:
+    try:
+        plots = list(chart.plots)
+        if not plots:
+            return None
+        categories = [str(item) for item in plots[0].categories]
+        series = list(chart.series)
+        if not categories or not series:
+            return None
+        headers = ["类别"] + [
+            str(series_item.name or f"系列{index + 1}")
+            for index, series_item in enumerate(series)
+        ]
+        rows: list[list[str]] = []
+        for index, category in enumerate(categories):
+            row = [category]
+            for series_item in series:
+                values = list(series_item.values)
+                row.append(_xlsx_value(values[index]) if index < len(values) else "")
+            rows.append(row)
+        if not rows:
+            return None
+        return Table(headers=headers, rows=rows, title=title)
+    except Exception:  # noqa: BLE001 - charts vary across producers
+        return None
+
+
+def _iter_pptx_shapes(shapes) -> Iterator[Any]:
+    try:
+        from pptx.enum.shapes import MSO_SHAPE_TYPE
+    except Exception:  # noqa: BLE001
+        MSO_SHAPE_TYPE = None  # type: ignore[assignment]
+
+    for shape in shapes:
+        if MSO_SHAPE_TYPE is not None and getattr(shape, "shape_type", None) == MSO_SHAPE_TYPE.GROUP:
+            yield from _iter_pptx_shapes(shape.shapes)
+        else:
+            yield shape
 
 
 def _parse_pptx(path: Path) -> ParsedDocument:
@@ -804,16 +843,37 @@ def _parse_pptx(path: Path) -> ParsedDocument:
             if title:
                 blocks.append(f"# {title}")
 
-        for shape in slide.shapes:
+        def flush_blocks() -> None:
+            nonlocal blocks
+            text = normalize("\n\n".join(blocks))
+            if text:
+                sections.append(Section(text=text, page=number))
+            blocks = []
+
+        for shape in _iter_pptx_shapes(slide.shapes):
             if getattr(shape, "has_table", False) and shape.has_table:
                 table_count += 1
                 table = _pptx_table(shape.table, title=f"表格 {table_count}")
                 if table is not None and table.rows:
-                    text = normalize("\n\n".join(blocks))
-                    if text:
-                        sections.append(Section(text=text, page=number))
-                    blocks = []
+                    flush_blocks()
                     sections.append(Section(table=table, page=number))
+                continue
+
+            if getattr(shape, "has_chart", False) and shape.has_chart:
+                chart = shape.chart
+                chart_title = ""
+                try:
+                    if chart.has_title:
+                        chart_title = chart.chart_title.text_frame.text.strip()
+                except Exception:  # noqa: BLE001
+                    chart_title = ""
+                table_count += 1
+                chart_table = _pptx_chart_table(chart, title=chart_title or f"图表 {table_count}")
+                if chart_title:
+                    blocks.append(f"图表：{chart_title}")
+                if chart_table is not None and chart_table.rows:
+                    flush_blocks()
+                    sections.append(Section(table=chart_table, page=number))
                 continue
 
             if not getattr(shape, "has_text_frame", False):
@@ -830,14 +890,13 @@ def _parse_pptx(path: Path) -> ParsedDocument:
             if notes:
                 blocks.append("备注：" + notes.replace("\n", " "))
 
-        text = normalize("\n\n".join(blocks))
-        if text:
-            sections.append(Section(text=text, page=number))
+        flush_blocks()
 
     if not sections:
         raise ParseError("PPTX 中没有可提取的文本")
     return ParsedDocument(
-        sections=sections, meta={"engine": "pptx", "pages": len(presentation.slides)}
+        sections=sections,
+        meta={"engine": "pptx", "pages": len(presentation.slides)},
     )
 
 
@@ -867,10 +926,18 @@ def _eml_body(message) -> str:
     if plain:
         return "\n".join(plain)
     if html:
-        parser = _HTMLTextExtractor()
-        parser.feed("\n".join(html))
-        return parser.text()
+        return html_to_text("\n".join(html))
     return ""
+
+
+def _eml_attachments(message) -> list[str]:
+    names: list[str] = []
+    parts = message.walk() if message.is_multipart() else [message]
+    for part in parts:
+        filename = part.get_filename()
+        if filename and filename not in names:
+            names.append(filename)
+    return names
 
 
 def _strip_quoted(text: str) -> str:
@@ -900,25 +967,36 @@ def _parse_eml(path: Path) -> ParsedDocument:
         if value:
             header_lines.append(f"{label}: {value}")
 
+    attachments = _eml_attachments(message)
     body = _strip_quoted(_eml_body(message))
-    text = normalize("\n\n".join(part for part in ("\n".join(header_lines), body) if part))
+    parts = ["\n".join(header_lines), body]
+    if attachments:
+        parts.append("附件: " + "、".join(attachments))
+    text = normalize("\n\n".join(part for part in parts if part))
     if not text:
         raise ParseError("EML 中没有可提取的内容")
-    return ParsedDocument(sections=[Section(text=text)], meta={"engine": "eml"})
+    return ParsedDocument(
+        sections=[Section(text=text)],
+        meta={"engine": "eml", "attachments": len(attachments)},
+    )
 
 
 # --------------------------------------------------------------------------- #
 # registry
 # --------------------------------------------------------------------------- #
-_EXT_TO_SPEC: dict[str, ParserSpec] = {}
-
 register_parser(ParserSpec("pdf", (".pdf",), _parse_pdf, "PDF（pdfplumber / pypdf）"))
 register_parser(ParserSpec("docx", (".docx",), _parse_docx, "Word 文档"))
 register_parser(ParserSpec("xlsx", (".xlsx",), _parse_xlsx, "Excel 工作簿"))
 register_parser(ParserSpec("pptx", (".pptx",), _parse_pptx, "PowerPoint 演示文稿"))
-register_parser(ParserSpec("csv", (".csv",), _parse_csv, "CSV"))
-register_parser(ParserSpec("html", (".html", ".htm"), _parse_html, "HTML"))
+register_parser(ParserSpec("csv", (".csv", ".tsv", ".tab"), _parse_csv, "CSV / TSV 表格"))
+register_parser(ParserSpec("html", (".html", ".htm", ".xhtml"), _parse_html, "HTML 网页"))
 register_parser(ParserSpec("eml", (".eml",), _parse_eml, "邮件"))
-register_parser(ParserSpec("text", (".txt", ".md", ".markdown"), _parse_text, "纯文本 / Markdown"))
+register_parser(ParserSpec("text", (".txt", ".log"), _parse_text, "纯文本 / 日志"))
+register_parser(
+    ParserSpec("markdown", (".md", ".markdown", ".mdx"), _parse_markdown, "Markdown 笔记")
+)
 
-SUPPORTED_EXTENSIONS = frozenset(_EXT_TO_SPEC)
+from . import parsing_extra  # noqa: E402
+
+parsing_extra.register_all()
+SUPPORTED_EXTENSIONS = supported_extensions()

@@ -102,10 +102,24 @@ def _iter_blocks(section: Section, headings: list[str], section_index: int) -> I
     text = section.text or ""
     buffer: list[tuple[str, int, int]] = []
     cursor = 0
+    in_fence = False
+    fence_marker = ""
     for line in text.split("\n"):
         start, end = cursor, cursor + len(line)
         cursor = end + 1
-        match = _HEADING_RE.match(line.strip())
+        stripped = line.strip()
+        if in_fence:
+            if stripped.startswith(fence_marker[0] * len(fence_marker)):
+                in_fence = False
+            buffer.append((line, start, end))
+            continue
+        fence = re.match(r"^(```+|~~~+)", stripped)
+        if fence:
+            in_fence = True
+            fence_marker = fence.group(1)
+            buffer.append((line, start, end))
+            continue
+        match = _HEADING_RE.match(stripped)
         if match:
             yield from _flush_lines(buffer, headings, section.page, section_index)
             buffer = []

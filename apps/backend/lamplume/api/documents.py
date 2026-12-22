@@ -11,7 +11,7 @@ from .. import db
 from ..config import get_settings
 from ..models import ChunkPage, DocumentOut, UploadResponse
 from ..services import eval_generation, ingestion
-from ..services.parsing import SUPPORTED_EXTENSIONS
+from ..services.parsing import SUPPORTED_EXTENSIONS, detect_extension_from_bytes
 from .serializers import document_payload, get_kb_or_404
 
 router = APIRouter(tags=["documents"])
@@ -49,10 +49,6 @@ async def upload_documents(
 
     for upload in files:
         name = _sanitize(upload.filename or "untitled")
-        ext = Path(name).suffix.lower()
-        if ext not in SUPPORTED_EXTENSIONS:
-            rejected.append({"name": name, "reason": f"不支持的文件类型 {ext or '（无扩展名）'}"})
-            continue
 
         data = await upload.read()
         if not data:
@@ -60,6 +56,13 @@ async def upload_documents(
             continue
         if len(data) > settings.max_upload_mb * 1024 * 1024:
             rejected.append({"name": name, "reason": f"超过大小限制（{settings.max_upload_mb}MB）"})
+            continue
+
+        # Sniff the real format from the bytes: a PDF renamed to .txt or a file
+        # without an extension should still reach the right parser.
+        ext = detect_extension_from_bytes(name, data)
+        if ext not in SUPPORTED_EXTENSIONS:
+            rejected.append({"name": name, "reason": f"不支持的文件类型 {ext or '（无法识别）'}"})
             continue
 
         doc_id = uuid.uuid4().hex
