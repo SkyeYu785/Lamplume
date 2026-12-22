@@ -18,6 +18,8 @@ from .api import conversations, documents, evaluation, knowledge_bases, retrieva
 from .config import get_settings
 from .services import embedding, ingestion, llm, rerank
 from .services import vector_store as vector_store_service
+from .services.ocr import ocr_status
+from .services.parsing import format_catalog
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
@@ -25,7 +27,7 @@ settings = get_settings()
 API_DESCRIPTION = """
 **灯翎 Lamplume** 是一个最小可用的自托管 RAG 后端。
 
-* 文档入库：上传 → 解析 → 分块 → 向量化（支持 PDF / DOCX / XLSX / CSV / Markdown / TXT / HTML）
+* 文档入库：上传 → 解析 → 分块 → 向量化（支持 PDF / DOCX / XLSX / PPTX / CSV / Markdown / TXT / HTML / EML / EPUB / RTF / OpenDocument / JSON / Notebook / 字幕 / 图片 OCR）
 * 检索：向量 + BM25 混合检索，RRF 融合，返回可引用的分块
 * 评测：用标注好的问答集评估检索质量（hit rate / recall / MRR / nDCG）
 """
@@ -97,6 +99,8 @@ def health() -> dict:
             "dedupe_parent": settings.dedupe_parent,
         },
         "max_upload_mb": settings.max_upload_mb,
+        "formats": format_catalog(),
+        "ocr": ocr_status(),
     }
 
 

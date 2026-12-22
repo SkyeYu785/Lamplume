@@ -22,7 +22,12 @@ def p0_dir(tmp_path_factory):
     return out
 
 
-def test_scanned_pdf_reports_ocr_needed(p0_dir):
+def test_scanned_pdf_reports_ocr_needed(p0_dir, monkeypatch):
+    monkeypatch.setattr("lamplume.services.parsing.ocr_available", lambda: False)
+    monkeypatch.setattr(
+        "lamplume.services.parsing.ocr_status",
+        lambda: {"available": False, "engine": "", "hint": ""},
+    )
     with pytest.raises(ParseError, match="扫描件"):
         parse_file(p0_dir / "scanned.pdf")
 

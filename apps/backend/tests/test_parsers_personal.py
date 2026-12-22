@@ -5,12 +5,13 @@ import zipfile
 from pathlib import Path
 
 import docx
+import pytest
 from openpyxl import Workbook
 from pptx import Presentation
 from pptx.util import Inches
 
 from lamplume.services.chunking import chunk_sections
-from lamplume.services.parsing import detect_extension, parse_file
+from lamplume.services.parsing import ParseError, detect_extension, parse_file
 
 
 def _write_zip(path: Path, files: dict[str, str], *, mimetype: str = "") -> None:
@@ -554,6 +555,17 @@ def test_upload_sniffs_content_instead_of_extension(client, kb, tmp_path):
     assert "不支持" in bad.json()["rejected"][0]["reason"]
 
 
+def test_health_lists_formats_and_ocr(client):
+    health = client.get("/v1/health").json()
+    extensions = {
+        extension
+        for item in health["formats"]
+        for extension in item["extensions"]
+    }
+    assert {".pdf", ".docx", ".epub", ".odt", ".json", ".ipynb", ".srt", ".png"} <= extensions
+    assert "available" in health["ocr"]
+
+
 def test_generic_suffix_and_extensionless_files_are_sniffed(tmp_path):
     html_path = tmp_path / "page.txt"
     html_path.write_text(
@@ -579,3 +591,367 @@ def test_generic_suffix_and_extensionless_files_are_sniffed(tmp_path):
     )
     assert detect_extension(srt_path) == ".srt"
     assert parse_file(srt_path).meta["engine"] == "srt"
+
+
+def test_image_without_ocr_reports_install_hint(tmp_path, monkeypatch):
+    from PIL import Image
+
+    from lamplume.services import ocr
+
+    path = tmp_path / "scan.png"
+    Image.new("RGB", (32, 32), "white").save(path)
+    monkeypatch.setattr(
+        ocr, "ocr_status", lambda: {"available": False, "engine": "", "hint": "未安装 OCR 引擎"}
+    )
+    with pytest.raises(ParseError, match="OCR"):
+        parse_file(path)
+
+
+def test_scanned_pdf_uses_ocr_when_engine_is_available(tmp_path, monkeypatch):
+    from PIL import Image, ImageDraw
+
+    image = Image.new("RGB", (400, 300), "white")
+    ImageDraw.Draw(image).text((20, 20), "SCANNED", fill="black")
+    path = tmp_path / "scan.pdf"
+    image.save(path, "PDF", resolution=100)
+
+    monkeypatch.setattr("lamplume.services.parsing.ocr_available", lambda: True)
+    monkeypatch.setattr(
+        "lamplume.services.parsing.ocr_status",
+        lambda: {"available": True, "engine": "fake", "hint": ""},
+    )
+    monkeypatch.setattr(
+        "lamplume.services.parsing.ocr_image",
+        lambda image, lang="": "OCR 识别出的正文",
+    )
+
+    parsed = parse_file(path)
+    assert parsed.meta["engine"] == "pdfplumber"
+    assert parsed.meta["ocr_pages"] == 1
+    text = "\n".join(section.text for section in parsed.sections if section.text)
+    assert "OCR 识别出的正文" in text
+
+
+def _write_mixed_pdf(path, *, full_page_image: bool = False):
+    from PIL import Image
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.utils import ImageReader
+    from reportlab.pdfgen import canvas
+
+    image_path = path.with_suffix(".png")
+    Image.new("RGB", (600, 240), "white").save(image_path)
+    pdf = canvas.Canvas(str(path), pagesize=A4)
+    pdf.setFont("Helvetica", 14)
+    if full_page_image:
+        pdf.drawImage(ImageReader(str(image_path)), 0, 0, width=A4[0], height=A4[1])
+        pdf.drawString(60, 760, "PAGE TEXT LAYER")
+    else:
+        pdf.drawString(60, 780, "TOP BEFORE IMAGE")
+        pdf.drawImage(ImageReader(str(image_path)), 60, 420, width=460, height=184)
+        pdf.drawString(60, 340, "BOTTOM AFTER IMAGE")
+    pdf.showPage()
+    pdf.save()
+
+
+def test_mixed_pdf_ocrs_embedded_image_in_reading_order(tmp_path, monkeypatch):
+    from lamplume.services.ingestion import _quality_report
+
+    path = tmp_path / "mixed.pdf"
+    _write_mixed_pdf(path)
+    calls: list[tuple[int, int]] = []
+
+    def fake_ocr(image, lang=""):
+        calls.append(image.size)
+        return "# 截图标题\n截图正文内容。"
+
+    monkeypatch.setattr("lamplume.services.parsing.ocr_available", lambda: True)
+    monkeypatch.setattr(
+        "lamplume.services.parsing.ocr_status",
+        lambda: {"available": True, "engine": "fake", "hint": ""},
+    )
+    monkeypatch.setattr("lamplume.services.parsing.ocr_image", fake_ocr)
+
+    parsed = parse_file(path)
+    text = "\n".join(section.text for section in parsed.sections if section.text)
+    assert parsed.meta["ocr_pages"] == 0
+    assert parsed.meta["ocr_images"] == 1
+    assert parsed.meta["images_without_ocr"] == 0
+    assert calls
+    assert text.index("TOP BEFORE IMAGE") < text.index("截图标题") < text.index("BOTTOM AFTER IMAGE")
+    assert any(block.type == "heading" and block.text == "截图标题" for block in parsed.blocks)
+
+    quality = _quality_report(parsed, [])
+    assert quality["ocr_images"] == 1
+    assert any("1 张嵌入图片通过 OCR 识别" in item for item in quality["warnings"])
+
+
+def test_mixed_pdf_full_page_image_with_text_layer_is_not_ocr_duplicated(tmp_path, monkeypatch):
+    path = tmp_path / "full-page.pdf"
+    _write_mixed_pdf(path, full_page_image=True)
+    calls: list[tuple[int, int]] = []
+
+    def fake_ocr(image, lang=""):
+        calls.append(image.size)
+        return "重复的文本层内容"
+
+    monkeypatch.setattr("lamplume.services.parsing.ocr_available", lambda: True)
+    monkeypatch.setattr(
+        "lamplume.services.parsing.ocr_status",
+        lambda: {"available": True, "engine": "fake", "hint": ""},
+    )
+    monkeypatch.setattr("lamplume.services.parsing.ocr_image", fake_ocr)
+
+    parsed = parse_file(path)
+    assert calls == []
+    assert parsed.meta["ocr_images"] == 0
+    assert "PAGE TEXT LAYER" in parsed.sections[0].text
+
+
+def test_mixed_pdf_without_ocr_reports_image_warning(tmp_path, monkeypatch):
+    from lamplume.services.ingestion import _quality_report
+
+    path = tmp_path / "mixed-no-ocr.pdf"
+    _write_mixed_pdf(path)
+    monkeypatch.setattr("lamplume.services.parsing.ocr_available", lambda: False)
+    monkeypatch.setattr(
+        "lamplume.services.parsing.ocr_status",
+        lambda: {"available": False, "engine": "", "hint": "未安装 OCR 引擎"},
+    )
+
+    parsed = parse_file(path)
+    assert parsed.meta["ocr_images"] == 0
+    assert parsed.meta["images_without_ocr"] == 1
+    quality = _quality_report(parsed, [])
+    assert any("1 张嵌入图片未识别文字" in item for item in quality["warnings"])
+
+
+# --------------------------------------------------------------------------- #
+# OCR reflow and chunking
+# --------------------------------------------------------------------------- #
+OCR_LINES = [
+    ("轻量是什么意思", (30, 30, 180, 55)),
+    (
+        "PP-OCR 设计时就做了大量瘦身：选用轻量骨干（LCNet 等）、知识蒸馏、裁剪、量化，"
+        "把检测 + 识别模型压到很小，早期版本甚至",
+        (30, 70, 1100, 95),
+    ),
+    (
+        "只有几 MB，在普通 CPU、手机、嵌入式板上也能跑，不需要强 GPU。"
+        "它也有 server 大精度版本，我们说的“轻量两阶段”一般指",
+        (30, 100, 1100, 125),
+    ),
+    ("mobile /tiny/small 这类小模型分支。", (30, 130, 500, 155)),
+    ("PP-OCR vs RapidOCR", (30, 175, 300, 200)),
+    (
+        "• PP-OCR：是百度飞桨给出的这套“轻量两阶段”模型体系（检测模型 + 识别模型 + 配套策略），"
+        "原生一般是 Paddle 权重，也可以",
+        (30, 215, 1100, 240),
+    ),
+    ("导出 ONNX。", (30, 245, 160, 270)),
+    (
+        "• RapidOCR：是部署 SDK / 推理封装，默认加载 PP-OCR 导出的 ONNX 模型，"
+        "换推理后端（ONNX Runtime、OpenVINO",
+        (30, 285, 1100, 310),
+    ),
+    (
+        "等）、简化依赖，方便别的语言和项目直接调用，不自己重新训练一套 OCR 模型。",
+        (30, 315, 1100, 340),
+    ),
+    ("简单对比理解", (30, 365, 200, 390)),
+    (
+        "• 轻量两阶段：适合大批量、截图、证件、小票，追求速度 + 中文性价比;",
+        (30, 405, 1100, 430),
+    ),
+]
+
+
+def test_ocr_lines_reflow_paragraphs_and_headings():
+    from lamplume.services.pdf_text import reflow_ocr_lines
+
+    text = reflow_ocr_lines(OCR_LINES)
+    lines = text.split("\n")
+    assert lines[0] == "# 轻量是什么意思"
+    assert lines[1].startswith("PP-OCR 设计时就做了大量瘦身")
+    assert "早期版本甚至只有几 MB" in lines[1]
+    assert "这类小模型分支。" in lines[1]
+    assert "# PP-OCR vs RapidOCR" in lines
+    assert "• PP-OCR：" in text
+    assert "也可以导出 ONNX。" in text
+    assert "# 简单对比理解" in lines
+    assert "OpenVINO 等）、简化依赖" in text
+
+
+def test_ocr_reflow_handles_blank_lines_with_boxes():
+    from lamplume.services.pdf_text import reflow_ocr_lines
+
+    lines = [
+        ("第一段文字", (10, 10, 200, 30)),
+        ("", None),
+        ("第二段文字", (10, 100, 200, 120)),
+    ]
+    text = reflow_ocr_lines(lines)
+    assert "第一段文字" in text
+    assert "第二段文字" in text
+
+
+def test_ocr_reflow_text_without_boxes():
+    from lamplume.services.pdf_text import reflow_ocr_text
+
+    raw = (
+        "轻量是什么意思\n"
+        "PP-OCR 设计时就做了大量瘦身：把检测与识别模型压到很小，\n"
+        "普通 CPU 和嵌入式设备也能运行。\n"
+        "• 优点：速度快、依赖少，\n"
+        "适合批量处理。\n"
+    )
+    lines = reflow_ocr_text(raw).split("\n")
+    assert lines[0] == "# 轻量是什么意思"
+    assert lines[1] == "PP-OCR 设计时就做了大量瘦身：把检测与识别模型压到很小，普通 CPU 和嵌入式设备也能运行。"
+    assert lines[2] == "• 优点：速度快、依赖少，适合批量处理。"
+
+
+def test_ocr_reflow_ignores_side_badges_as_headings():
+    from lamplume.services.pdf_text import reflow_ocr_lines
+
+    lines = [
+        ("轻量是什么意思", (12, 20, 171, 46)),
+        ("正文第一行说明了主要思路，", (12, 77, 1185, 100)),
+        ("正文第二行给出结论。", (12, 112, 343, 135)),
+        ("arXiv", (338, 112, 394, 131)),
+        ("PP-OCR vs RapidOCR", (13, 160, 254, 186)),
+        ("正文第三段内容。", (12, 200, 500, 223)),
+    ]
+    text = reflow_ocr_lines(lines)
+    assert text.split("\n")[0] == "# 轻量是什么意思"
+    assert "# arXiv" not in text
+    assert "arXiv" not in text
+    assert "正文第二行给出结论。" in text
+    assert "# PP-OCR vs RapidOCR" in text.split("\n")
+
+
+def test_ocr_long_screenshot_is_tiled(tmp_path, monkeypatch):
+    from PIL import Image
+
+    from lamplume.services import ocr
+
+    image = Image.new("RGB", (200, 5000), "white")
+    calls: list[tuple[int, int]] = []
+
+    def fake_rapidocr(tile):
+        calls.append(tile.size)
+        return [("每块中的文字", (5, 10, 150, 40))]
+
+    monkeypatch.setattr(ocr, "_rapidocr", fake_rapidocr)
+    lines = ocr._rapidocr_lines(image)
+    assert len(calls) > 1
+    assert all(height <= 640 for _, height in calls)
+    assert all(width <= 640 for width, _ in calls)
+    assert len(lines) == len(calls)
+
+
+def test_ocr_long_screenshot_drops_partial_edge_lines(monkeypatch):
+    from PIL import Image
+
+    from lamplume.services import ocr
+
+    image = Image.new("RGB", (200, 5000), "white")
+
+    def fake_top_edge(tile):
+        return [("被裁断的行", (5, 0, 150, 30))]
+
+    monkeypatch.setattr(ocr, "_rapidocr", fake_top_edge)
+    lines = ocr._rapidocr_tiled(image)
+    assert len(lines) == 1  # only the first tile owns the top edge
+
+
+def test_ocr_tile_helpers_merge_overlaps():
+    from lamplume.services.ocr import _dedupe_ocr_lines, _tile_ranges
+
+    assert _tile_ranges(5000, 1600, 200) == [
+        (0, 1600),
+        (1400, 3000),
+        (2800, 4400),
+        (4200, 5000),
+    ]
+    lines = [
+        ("第一行文字", (10, 100, 300, 130)),
+        ("第二行文字", (10, 135, 300, 165)),
+        ("第一行文字", (10, 101, 300, 131)),
+        ("第二行文", (10, 136, 300, 164)),
+    ]
+    merged = _dedupe_ocr_lines(lines)
+    assert [text for text, _ in merged] == ["第一行文字", "第二行文字"]
+
+
+def test_ocr_reflow_strips_source_badges_and_keeps_bullets():
+    from lamplume.services.pdf_text import reflow_ocr_lines
+
+    lines = [
+        ("轻量是什么意思", (331, 279, 568, 321)),
+        ("小模型分支。arxiv", (331, 472, 903, 507)),
+        ("PP-OCR vs RapidOCR", (331, 551, 693, 592)),
+        ("·PP-OCR：也可以导出ONNX。", (334, 631, 2088, 664)),
+        ("PaddleOCR", (568, 678, 669, 709)),
+        ("·RapidOCR：是部署 SDK / 推理封装，OpenVINO", (338, 735, 2008, 770)),
+        ("等）、简化依赖。", (366, 777, 1457, 818)),
+        ("rapidai.gi...", (1459, 783, 1565, 813)),
+    ]
+    text = reflow_ocr_lines(lines)
+    assert "arxiv" not in text
+    assert "PaddleOCR" not in text
+    assert "rapidai" not in text
+    assert "·RapidOCR：是部署 SDK" in text
+    assert "OpenVINO 等）、简化依赖。" in text
+
+
+def test_default_ocr_resolution_is_300(monkeypatch):
+    from lamplume.config import get_settings
+
+    monkeypatch.delenv("LAMPLUME_OCR_RESOLUTION", raising=False)
+    get_settings.cache_clear()
+    try:
+        assert get_settings().ocr_resolution == 300
+    finally:
+        get_settings.cache_clear()
+
+
+def test_ocr_chunks_do_not_break_on_wrapped_lines():
+    from lamplume.services.document import Section
+    from lamplume.services.pdf_text import reflow_ocr_lines
+
+    text = reflow_ocr_lines(OCR_LINES)
+    chunks = chunk_sections([Section(text=text)], child_tokens=120, parent_tokens=500)
+    children = [chunk for chunk in chunks if chunk.level == "child"]
+    assert children
+    for chunk in children:
+        assert "\n只有几 MB" not in chunk.text
+        assert "\n导出 ONNX。" not in chunk.text
+        assert chunk.text.startswith("[")
+    combined = "\n".join(chunk.text for chunk in children)
+    assert "早期版本甚至只有几 MB" in combined
+    assert "也可以导出 ONNX。" in combined
+
+
+def test_image_ocr_parses_headings_and_paragraphs(tmp_path, monkeypatch):
+    from PIL import Image
+
+    from lamplume.services import ocr
+    from lamplume.services.document import Section
+    from lamplume.services.pdf_text import reflow_ocr_lines
+
+    path = tmp_path / "page.png"
+    Image.new("RGB", (32, 32), "white").save(path)
+    monkeypatch.setattr(
+        ocr, "ocr_status", lambda: {"available": True, "engine": "rapidocr", "hint": ""}
+    )
+    monkeypatch.setattr(ocr, "_rapidocr", lambda image: OCR_LINES)
+    parsed = ocr.parse_image(path)
+    assert parsed.meta["engine"] == "image-ocr"
+    assert parsed.meta["ocr_engine"] == "rapidocr"
+    text = parsed.sections[0].text
+    assert text.startswith("# 轻量是什么意思")
+    assert "早期版本甚至只有几 MB" in text
+    assert "# PP-OCR vs RapidOCR" in text
+    assert any(block.type == "heading" for block in parsed.blocks)
+    chunks = chunk_sections([Section(text=reflow_ocr_lines(OCR_LINES))], child_tokens=120)
+    assert all(chunk.text.startswith("[") for chunk in chunks if chunk.level == "child")

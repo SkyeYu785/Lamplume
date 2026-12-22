@@ -29,6 +29,7 @@ from ..config import get_settings
 from .document import ParsedDocument, Section, Table
 from .html_doc import html_to_text, parse_html_text
 from .markdown_doc import parse_markdown
+from .ocr import ocr_available, ocr_image, ocr_status
 from .parser_core import (
     ParseError,
     ParserSpec,
@@ -346,11 +347,287 @@ def _split_trailing_caption(text: str, headings: dict[str, int] | None = None) -
     return body, last
 
 
+def _ocr_allowed(limit: int, used: int) -> bool:
+    """``ocr_max_pages`` uses 0 to mean unlimited."""
+    return limit <= 0 or used < limit
+
+
+def _overlap_ratio(
+    left: tuple[float, float, float, float],
+    right: tuple[float, float, float, float],
+) -> float:
+    width = max(0.0, min(left[2], right[2]) - max(left[0], right[0]))
+    height = max(0.0, min(left[3], right[3]) - max(left[1], right[1]))
+    area = max(0.0, left[2] - left[0]) * max(0.0, left[3] - left[1])
+    return (width * height / area) if area else 0.0
+
+
+def _image_bbox(
+    info: dict[str, Any],
+    page_width: float,
+    page_height: float,
+) -> tuple[float, float, float, float] | None:
+    """Return an image's visible page box in pdfplumber's top-down coordinates."""
+    try:
+        x0 = float(info["x0"])
+        x1 = float(info["x1"])
+        if "top" in info and "bottom" in info:
+            top = float(info["top"])
+            bottom = float(info["bottom"])
+        else:
+            top = page_height - float(info["y1"])
+            bottom = page_height - float(info["y0"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    x0, x1 = sorted((max(0.0, x0), min(page_width, x1)))
+    top, bottom = sorted((max(0.0, top), min(page_height, bottom)))
+    if x1 <= x0 or bottom <= top:
+        return None
+    return (x0, top, x1, bottom)
+
+
+def _page_image_regions(
+    page,
+    tables: list,
+    page_width: float,
+    page_height: float,
+    has_text_layer: bool,
+) -> list[dict[str, Any]]:
+    """Embedded images worth OCR: skip icons, table pictures and full-page scans."""
+    regions: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    table_boxes = [tuple(float(value) for value in table.bbox) for table in tables]
+    for info in getattr(page, "images", None) or []:
+        if info.get("imagemask"):
+            continue
+        bbox = _image_bbox(info, page_width, page_height)
+        if bbox is None:
+            continue
+        x0, top, x1, bottom = bbox
+        width = x1 - x0
+        height = bottom - top
+        # Small logos, icons and decorative rules rarely carry useful text.
+        if width < 40 or height < 20 or width * height < 2000:
+            continue
+        key = (round(x0, 1), round(top, 1), round(x1, 1), round(bottom, 1))
+        if key in seen:
+            continue
+        seen.add(key)
+        if any(_overlap_ratio(bbox, table_box) >= 0.5 for table_box in table_boxes):
+            continue
+        # A full-page picture on a page that already has a text layer is a scan
+        # with a hidden OCR layer or a page background; OCR would duplicate it.
+        if (
+            has_text_layer
+            and width >= page_width * 0.9
+            and height >= page_height * 0.9
+        ):
+            continue
+        regions.append({"bbox": bbox, "info": info})
+    return regions
+
+
+def _image_ocr_dpi(info: dict[str, Any], requested: int) -> float:
+    """Render at the embedded image's native DPI, capped by the OCR setting.
+
+    Upscaling a screenshot past its source resolution only adds blur; RapidOCR
+    works best when the crop keeps roughly its original pixels.
+    """
+    try:
+        source_width, source_height = (float(value) for value in info["srcsize"])
+        width = float(info["x1"]) - float(info["x0"])
+        height = float(info["bottom"]) - float(info["top"])
+    except (KeyError, TypeError, ValueError):
+        return float(requested)
+    if source_width <= 0 or source_height <= 0 or width <= 0 or height <= 0:
+        return float(requested)
+    native = min(source_width * 72.0 / width, source_height * 72.0 / height)
+    if native <= 0:
+        return float(requested)
+    return max(72.0, min(float(requested), native))
+
+
+def _compact_for_match(text: str) -> str:
+    return re.sub(r"[\s#•·*>\-]+", "", text).lower()
+
+
+def _mostly_existing_text(candidate: str, existing: str) -> bool:
+    """True when OCR repeats text already present in the PDF text layer."""
+    if not candidate or not existing:
+        return False
+    existing_compact = _compact_for_match(existing)
+    if not existing_compact:
+        return False
+    lines = [
+        compact
+        for raw in candidate.splitlines()
+        if len(compact := _compact_for_match(raw)) >= 6
+    ]
+    if not lines:
+        return False
+    hits = sum(1 for line in lines if line in existing_compact)
+    return hits / len(lines) >= 0.6
+
+
+def _ocr_pdf_page(page, lang: str, resolution: int) -> str:
+    """OCR one rendered pdfplumber page; empty on failure/unavailable engine."""
+    try:
+        image = page.to_image(resolution=resolution).original
+        return normalize(ocr_image(image, lang=lang))
+    except Exception as exc:  # noqa: BLE001 - OCR is best effort
+        logger.info("OCR failed on PDF page: %s", exc)
+        return ""
+
+
+def _image_name_key(name: Any) -> str:
+    text = str(name or "").strip().lower()
+    return Path(text).stem if text else ""
+
+
+def _pypdf_page_image_map(reader, page_number: int) -> tuple[dict[str, Any], list[Any]]:
+    """Decode original embedded images for a page (for lossless OCR)."""
+    if reader is None:
+        return {}, []
+    try:
+        page = reader.pages[page_number - 1]
+        files = list(page.images)
+    except Exception:  # noqa: BLE001 - optional fast path
+        return {}, []
+    by_name: dict[str, Any] = {}
+    decoded: list[Any] = []
+    for image_file in files:
+        try:
+            image = image_file.image
+        except Exception:  # noqa: BLE001 - unsupported image codec
+            continue
+        key = _image_name_key(getattr(image_file, "name", ""))
+        if key:
+            by_name.setdefault(key, image)
+        decoded.append(image)
+    return by_name, decoded
+
+
+def _embedded_image_for(
+    info: dict[str, Any],
+    by_name: dict[str, Any],
+    decoded: list[Any],
+) -> Any:
+    if not decoded:
+        return None
+    try:
+        source_size = tuple(int(value) for value in info.get("srcsize") or ())
+    except (TypeError, ValueError):
+        source_size = ()
+    key = _image_name_key(info.get("name", ""))
+    candidate = by_name.get(key)
+    if candidate is not None and (not source_size or tuple(candidate.size) == source_size):
+        return candidate
+    if source_size:
+        matches = [image for image in decoded if tuple(image.size) == source_size]
+        if len(matches) == 1:
+            return matches[0]
+    return decoded[0] if len(decoded) == 1 else None
+
+
+def _flatten_image(image):
+    """Flatten transparent images onto white so OCR sees dark text."""
+    try:
+        has_alpha = image.mode in {"RGBA", "LA"} or (
+            image.mode == "P" and "transparency" in image.info
+        )
+        if has_alpha:
+            from PIL import Image
+
+            rgba = image.convert("RGBA")
+            background = Image.new("RGB", rgba.size, (255, 255, 255))
+            background.paste(rgba, mask=rgba.getchannel("A"))
+            return background
+    except Exception:  # noqa: BLE001 - let ocr_image handle conversion
+        pass
+    return image
+
+
+def _ocr_pdf_image(
+    page,
+    bbox: tuple[float, float, float, float],
+    info: dict[str, Any],
+    lang: str,
+    resolution: int,
+    embedded_by_name: dict[str, Any] | None = None,
+    embedded_images: list[Any] | None = None,
+) -> str:
+    """OCR an embedded image, falling back to a crop of the rendered page."""
+    embedded = _embedded_image_for(info, embedded_by_name or {}, embedded_images or [])
+    if embedded is not None:
+        try:
+            text = normalize(ocr_image(_flatten_image(embedded), lang=lang))
+            if text:
+                return text
+        except Exception as exc:  # noqa: BLE001 - fall through to rendered crop
+            logger.info("OCR failed on embedded PDF image: %s", exc)
+    try:
+        dpi = _image_ocr_dpi(info, resolution)
+        image = page.crop(bbox).to_image(resolution=dpi).original
+        if image.width < 8 or image.height < 8:
+            return ""
+        return normalize(ocr_image(image, lang=lang))
+    except Exception as exc:  # noqa: BLE001 - OCR is best effort
+        logger.info("OCR failed on PDF image: %s", exc)
+        return ""
+
+
+def _ocr_pdf_page_from_path(path: Path, page_number: int, lang: str, resolution: int) -> str:
+    """OCR one page through pypdfium2 when only pypdf is available."""
+    try:
+        import pypdfium2 as pdfium
+
+        document = pdfium.PdfDocument(str(path))
+        try:
+            page = document[page_number - 1]
+            bitmap = page.render(scale=max(1.0, resolution / 72.0))
+            image = bitmap.to_pil()
+        finally:
+            document.close()
+        return normalize(ocr_image(image, lang=lang))
+    except Exception as exc:  # noqa: BLE001 - optional renderer/engine
+        logger.info("OCR render failed on PDF page %s: %s", page_number, exc)
+        return ""
+
+
+def _ocr_error_message() -> str:
+    status = ocr_status()
+    if status.get("available"):
+        return "没有从 PDF 中提取到文本，可能是扫描件且 OCR 未识别出文字"
+    return (
+        "没有从 PDF 中提取到文本，可能是扫描件。"
+        "安装 OCR 依赖（pip install \"lamplume[ocr]\"）后可自动识别扫描页"
+    )
+
+
 def _parse_pdf_pdfplumber(path: Path) -> ParsedDocument:
     import pdfplumber
 
     settings = get_settings()
     logging.getLogger("pdfminer").setLevel(logging.ERROR)
+    ocr_enabled = settings.ocr_mode != "off" and ocr_available()
+    ocr_limit = max(0, settings.ocr_max_pages)
+    ocr_pages = 0
+    ocr_images = 0
+    images_without_ocr = 0
+    ocr_engine = str(ocr_status().get("engine") or "") if ocr_enabled else ""
+    pypdf_reader = None
+    if ocr_enabled:
+        try:
+            from pypdf import PdfReader
+
+            pypdf_reader = PdfReader(str(path))
+            if pypdf_reader.is_encrypted:
+                try:
+                    pypdf_reader.decrypt("")
+                except Exception:  # noqa: BLE001 - rendered crop still works
+                    pypdf_reader = None
+        except Exception as exc:  # noqa: BLE001 - optional lossless image path
+            logger.info("could not open PDF with pypdf for embedded images: %s", exc)
 
     flat: list[dict[str, Any]] = []
     empty_pages = 0
@@ -359,64 +636,145 @@ def _parse_pdf_pdfplumber(path: Path) -> ParsedDocument:
         for number, page in enumerate(pdf.pages, start=1):
             width = float(page.width)
             height = float(page.height)
-            headings = _page_headings(page)
-            gap = _page_columns(page)
-            tables = sorted(
-                _find_tables(page, gap is not None), key=lambda item: float(item.bbox[1])
-            )
-            cursor = 0.0
             used = False
+            try:
+                headings = _page_headings(page)
+                gap = _page_columns(page)
+                tables = sorted(
+                    _find_tables(page, gap is not None), key=lambda item: float(item.bbox[1])
+                )
+                has_text_layer = bool(getattr(page, "chars", None)) or bool(tables)
+                images = (
+                    _page_image_regions(page, tables, width, height, has_text_layer)
+                    if has_text_layer
+                    else []
+                )
+                flow: list[dict[str, Any]] = [
+                    {
+                        "kind": "table",
+                        "bbox": tuple(float(value) for value in table.bbox),
+                        "table": table,
+                    }
+                    for table in tables
+                ]
+                flow.extend(
+                    {"kind": "image", "bbox": image["bbox"], "info": image["info"]}
+                    for image in images
+                )
+                flow.sort(key=lambda item: (item["bbox"][1], item["bbox"][0]))
+                existing_text = (
+                    (page.extract_text() or "")
+                    if images and has_text_layer
+                    else ""
+                )
+                image_map, decoded_images = (
+                    _pypdf_page_image_map(pypdf_reader, number)
+                    if images and ocr_enabled
+                    else ({}, [])
+                )
+                cursor = 0.0
 
-            for table in tables:
-                bbox = tuple(float(value) for value in table.bbox)
-                top = max(0.0, bbox[1])
-                bottom = min(height, bbox[3])
-                if top > cursor:
-                    text = _page_region_raw(page, cursor, top, width, gap)
+                for element in flow:
+                    bbox = element["bbox"]
+                    top = max(0.0, min(height, float(bbox[1])))
+                    bottom = max(0.0, min(height, float(bbox[3])))
+                    if top > cursor:
+                        text = _page_region_raw(page, cursor, top, width, gap)
+                        if text:
+                            flat.append(
+                                {
+                                    "page": number,
+                                    "height": height,
+                                    "kind": "text",
+                                    "bbox": (0.0, cursor, width, top),
+                                    "payload": text,
+                                    "headings": headings,
+                                }
+                            )
+                            used = True
+
+                    if element["kind"] == "table":
+                        table = element["table"]
+                        parsed = _pdfplumber_table(table, "")
+                        if parsed is not None and parsed.rows:
+                            flat.append(
+                                {
+                                    "page": number,
+                                    "height": height,
+                                    "kind": "table",
+                                    "bbox": bbox,
+                                    "payload": parsed,
+                                    "headings": headings,
+                                }
+                            )
+                            used = True
+                    else:
+                        if ocr_enabled and _ocr_allowed(
+                            ocr_limit, ocr_pages + ocr_images
+                        ):
+                            text = _ocr_pdf_image(
+                                page,
+                                bbox,
+                                element["info"],
+                                settings.ocr_lang,
+                                settings.ocr_resolution,
+                                image_map,
+                                decoded_images,
+                            )
+                            if text and not _mostly_existing_text(text, existing_text):
+                                ocr_images += 1
+                                flat.append(
+                                    {
+                                        "page": number,
+                                        "height": height,
+                                        "kind": "text",
+                                        "source": "image",
+                                        "bbox": bbox,
+                                        "payload": text,
+                                        "headings": {},
+                                        "structured": True,
+                                    }
+                                )
+                                used = True
+                        else:
+                            images_without_ocr += 1
+                    cursor = max(cursor, bottom)
+
+                if cursor < height:
+                    text = _page_region_raw(page, cursor, height, width, gap)
                     if text:
                         flat.append(
                             {
                                 "page": number,
                                 "height": height,
                                 "kind": "text",
-                                "bbox": (0.0, cursor, width, top),
+                                "bbox": (0.0, cursor, width, height),
                                 "payload": text,
                                 "headings": headings,
                             }
                         )
                         used = True
-                parsed = _pdfplumber_table(table, "")
-                if parsed is not None and parsed.rows:
-                    flat.append(
-                        {
-                            "page": number,
-                            "height": height,
-                            "kind": "table",
-                            "bbox": bbox,
-                            "payload": parsed,
-                            "headings": headings,
-                        }
-                    )
-                    used = True
-                cursor = max(cursor, bottom)
-
-            if cursor < height:
-                text = _page_region_raw(page, cursor, height, width, gap)
-                if text:
-                    flat.append(
-                        {
-                            "page": number,
-                            "height": height,
-                            "kind": "text",
-                            "bbox": (0.0, cursor, width, height),
-                            "payload": text,
-                            "headings": headings,
-                        }
-                    )
-                    used = True
+            except Exception as exc:  # noqa: BLE001 - a bad page should not kill the document
+                logger.warning("pdfplumber failed on page %s: %s", number, exc)
 
             if not used:
                 empty_pages += 1
+                if ocr_enabled and _ocr_allowed(ocr_limit, ocr_pages + ocr_images):
+                    text = _ocr_pdf_page(page, settings.ocr_lang, settings.ocr_resolution)
+                    if text:
+                        empty_pages -= 1
+                        ocr_pages += 1
+                        flat.append(
+                            {
+                                "page": number,
+                                "height": height,
+                                "kind": "text",
+                                "bbox": (0.0, 0.0, width, height),
+                                "payload": text,
+                                "headings": {},
+                                "structured": True,
+                            }
+                        )
 
     # a short line right before a table is usually its caption or unit note
     captions: dict[int, str] = {}
@@ -424,7 +782,7 @@ def _parse_pdf_pdfplumber(path: Path) -> ParsedDocument:
         if item["kind"] != "table" or index == 0:
             continue
         previous = flat[index - 1]
-        if previous["kind"] != "text":
+        if previous["kind"] != "text" or previous.get("source") == "image":
             continue
         body, caption = _split_trailing_caption(previous["payload"], previous.get("headings"))
         if caption:
@@ -445,8 +803,12 @@ def _parse_pdf_pdfplumber(path: Path) -> ParsedDocument:
             text, removed = strip_boilerplate(item["payload"], boilerplate)
             removed_lines += removed
             if text:
-                headings = item.get("headings")
-                text = normalize(mark_headings(reflow(text, headings), headings))
+                if item.get("structured"):
+                    # OCR already reflowed visual lines and marked headings.
+                    text = normalize(text)
+                else:
+                    headings = item.get("headings")
+                    text = normalize(mark_headings(reflow(text, headings), headings))
                 if text:
                     sections.append(Section(text=text, page=item["page"], bbox=item["bbox"]))
             continue
@@ -483,15 +845,20 @@ def _parse_pdf_pdfplumber(path: Path) -> ParsedDocument:
         }
 
     if not sections:
-        raise ParseError("没有从 PDF 中提取到文本，可能是扫描件（当前版本不支持 OCR）")
+        raise ParseError(_ocr_error_message())
     return ParsedDocument(
         sections=sections,
         meta={
             "pages": page_count,
             "engine": "pdfplumber",
+            "format": "pdf",
             "empty_pages": empty_pages,
             "boilerplate_lines": removed_lines,
             "table_continuations": continuations,
+            "ocr_pages": ocr_pages,
+            "ocr_images": ocr_images,
+            "images_without_ocr": images_without_ocr,
+            "ocr_engine": ocr_engine,
         },
     )
 
@@ -510,6 +877,12 @@ def _parse_pdf_pypdf(path: Path) -> ParsedDocument:
             raise ParseError("PDF 已加密，无法读取") from exc
 
     settings = get_settings()
+    ocr_enabled = settings.ocr_mode != "off" and ocr_available()
+    ocr_limit = max(0, settings.ocr_max_pages)
+    ocr_pages = 0
+    ocr_images = 0
+    ocr_engine = str(ocr_status().get("engine") or "") if ocr_enabled else ""
+
     page_texts: list[tuple[int, str]] = []
     empty_pages = 0
     for number, page in enumerate(reader.pages, start=1):
@@ -518,6 +891,39 @@ def _parse_pdf_pypdf(path: Path) -> ParsedDocument:
         except Exception:
             raw = ""
         text = normalize(mark_headings(reflow(clean_text(raw))))
+        had_text_layer = bool(text)
+        if not text and ocr_enabled and _ocr_allowed(ocr_limit, ocr_pages + ocr_images):
+            ocr_text = _ocr_pdf_page_from_path(
+                path, number, settings.ocr_lang, settings.ocr_resolution
+            )
+            if ocr_text:
+                text = normalize(ocr_text)
+                ocr_pages += 1
+
+        if had_text_layer and text and ocr_enabled:
+            image_texts: list[str] = []
+            try:
+                page_images = list(page.images)
+            except Exception:  # noqa: BLE001 - image extraction is best effort
+                page_images = []
+            for image_file in page_images:
+                if not _ocr_allowed(ocr_limit, ocr_pages + ocr_images):
+                    break
+                try:
+                    image = image_file.image
+                    width, height = image.size
+                    if width < 80 or height < 30 or width * height < 2400:
+                        continue
+                    image_text = normalize(ocr_image(image, lang=settings.ocr_lang))
+                except Exception as exc:  # noqa: BLE001 - one bad image should not fail the page
+                    logger.info("PDF image OCR failed on page %s: %s", number, exc)
+                    continue
+                if image_text and not _mostly_existing_text(image_text, text):
+                    image_texts.append(image_text)
+                    ocr_images += 1
+            if image_texts:
+                text = normalize("\n\n".join([text, *image_texts]))
+
         if text:
             page_texts.append((number, text))
         else:
@@ -538,14 +944,18 @@ def _parse_pdf_pypdf(path: Path) -> ParsedDocument:
             sections.append(Section(text=cleaned, page=number))
 
     if not sections:
-        raise ParseError("没有从 PDF 中提取到文本，可能是扫描件（当前版本不支持 OCR）")
+        raise ParseError(_ocr_error_message())
     return ParsedDocument(
         sections=sections,
         meta={
             "pages": len(reader.pages),
             "engine": "pypdf",
+            "format": "pdf",
             "empty_pages": empty_pages,
             "boilerplate_lines": removed_lines,
+            "ocr_pages": ocr_pages,
+            "ocr_images": ocr_images,
+            "ocr_engine": ocr_engine,
         },
     )
 

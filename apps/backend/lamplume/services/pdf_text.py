@@ -11,9 +11,10 @@ Both are repaired here, before chunking.
 from __future__ import annotations
 
 import re
+import statistics
 from collections import Counter
 
-from .text import CONTROL_RE, map_compat
+from .text import CJK_RE, CONTROL_RE, map_compat
 
 _SENTENCE_END = "。！？!?；;."
 _HEADING_RE = re.compile(
@@ -39,7 +40,8 @@ def clean_text(text: str) -> str:
     return text.replace("\u00ad", "").replace("\u200b", "").replace("\ufeff", "")
 
 
-def _join_lines(previous: str, line: str) -> str:
+def join_wrapped(previous: str, line: str) -> str:
+    """Join two visual lines that belong to the same paragraph."""
     if previous.endswith("-") and line[:1].isascii() and line[:1].islower():
         return previous[:-1] + line
     if previous[-1:] in "([{/" or line[:1] in ".,;:!?)]}%/":
@@ -51,6 +53,8 @@ def _join_lines(previous: str, line: str) -> str:
 
 def _ends_paragraph(previous: str) -> bool:
     if previous.endswith(tuple(_SENTENCE_END)):
+        return True
+    if previous.lstrip().startswith("#"):
         return True
     return bool(_HEADING_RE.match(previous)) and len(previous) <= _HEADING_MAX_LEN
 
@@ -109,7 +113,7 @@ def reflow(text: str, headings: dict[str, int] | None = None) -> str:
             and not _LIST_START_RE.match(line)
             and not _ends_paragraph(lines[-1])
         ):
-            lines[-1] = _join_lines(lines[-1], line)
+            lines[-1] = join_wrapped(lines[-1], line)
             last_hard = hard
             continue
 
@@ -216,3 +220,219 @@ def heading_key(text: str) -> str:
     """Normalize a heading line for matching (drop spaces and list numbering)."""
     compact = "".join(text.split())
     return _NUMBERING_PREFIX.sub("", compact, count=1)
+
+
+# --------------------------------------------------------------------------- #
+# OCR reflow
+# --------------------------------------------------------------------------- #
+# OCR engines return one box per *visual* line, not per paragraph, so a wrapped
+# sentence arrives as several short lines.  Without reflow the chunker treats
+# every visual line as a hard break and retrieval units start mid-sentence.
+_OCR_BULLET_RE = re.compile(
+    r"^(?:[•·●○▪◦◆◇■□▶►※]|[-–—*]\s+|\d{1,2}[.)、]\s*|[（(]\d{1,2}[）)]\s*|[①-⑳])"
+)
+_OCR_HEADING_MAX_LEN = 32
+_OCR_SENTENCE_TAIL = tuple(_SENTENCE_END) + ("，", ",", "、", "：", ":")
+_TRAILING_BADGE_RE = re.compile(
+    r"[。！？；;!?][”’\"'」』）)]?\s*"
+    r"(?P<badge>"
+    r"(?:[A-Za-z0-9-]+\.)+[A-Za-z]{1,4}\.{0,3}"
+    r"|[A-Za-z][A-Za-z0-9._-]{0,23}"
+    r")\s*$"
+)
+
+
+def _strip_trailing_badge(text: str) -> str:
+    """Remove a source badge glued to the end of a line by OCR.
+
+    Some renderers draw citation labels (``arXiv``, ``PaddleOCR``,
+    ``rapidai.gi...``) inside the same detected text box as the body line.  A
+    short latin label right after sentence punctuation on a mostly-Chinese line
+    is such a badge, not prose, so it is dropped.  Domains (``foo.bar``) are
+    unambiguous enough to drop in any language.
+    """
+    match = _TRAILING_BADGE_RE.search(text)
+    if not match:
+        return text
+    badge = match.group("badge")
+    if "." not in badge:
+        prefix = text[: match.start("badge")]
+        cjk_chars = sum(len(run) for run in CJK_RE.findall(prefix))
+        if cjk_chars < 2:
+            return text
+    return text[: match.start("badge")].rstrip()
+
+
+def _is_ocr_badge(
+    text: str,
+    box: tuple[float, float, float, float] | None,
+    median_height: float,
+    left_margin: float | None,
+) -> bool:
+    """Detect a small, right-aligned source label returned as its own box."""
+    if box is None or not median_height or left_margin is None:
+        return False
+    stripped = text.strip()
+    if not stripped or len(stripped) > 24 or not stripped.isascii():
+        return False
+    if not any(char.isalnum() for char in stripped):
+        return False
+    height = box[3] - box[1]
+    if height > median_height * 1.1:
+        return False
+    return box[0] > left_margin + max(median_height * 4.0, 120.0)
+
+
+def _ocr_heading(
+    text: str,
+    height: float,
+    median_height: float,
+    next_text: str,
+    *,
+    x0: float | None = None,
+    left_margin: float | None = None,
+) -> bool:
+    """Guess whether an OCR line is a heading.
+
+    Size is the strongest signal, but many screenshots use bold text at the same
+    height.  In that case a short line without sentence punctuation followed by
+    a clearly longer line is treated as a heading.  Small right-aligned labels
+    (citations, source badges) are rejected: they are shorter than body text and
+    do not start at the left margin.
+    """
+    stripped = text.strip()
+    if not stripped or len(stripped) > _OCR_HEADING_MAX_LEN:
+        return False
+    if stripped.endswith(_OCR_SENTENCE_TAIL):
+        return False
+    if _OCR_BULLET_RE.match(stripped):
+        return False
+    if median_height:
+        if height < median_height * 0.9:
+            return False
+        if x0 is not None and left_margin is not None:
+            if x0 > left_margin + max(median_height * 2.5, 40.0):
+                return False
+        if height >= median_height * 1.12:
+            return True
+    return (
+        len(stripped) <= 24
+        and bool(next_text)
+        and len(next_text.strip()) > len(stripped) + 6
+    )
+
+
+def _ocr_box(box) -> tuple[float, float, float, float] | None:
+    if box is None:
+        return None
+    try:
+        first = float(box[0])
+    except (TypeError, ValueError, IndexError):
+        try:
+            points = [(float(point[0]), float(point[1])) for point in box]
+        except (TypeError, ValueError, IndexError):
+            return None
+        if not points:
+            return None
+        xs = [point[0] for point in points]
+        ys = [point[1] for point in points]
+        return (min(xs), min(ys), max(xs), max(ys))
+    try:
+        if len(box) != 4:
+            return None
+        x0, y0, x1, y1 = (float(value) for value in box)
+    except (TypeError, ValueError, IndexError):
+        return None
+    return (min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
+
+
+def reflow_ocr_lines(
+    lines: list[tuple[str, tuple[float, float, float, float] | None]],
+) -> str:
+    """Turn OCR line boxes into paragraphs, marking headings with ``#``.
+
+    ``lines`` is ``[(text, (x0, y0, x1, y1) | None), ...]``.  Boxes are used for
+    reading order, paragraph gaps and heading size; engines that only return
+    text still get sentence/heading heuristics through :func:`reflow_ocr_text`.
+    """
+    items: list[tuple[str, tuple[float, float, float, float] | None]] = []
+    for text, box in lines:
+        cleaned = _strip_trailing_badge(clean_text(str(text)).strip())
+        if not cleaned:
+            items.append(("", None))
+            continue
+        items.append((cleaned, _ocr_box(box)))
+
+    if not items:
+        return ""
+
+    boxes = [box for text, box in items if text and box is not None]
+    median_height = (
+        statistics.median([box[3] - box[1] for box in boxes]) if boxes else 0.0
+    )
+    left_margin = min(box[0] for box in boxes) if boxes else None
+    if boxes:
+        if all(text and box is not None for text, box in items):
+            items.sort(key=lambda item: (round(item[1][1], 1), item[1][0]))
+        items = [
+            (text, box)
+            for text, box in items
+            if not (text and _is_ocr_badge(text, box, median_height, left_margin))
+        ]
+
+    paragraphs: list[str] = []
+    current = ""
+    previous_box: tuple[float, float, float, float] | None = None
+    previous_blank = True
+
+    for index, (text, box) in enumerate(items):
+        if not text:
+            if current:
+                paragraphs.append(current)
+                current = ""
+            previous_box = None
+            previous_blank = True
+            continue
+
+        next_text = next(
+            (later for later, _ in items[index + 1 :] if later), ""
+        )
+        height = box[3] - box[1] if box is not None else 0.0
+        heading = _ocr_heading(
+            text,
+            height,
+            median_height,
+            next_text,
+            x0=box[0] if box is not None else None,
+            left_margin=left_margin,
+        )
+        bullet = bool(_OCR_BULLET_RE.match(text))
+        gap = False
+        if box is not None and previous_box is not None and median_height:
+            gap = (box[1] - previous_box[3]) > median_height * 0.7
+
+        if heading:
+            if current:
+                paragraphs.append(current)
+                current = ""
+            paragraphs.append("# " + text)
+        elif not current or bullet or gap or previous_blank:
+            if current:
+                paragraphs.append(current)
+            current = text
+        else:
+            current = _strip_trailing_badge(join_wrapped(current, text))
+
+        previous_box = box
+        previous_blank = False
+
+    if current:
+        paragraphs.append(current)
+    return "\n".join(paragraphs)
+
+
+def reflow_ocr_text(text: str) -> str:
+    """Reflow OCR output that has no bounding boxes (for example Tesseract)."""
+    lines = [(line.strip(), None) for line in clean_text(text).split("\n")]
+    return reflow_ocr_lines(lines)
+

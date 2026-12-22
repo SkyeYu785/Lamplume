@@ -2,7 +2,7 @@
 
 These formats complement the office/PDF core: EPUB ebooks, RTF documents,
 LibreOffice OpenDocument files, JSON/JSONL exports, Jupyter notebooks,
-subtitles/transcripts.
+subtitles/transcripts and images (through optional OCR).
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ from xml.etree import ElementTree as ET
 from .document import ParsedDocument, Section
 from .html_doc import parse_html_text
 from .json_doc import parse_ipynb, parse_json, parse_jsonl
+from .ocr import parse_image
 from .odf_doc import parse_odf
 from .parser_core import ParseError, ParserSpec, read_text, register_parser
 from .rtf_doc import parse_rtf
@@ -197,3 +198,11 @@ def register_all() -> None:
     register_parser(ParserSpec("ipynb", (".ipynb",), parse_ipynb, "Jupyter Notebook"))
     register_parser(ParserSpec("srt", (".srt",), parse_srt, "SRT 字幕 / 转写"))
     register_parser(ParserSpec("vtt", (".vtt",), parse_vtt, "WebVTT 字幕 / 转写"))
+    register_parser(
+        ParserSpec(
+            "image",
+            (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".tif", ".tiff"),
+            parse_image,
+            "图片（OCR）",
+        )
+    )

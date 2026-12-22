@@ -71,6 +71,10 @@ class Settings:
     pdf_engine: str
     strip_boilerplate: bool
     pdf_table_fallback: bool
+    ocr_mode: str
+    ocr_lang: str
+    ocr_resolution: int
+    ocr_max_pages: int
     vector_store: str
     chroma_path: Path
     chroma_url: str
@@ -161,6 +165,10 @@ def get_settings() -> Settings:
         pdf_engine=_str("LAMPLUME_PDF_ENGINE", "auto").lower(),
         strip_boilerplate=_bool("LAMPLUME_STRIP_BOILERPLATE", True),
         pdf_table_fallback=_bool("LAMPLUME_PDF_TABLE_FALLBACK", True),
+        ocr_mode=_str("LAMPLUME_OCR_MODE", "auto").lower(),
+        ocr_lang=_str("LAMPLUME_OCR_LANG", "chi_sim+eng"),
+        ocr_resolution=max(72, min(_int("LAMPLUME_OCR_RESOLUTION", 300), 400)),
+        ocr_max_pages=max(0, _int("LAMPLUME_OCR_MAX_PAGES", 50)),
         vector_store=_str("LAMPLUME_VECTOR_STORE", "memory").lower(),
         chroma_path=data_dir / _str("LAMPLUME_CHROMA_PATH", "chroma"),
         chroma_url=_str("LAMPLUME_CHROMA_URL"),
