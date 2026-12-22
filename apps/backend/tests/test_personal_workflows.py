@@ -1,0 +1,281 @@
+"""Tests for ingestion hardening, chunk curation and personal KB sources."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import httpx
+
+from lamplume import db
+from lamplume.services import ingestion, parsing
+from lamplume.services.embedding import OpenAIEmbedder
+from lamplume.services.parser_core import PARSER_VERSION, parse_file
+
+from conftest import SAMPLE, upload
+
+
+def test_duplicate_upload_is_rejected(client, kb):
+    first = upload(client, kb["id"], "E-201.md", SAMPLE)
+    assert first["accepted"]
+    second = upload(client, kb["id"], "E-201-copy.md", SAMPLE)
+    assert not second["accepted"]
+    assert "重复" in second["rejected"][0]["reason"]
+
+    other_kb = client.post("/v1/knowledge-bases", json={"name": "另一个库"}).json()
+    assert upload(client, other_kb["id"], "E-201.md", SAMPLE)["accepted"]
+
+
+def test_parser_version_and_outdated_flag(client, kb):
+    doc_id = upload(client, kb["id"], "E-201.md", SAMPLE)["accepted"][0]["id"]
+    document = client.get(f"/v1/documents/{doc_id}").json()
+    assert document["parser_version"] == PARSER_VERSION
+    assert document["parser_outdated"] is False
+    assert document["progress"] == 100
+
+    db.execute(
+        "UPDATE documents SET parser_version = '2020.01.01' WHERE id = ?", (doc_id,)
+    )
+    outdated = client.get(f"/v1/documents/{doc_id}").json()
+    assert outdated["parser_outdated"] is True
+
+
+def test_table_truncation_is_reported(monkeypatch, tmp_path: Path):
+    monkeypatch.setattr(parsing, "MAX_TABLE_ROWS", 3)
+    csv_path = tmp_path / "data.csv"
+    csv_path.write_text("name,value\na,1\nb,2\nc,3\nd,4\n", encoding="utf-8")
+    parsed = parse_file(csv_path, ".csv")
+    assert parsed.meta["truncated"] is True
+    quality = ingestion._quality_report(parsed, [])
+    assert any("截断" in warning for warning in quality["warnings"])
+
+    from openpyxl import Workbook
+
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "数据"
+    sheet.append(["name", "value"])
+    for index in range(5):
+        sheet.append([f"row{index}", index])
+    xlsx_path = tmp_path / "data.xlsx"
+    workbook.save(xlsx_path)
+    parsed_xlsx = parse_file(xlsx_path, ".xlsx")
+    assert parsed_xlsx.meta["truncated"] is True
+    assert parsed_xlsx.meta["truncated_sheets"] == ["数据"]
+    quality_xlsx = ingestion._quality_report(parsed_xlsx, [])
+    assert any("截断" in warning for warning in quality_xlsx["warnings"])
+
+
+def test_chunk_detail_edit_and_exclude(client, kb):
+    doc_id = upload(client, kb["id"], "E-201.md", SAMPLE)["accepted"][0]["id"]
+    page = client.get(f"/v1/documents/{doc_id}/chunks?limit=50").json()
+    assert page["total"] >= 1
+    chunk = page["items"][0]
+
+    detail = client.get(f"/v1/chunks/{chunk['id']}").json()
+    assert detail["doc_name"] == "E-201.md"
+    assert detail["context"]
+    assert detail["excluded"] is False
+
+    edited = client.patch(
+        f"/v1/chunks/{chunk['id']}",
+        json={"text": "自定义分块内容：机械密封维护周期为 3000 小时。"},
+    )
+    assert edited.status_code == 200, edited.text
+    assert "3000 小时" in edited.json()["text"]
+
+    excluded = client.patch(f"/v1/chunks/{chunk['id']}", json={"excluded": True})
+    assert excluded.status_code == 200
+    assert excluded.json()["excluded"] is True
+    listed = client.get(f"/v1/documents/{doc_id}/chunks?limit=50").json()
+    assert listed["items"][0]["excluded"] is True
+
+    hit_ids = {
+        hit["chunk_id"]
+        for hit in client.post(
+            "/v1/retrieve",
+            json={"kb_id": kb["id"], "query": "机械密封维护周期", "top_k": 10},
+        ).json()["hits"]
+    }
+    assert chunk["id"] not in hit_ids
+
+    restored = client.patch(f"/v1/chunks/{chunk['id']}", json={"excluded": False})
+    assert restored.status_code == 200
+    assert restored.json()["excluded"] is False
+
+
+def test_recover_interrupted_documents(client, kb):
+    doc_id = upload(client, kb["id"], "E-201.md", SAMPLE)["accepted"][0]["id"]
+    db.execute(
+        "UPDATE documents SET status = 'processing', progress = 42 WHERE id = ?",
+        (doc_id,),
+    )
+    recovered = ingestion.recover_interrupted_documents()
+    assert doc_id in recovered
+    row = db.query_one("SELECT * FROM documents WHERE id = ?", (doc_id,))
+    assert row["status"] == "pending"
+    assert row["progress"] == 0
+    ingestion.process_document(doc_id)
+    assert db.query_one("SELECT status FROM documents WHERE id = ?", (doc_id,))["status"] == "ready"
+
+
+def test_openai_embedder_retries_and_reports_progress(monkeypatch):
+    attempts: list[int] = []
+
+    class FakeResponse:
+        def __init__(self, fail: bool = False) -> None:
+            self.fail = fail
+
+        def raise_for_status(self) -> None:
+            if self.fail:
+                request = httpx.Request("POST", "http://example.test/v1/embeddings")
+                response = httpx.Response(500, request=request)
+                raise httpx.HTTPStatusError("server error", request=request, response=response)
+
+        def json(self) -> dict:
+            return {"data": [{"index": 0, "embedding": [1.0, 0.0]}]}
+
+    class FakeClient:
+        def __init__(self, timeout=None) -> None:
+            self.timeout = timeout
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def post(self, url, headers=None, json=None):
+            attempts.append(1)
+            return FakeResponse(fail=len(attempts) == 1)
+
+    monkeypatch.setattr("httpx.Client", FakeClient)
+    monkeypatch.setattr("lamplume.services.embedding.time.sleep", lambda _: None)
+    progress: list[tuple[int, int]] = []
+    embedder = OpenAIEmbedder("demo", "http://example.test/v1", "")
+    matrix = embedder.embed_documents(["hello"], on_progress=lambda done, total: progress.append((done, total)))
+    assert len(attempts) == 2
+    assert matrix.shape == (1, 2)
+    assert progress == [(1, 1)]
+
+
+def test_folder_source_sync_add_update_remove(client, kb, tmp_path: Path):
+    folder = tmp_path / "notes"
+    (folder / "sub").mkdir(parents=True)
+    (folder / "sub" / "a.md").write_text("# 会议记录\n\n下周一讨论预算。", encoding="utf-8")
+    (folder / ".hidden.md").write_text("hidden", encoding="utf-8")
+
+    created = client.post(
+        f"/v1/knowledge-bases/{kb['id']}/sources",
+        json={"path": str(folder)},
+    )
+    assert created.status_code == 201, created.text
+    source = created.json()
+    assert source["document_count"] == 1
+
+    docs = client.get(f"/v1/knowledge-bases/{kb['id']}/documents").json()
+    assert len(docs) == 1
+    assert docs[0]["name"] == "sub/a.md"
+    assert docs[0]["status"] == "ready"
+    assert docs[0]["source_id"] == source["id"]
+
+    (folder / "sub" / "a.md").write_text("# 会议记录\n\n下周一讨论预算，新增采购计划。", encoding="utf-8")
+    synced = client.post(f"/v1/sources/{source['id']}/sync").json()
+    assert synced["updated"] == 1
+    docs = client.get(f"/v1/knowledge-bases/{kb['id']}/documents").json()
+    assert len(docs) == 1
+    chunks = client.get(f"/v1/documents/{docs[0]['id']}/chunks?limit=50").json()
+    assert any("新增采购计划" in item["text"] for item in chunks["items"])
+
+    # Renaming a file keeps the content (not treated as a duplicate).
+    (folder / "sub" / "a.md").rename(folder / "sub" / "b.md")
+    synced = client.post(f"/v1/sources/{source['id']}/sync").json()
+    assert synced["added"] == 1
+    assert synced["removed"] == 1
+    docs = client.get(f"/v1/knowledge-bases/{kb['id']}/documents").json()
+    assert len(docs) == 1
+    assert docs[0]["name"] == "sub/b.md"
+
+    (folder / "sub" / "b.md").unlink()
+    synced = client.post(f"/v1/sources/{source['id']}/sync").json()
+    assert synced["removed"] == 1
+    assert client.get(f"/v1/knowledge-bases/{kb['id']}/documents").json() == []
+    assert client.get(f"/v1/knowledge-bases/{kb['id']}/sources").json()[0]["document_count"] == 0
+
+
+def test_url_import_creates_document(client, kb, monkeypatch):
+    html = "<html><head><title>网页标题</title></head><body><nav>导航</nav><main><h1>正文</h1><p>网页里的重要信息是蓝色。</p></main></body></html>"
+
+    class FakeResponse:
+        content = html.encode("utf-8")
+        headers = {"content-type": "text/html; charset=utf-8"}
+
+        def raise_for_status(self) -> None:
+            return None
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs) -> None:
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def get(self, url):
+            return FakeResponse()
+
+    monkeypatch.setattr("httpx.Client", FakeClient)
+    response = client.post(
+        f"/v1/knowledge-bases/{kb['id']}/import-url",
+        json={"url": "https://example.com/article"},
+    )
+    assert response.status_code == 202, response.text
+    doc_id = response.json()["id"]
+    document = client.get(f"/v1/documents/{doc_id}").json()
+    assert document["status"] == "ready"
+    assert document["name"] == "网页标题"
+    chunks = client.get(f"/v1/documents/{doc_id}/chunks?limit=50").json()
+    text = "\n".join(item["text"] for item in chunks["items"])
+    assert "蓝色" in text
+    assert "导航" not in text
+
+    invalid = client.post(
+        f"/v1/knowledge-bases/{kb['id']}/import-url",
+        json={"url": "file:///etc/passwd"},
+    )
+    assert invalid.status_code == 400
+
+
+def test_knowledge_base_export_and_import(client, kb):
+    upload(client, kb["id"], "E-201.md", SAMPLE)
+    conversation = client.post("/v1/conversations", json={"kb_id": kb["id"]}).json()
+    db.execute(
+        "INSERT INTO messages (id, conversation_id, seq, role, content, meta, created_at)"
+        " VALUES (?, ?, 1, 'user', '测试消息', '{}', ?)",
+        ("msg-1", conversation["id"], db.now()),
+    )
+
+    exported = client.get(f"/v1/knowledge-bases/{kb['id']}/export")
+    assert exported.status_code == 200
+    assert exported.headers["content-type"].startswith("application/zip")
+
+    imported = client.post(
+        "/v1/knowledge-bases/import",
+        files={"file": ("kb.zip", exported.content, "application/zip")},
+    )
+    assert imported.status_code == 201, imported.text
+    payload = imported.json()
+    assert payload["kb"]["id"] != kb["id"]
+    assert "导入" in payload["kb"]["name"]
+    assert payload["documents"] == 1
+    assert payload["conversations"] == 1
+
+    new_kb_id = payload["kb"]["id"]
+    docs = client.get(f"/v1/knowledge-bases/{new_kb_id}/documents").json()
+    assert len(docs) == 1
+    assert docs[0]["status"] == "ready"
+    conversations = client.get("/v1/conversations", params={"kb_id": new_kb_id}).json()
+    assert len(conversations) == 1
+    detail = client.get(f"/v1/conversations/{conversations[0]['id']}").json()
+    assert detail["messages"][0]["content"] == "测试消息"

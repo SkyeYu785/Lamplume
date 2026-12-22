@@ -41,6 +41,7 @@ TABLES = (
     "eval_cases",
     "eval_datasets",
     "conversations",
+    "folder_sources",
     "chunks",
     "documents",
     "knowledge_bases",
