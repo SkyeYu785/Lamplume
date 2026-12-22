@@ -179,6 +179,14 @@ def _char_link_uri(char: dict[str, Any], links) -> str | None:
     return None
 
 
+def _escape_link_label(label: str) -> str:
+    return label.replace("\\", "\\\\").replace("[", "\\[").replace("]", "\\]")
+
+
+def _encode_link_uri(uri: str) -> str:
+    return re.sub(r"[\s()]", lambda match: f"%{ord(match.group(0)):02X}", uri)
+
+
 def _line_with_links(line: dict[str, Any], links) -> str:
     """Wrap the characters covered by link annotations in Markdown links."""
     text = str(line.get("text") or "")
@@ -212,7 +220,11 @@ def _line_with_links(line: dict[str, Any], links) -> str:
     for start, end, uri in spans:
         parts.append(text[last:start])
         label = text[start:end].strip()
-        parts.append(f"[{label}]({uri})" if label else text[start:end])
+        parts.append(
+            f"[{_escape_link_label(label)}]({_encode_link_uri(uri)})"
+            if label
+            else text[start:end]
+        )
         last = end
     parts.append(text[last:])
     return "".join(parts)

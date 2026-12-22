@@ -749,6 +749,52 @@ def test_pdf_text_layer_preserves_hyperlinks(tmp_path):
     assert "[TensorFlow](https://www.tensorflow.org/)" in chunk_text
 
 
+def test_pdf_links_escape_markdown_special_characters(tmp_path):
+    from reportlab.pdfbase import pdfmetrics
+    from reportlab.pdfgen import canvas
+
+    from lamplume.services.text import snippet
+
+    path = tmp_path / "links-special.pdf"
+    pdf = canvas.Canvas(str(path))
+    size = 14
+    pdf.setFont("Helvetica", size)
+    x = 72
+
+    y = 720
+    pdf.drawString(x, y, "See Python docs")
+    start = x + pdfmetrics.stringWidth("See ", "Helvetica", size)
+    end = start + pdfmetrics.stringWidth("Python", "Helvetica", size)
+    pdf.linkURL(
+        "https://en.wikipedia.org/wiki/Python_(programming_language)",
+        (start, y - 4, end, y + size),
+    )
+
+    y = 690
+    pdf.drawString(x, y, "Array[0] value")
+    end = x + pdfmetrics.stringWidth("Array[0]", "Helvetica", size)
+    pdf.linkURL("https://example.com/a?x=1", (x, y - 4, end, y + size))
+    pdf.showPage()
+    pdf.save()
+
+    parsed = parse_file(path)
+    text = "\n".join(section.text for section in parsed.sections if section.text)
+    python_link = "[Python](https://en.wikipedia.org/wiki/Python_%28programming_language%29)"
+    array_link = "[Array\\[0\\]](https://example.com/a?x=1)"
+    assert python_link in text
+    assert array_link in text
+
+    preview = snippet(text)
+    assert "Python" in preview and ")" not in preview
+    assert "Array[0]" in preview
+    assert "https://" not in preview
+
+    chunks = chunk_sections(parsed.sections, child_tokens=320, parent_tokens=1400)
+    chunk_text = "\n".join(chunk.text for chunk in chunks)
+    assert python_link in chunk_text
+    assert array_link in chunk_text
+
+
 # --------------------------------------------------------------------------- #
 # OCR reflow and chunking
 # --------------------------------------------------------------------------- #

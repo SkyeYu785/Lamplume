@@ -66,6 +66,43 @@ def test_chunking_preserves_page_numbers():
     assert [chunk.page for chunk in _children(chunks)] == [1, 2]
 
 
+def test_overlap_tail_does_not_start_inside_markdown_link():
+    from lamplume.services.chunking import _overlap_tail
+
+    text = (
+        "这是一段正文。" * 20
+        + "参考 [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR) 文档。"
+    )
+    tail = _overlap_tail(text, 20)
+    assert tail == "[PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR) 文档。"
+
+
+def test_chunk_overlap_keeps_markdown_link_whole():
+    text = (
+        "这是一段正文。" * 30
+        + "参考 [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR) 文档。"
+    )
+    chunks = chunk_sections(
+        [Section(text)], child_tokens=80, parent_tokens=300, overlap_tokens=20
+    )
+    for child in _children(chunks):
+        if "PaddleOCR" in child.text:
+            assert "[PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR)" in child.text
+
+
+def test_hard_split_keeps_escaped_markdown_link_whole():
+    from lamplume.services.chunking import _hard_split
+
+    link = "[Array\\[0\\]](https://example.com/a?x=1)"
+    text = "前言" * 20 + link + "结尾" * 20
+    parts = _hard_split(text, 8, 0)
+    assert "".join(part.text for part in parts) == text
+    assert any(link in part.text for part in parts)
+    assert all(
+        "Array\\[0\\]" not in part.text or link in part.text for part in parts
+    )
+
+
 def test_table_rows_are_rendered_as_key_value_pairs():
     table = Table(
         headers=["型号", "最大压力"],

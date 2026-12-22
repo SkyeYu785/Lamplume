@@ -25,7 +25,7 @@ from .tokens import count_tokens, trim_to_tokens
 
 _HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
 _SPLIT_RE = re.compile(r"(?<=[。！？；])|(?<=[.!?])\s+|\n+")
-_MD_LINK_RE = re.compile(r"\[[^\[\]\n]+\]\(https?://[^\s)]+\)")
+_MD_LINK_RE = re.compile(r"\[(?:\\.|[^\]\\\n])+\]\(https?://[^\s)]+\)")
 
 
 @dataclass
@@ -267,7 +267,14 @@ def _overlap_tail(text: str, max_tokens: int) -> str:
     tail = trim_to_tokens(text, max_tokens)
     if not tail:
         return tail
-    tail = re.sub(r"\[[^\[\]\n]*\]\([^\s)]*$|\[[^\[\]\n]*$", "", tail).rstrip()
+    start = len(text) - len(tail)
+    for match in _MD_LINK_RE.finditer(text):
+        if match.start() < start < match.end():
+            tail = text[match.start() :]
+            break
+    tail = re.sub(
+        r"\[(?:\\.|[^\]\\\n])*\]\([^\s)]*$|\[(?:\\.|[^\]\\\n])*$", "", tail
+    ).rstrip()
     close = tail.find("](")
     opening = tail.find("[")
     if close != -1 and (opening == -1 or close < opening):

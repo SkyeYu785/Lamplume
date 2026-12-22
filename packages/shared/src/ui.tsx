@@ -337,7 +337,8 @@ export function EmptyState({
   );
 }
 
-const INLINE_LINK_RE = /\[([^\]\n]+)\]\((https?:\/\/[^)\s]+)\)/g;
+const INLINE_LINK_RE = /\[((?:\\.|[^\]\\\n])+)\]\((https?:\/\/[^)\s]+)\)/g;
+const INLINE_ESCAPE_RE = /\\([\\\[\]])/g;
 
 /** Render plain text while turning `[label](https://...)` into links. */
 export function LinkText({ text }: { text: string }) {
@@ -349,7 +350,7 @@ export function LinkText({ text }: { text: string }) {
     if (index > last) nodes.push(text.slice(last, index));
     nodes.push(
       <a key={key++} href={match[2]} target="_blank" rel="noreferrer noopener">
-        {match[1]}
+        {match[1].replace(INLINE_ESCAPE_RE, '$1')}
       </a>,
     );
     last = index + match[0].length;
