@@ -33,6 +33,7 @@ export type Health = {
   };
   llm: { configured: boolean; model: string; base_url?: string };
   max_upload_mb: number;
+  parser_version?: string;
   formats?: DocumentFormat[];
   ocr?: OcrInfo;
 };
@@ -68,6 +69,7 @@ export type DocumentQuality = {
   sheets?: number | null;
   chapters?: number | null;
   blocks?: number;
+  truncated?: boolean;
   warnings?: string[];
   chunks?: number;
   tokens?: number;
@@ -88,6 +90,12 @@ export type DocumentOut = {
   quality: DocumentQuality;
   eval_status: string;
   eval_error: string | null;
+  parser_version?: string;
+  parser_outdated?: boolean;
+  progress?: number;
+  stage?: string;
+  source_id?: string;
+  source_path?: string;
   created_at: string;
   updated_at: string;
 };

@@ -53,6 +53,12 @@ class DocumentOut(BaseModel):
     quality: dict[str, Any] = Field(default_factory=dict)
     eval_status: str = ""
     eval_error: str | None = None
+    parser_version: str = ""
+    parser_outdated: bool = False
+    progress: int = 0
+    stage: str = ""
+    source_id: str = ""
+    source_path: str = ""
     created_at: str
     updated_at: str
 
@@ -65,6 +71,7 @@ class ChunkOut(BaseModel):
     page: int | None = None
     tokens: int = 0
     level: str = "child"
+    excluded: bool = False
     start_offset: int | None = None
     end_offset: int | None = None
 
@@ -72,6 +79,56 @@ class ChunkOut(BaseModel):
 class ChunkPage(BaseModel):
     total: int
     items: list[ChunkOut]
+
+
+class ChunkUpdate(BaseModel):
+    text: str | None = Field(default=None, min_length=1, max_length=20000)
+    excluded: bool | None = None
+
+
+class ChunkDetail(ChunkOut):
+    kb_id: str
+    doc_name: str = ""
+    parent_id: str | None = None
+    context: str | None = None
+    meta: dict[str, Any] = Field(default_factory=dict)
+
+
+class FolderSourceCreate(BaseModel):
+    path: str = Field(min_length=1, max_length=1000)
+    name: str = Field(default="", max_length=120)
+
+
+class FolderSourceOut(BaseModel):
+    id: str
+    kb_id: str
+    path: str
+    name: str = ""
+    enabled: bool = True
+    document_count: int = 0
+    last_scan_at: str | None = None
+    created_at: str
+    updated_at: str
+
+
+class FolderSyncResponse(BaseModel):
+    source: FolderSourceOut
+    added: int = 0
+    updated: int = 0
+    removed: int = 0
+    skipped: int = 0
+    errors: list[str] = Field(default_factory=list)
+
+
+class UrlImportRequest(BaseModel):
+    url: str = Field(min_length=4, max_length=2000)
+    name: str = Field(default="", max_length=200)
+
+
+class KnowledgeBaseImportResponse(BaseModel):
+    kb: KnowledgeBaseOut
+    documents: int = 0
+    conversations: int = 0
 
 
 class UploadResponse(BaseModel):

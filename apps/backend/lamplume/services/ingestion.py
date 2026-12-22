@@ -27,6 +27,7 @@ from ..config import get_settings
 from . import eval_generation, retrieval
 from .chunking import Chunk, chunk_sections
 from .embedding import get_embedder, signature_parts
+from .parser_core import PARSER_VERSION
 from .parsing import ParseError, parse_file
 from .tokens import count_tokens
 from .vector_store import VectorRecord, get_vector_store
@@ -183,13 +184,15 @@ def process_document(doc_id: str) -> None:
                 """
                 UPDATE documents
                 SET status = 'indexed', error = NULL, chunk_count = ?, char_count = ?,
-                    quality = ?, updated_at = ?
+                    quality = ?, parser_version = ?, progress = 92, stage = '写入向量索引',
+                    updated_at = ?
                 WHERE id = ?
                 """,
                 (
                     len(children),
                     sum(len(chunk.text) for chunk in children),
                     json.dumps(quality, ensure_ascii=False),
+                    PARSER_VERSION,
                     db.now(),
                     doc_id,
                 ),
@@ -496,6 +499,11 @@ def _quality_report(parsed, children) -> dict:
         warnings.append(f"{images_without_ocr} 张嵌入图片未识别文字{suffix}")
     if bad_chars:
         warnings.append(f"{bad_chars} 个字符无法识别")
+    if parsed.meta.get("truncated"):
+        limit = parsed.meta.get("row_limit") or ""
+        sheets = parsed.meta.get("truncated_sheets") or []
+        scope = f"工作表 {'、'.join(str(item) for item in sheets)} 的" if sheets else "表格"
+        warnings.append(f"{scope}数据超过 {limit} 行上限，后续内容已截断")
 
     return {
         "engine": parsed.meta.get("engine", "unknown"),
@@ -516,6 +524,8 @@ def _quality_report(parsed, children) -> dict:
         "blocks": len(parsed.blocks),
         "chunks": len(children),
         "tokens": sum(count_tokens(chunk.text) for chunk in children),
+        "truncated": bool(parsed.meta.get("truncated")),
+        "parser_version": PARSER_VERSION,
         "warnings": warnings,
     }
 

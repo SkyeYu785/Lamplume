@@ -21,6 +21,15 @@ from .document import ParsedDocument, Table
 from .text import normalize
 
 
+# Bump whenever parsing behaviour changes so stored documents can be flagged
+# as outdated and re-parsed after an upgrade.
+PARSER_VERSION = "2026.12.2"
+
+# Safety ceiling for very large spreadsheets. Hitting it is always reported in
+# the parse quality report so data is never dropped silently.
+MAX_TABLE_ROWS = 200_000
+
+
 class ParseError(Exception):
     """Raised when a file cannot be turned into text."""
 
@@ -301,7 +310,10 @@ def parse_file(path: Path, ext: str | None = None) -> ParsedDocument:
         spec = _EXT_TO_SPEC.get(ext.lower())
     if spec is None:
         raise ParseError(f"不支持的文件类型: {suffix or '未知'}")
-    return spec.parse(path)
+    parsed = spec.parse(path)
+    parsed.meta.setdefault("parser_version", PARSER_VERSION)
+    parsed.meta.setdefault("parser_engine", spec.name)
+    return parsed
 
 
 # --------------------------------------------------------------------------- #

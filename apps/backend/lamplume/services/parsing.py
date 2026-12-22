@@ -31,6 +31,7 @@ from .html_doc import html_to_text, parse_html_text
 from .markdown_doc import parse_markdown
 from .ocr import ocr_available, ocr_image, ocr_status
 from .parser_core import (
+    MAX_TABLE_ROWS,
     ParseError,
     ParserSpec,
     detect_extension,
@@ -93,8 +94,10 @@ def _parse_csv(path: Path) -> ParsedDocument:
             delimiter = ","
     reader = csv.reader(io.StringIO(text), delimiter=delimiter)
     rows: list[list[str]] = []
+    truncated = False
     for index, row in enumerate(reader):
-        if index > 20000:
+        if index >= MAX_TABLE_ROWS:
+            truncated = True
             break
         if any(cell.strip() for cell in row):
             rows.append(row)
@@ -103,9 +106,17 @@ def _parse_csv(path: Path) -> ParsedDocument:
     if table is None:
         raise ParseError("CSV 中没有可读取的行")
     table.title = path.stem
+    meta: dict[str, Any] = {
+        "engine": "csv",
+        "rows": len(table.rows),
+        "delimiter": delimiter,
+    }
+    if truncated:
+        meta["truncated"] = True
+        meta["row_limit"] = MAX_TABLE_ROWS
     return ParsedDocument(
         sections=[Section(table=table)],
-        meta={"engine": "csv", "rows": len(table.rows), "delimiter": delimiter},
+        meta=meta,
     )
 
 
@@ -1215,6 +1226,7 @@ def _parse_xlsx(path: Path) -> ParsedDocument:
 
     workbook = load_workbook(str(path), data_only=True)
     sections: list[Section] = []
+    truncated_sheets: list[str] = []
     try:
         visible = [sheet for sheet in workbook.worksheets if sheet.sheet_state == "visible"]
         for sheet in visible or workbook.worksheets:
@@ -1239,7 +1251,10 @@ def _parse_xlsx(path: Path) -> ParsedDocument:
 
             rows: list[list[str]] = []
             row_numbers: list[int] = []
-            max_row = min(sheet.max_row or 0, 20000)
+            total_rows = sheet.max_row or 0
+            max_row = min(total_rows, MAX_TABLE_ROWS)
+            if total_rows > MAX_TABLE_ROWS:
+                truncated_sheets.append(sheet.title)
             for row in sheet.iter_rows(min_row=1, max_row=max_row):
                 cells = [
                     _xlsx_value(
@@ -1287,10 +1302,12 @@ def _parse_xlsx(path: Path) -> ParsedDocument:
 
     if not sections:
         raise ParseError("XLSX 中没有可读取的内容")
-    return ParsedDocument(
-        sections=sections,
-        meta={"engine": "xlsx", "sheets": len(sections)},
-    )
+    meta: dict[str, Any] = {"engine": "xlsx", "sheets": len(sections)}
+    if truncated_sheets:
+        meta["truncated"] = True
+        meta["truncated_sheets"] = truncated_sheets
+        meta["row_limit"] = MAX_TABLE_ROWS
+    return ParsedDocument(sections=sections, meta=meta)
 
 
 def _pptx_table(table, title: str) -> Table | None:

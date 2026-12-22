@@ -97,6 +97,7 @@ export function ParseDetailsModal({
   };
 
   add('解析器', quality.format || quality.engine);
+  add('解析器版本', doc.parser_version);
   add('文档标题', quality.title);
   add('页数', quality.pages);
   const ocrParts: string[] = [];
@@ -125,7 +126,10 @@ export function ParseDetailsModal({
   add('分块', quality.chunks ?? doc.chunk_count);
   add('Tokens', quality.tokens);
 
-  const warnings = Array.isArray(quality.warnings) ? quality.warnings : [];
+  const warnings = Array.isArray(quality.warnings) ? [...quality.warnings] : [];
+  if (doc.parser_outdated) {
+    warnings.unshift('该文档由旧版解析器处理，建议重新解析以应用新的解析规则');
+  }
   const empty = !rows.length && !warnings.length && !doc.error;
 
   return (

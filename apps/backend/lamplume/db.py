@@ -43,10 +43,28 @@ CREATE TABLE IF NOT EXISTS documents (
     quality       TEXT NOT NULL DEFAULT '{}',
     eval_status   TEXT NOT NULL DEFAULT '',
     eval_error    TEXT,
+    content_hash  TEXT NOT NULL DEFAULT '',
+    parser_version TEXT NOT NULL DEFAULT '',
+    progress      INTEGER NOT NULL DEFAULT 0,
+    stage         TEXT NOT NULL DEFAULT '',
+    source_id     TEXT NOT NULL DEFAULT '',
+    source_path   TEXT NOT NULL DEFAULT '',
     created_at    TEXT NOT NULL,
     updated_at    TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_documents_kb ON documents(kb_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS folder_sources (
+    id           TEXT PRIMARY KEY,
+    kb_id        TEXT NOT NULL REFERENCES knowledge_bases(id) ON DELETE CASCADE,
+    path         TEXT NOT NULL,
+    name         TEXT NOT NULL DEFAULT '',
+    enabled      INTEGER NOT NULL DEFAULT 1,
+    last_scan_at TEXT,
+    created_at   TEXT NOT NULL,
+    updated_at   TEXT NOT NULL,
+    UNIQUE(kb_id, path)
+);
 
 CREATE TABLE IF NOT EXISTS chunks (
     id            TEXT PRIMARY KEY,
@@ -176,6 +194,12 @@ _COLUMN_MIGRATIONS: dict[str, dict[str, str]] = {
         "quality": "TEXT NOT NULL DEFAULT '{}'",
         "eval_status": "TEXT NOT NULL DEFAULT ''",
         "eval_error": "TEXT",
+        "content_hash": "TEXT NOT NULL DEFAULT ''",
+        "parser_version": "TEXT NOT NULL DEFAULT ''",
+        "progress": "INTEGER NOT NULL DEFAULT 0",
+        "stage": "TEXT NOT NULL DEFAULT ''",
+        "source_id": "TEXT NOT NULL DEFAULT ''",
+        "source_path": "TEXT NOT NULL DEFAULT ''",
     },
     "knowledge_bases": {
         "embedding_provider": "TEXT NOT NULL DEFAULT ''",
@@ -200,6 +224,14 @@ def _migrate(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS idx_chunks_kb ON chunks(kb_id, level)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_chunks_doc ON chunks(doc_id, level, ordinal)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_chunks_parent ON chunks(parent_id)")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_documents_hash ON documents(kb_id, content_hash)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_documents_source"
+        " ON documents(source_id, source_path)"
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_folder_sources_kb ON folder_sources(kb_id)")
     conn.execute(
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_datasets_document"
         " ON eval_datasets(document_id) WHERE document_id IS NOT NULL"

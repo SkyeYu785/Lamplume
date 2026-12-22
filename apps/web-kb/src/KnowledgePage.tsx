@@ -481,6 +481,7 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
   const busyDocsCount = useMemo(() => docs.filter(isDocBusy).length, [docs]);
   const readyDocsCount = docs.filter((doc) => doc.status === 'ready').length;
   const failedDocsCount = docs.filter(isDocFailed).length;
+  const outdatedDocs = useMemo(() => docs.filter((doc) => doc.parser_outdated), [docs]);
 
   const filteredDocs = useMemo(() => {
     const query = docQuery.trim().toLowerCase();
@@ -689,6 +690,31 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
       const failed = results.filter((result) => result.status === 'rejected').length;
       if (failed) toast(`${ids.length - failed} 个已开始重新解析，${failed} 个提交失败`, 'warn');
       else toast(`已开始重新解析 ${ids.length} 个文档`, 'ok');
+      await loadDocs();
+      await refreshKbs();
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
+  const reindexOutdated = async () => {
+    if (!outdatedDocs.length || batchBusy) return;
+    const ids = outdatedDocs.map((doc) => doc.id);
+    const ok = await confirm({
+      title: '重新解析旧版文档',
+      message: `确定重新解析这 ${ids.length} 篇由旧版解析器处理的文档吗？会重新读取原文件、重新分块并重算向量；分块 ID 会变化，基于旧分块的引用将失效。`,
+      confirmText: '全部重新解析',
+      danger: false,
+    });
+    if (!ok) return;
+    setBatchBusy(true);
+    try {
+      const results = await Promise.allSettled(
+        ids.map((id) => api(`/documents/${id}/reindex`, { method: 'POST' })),
+      );
+      const failed = results.filter((result) => result.status === 'rejected').length;
+      if (failed) toast(`${ids.length - failed} 篇已开始重新解析，${failed} 篇提交失败`, 'warn');
+      else toast(`已开始重新解析 ${ids.length} 篇文档`, 'ok');
       await loadDocs();
       await refreshKbs();
     } finally {
@@ -1234,6 +1260,21 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                           onClick={() => setDocStatus('failed')}
                         >
                           只看失败
+                        </button>
+                      </div>
+                    ) : null}
+                    {outdatedDocs.length > 0 ? (
+                      <div className="doc-alert info-alert" role="status">
+                        <span>
+                          {outdatedDocs.length} 个文档由旧版解析器处理，建议重新解析以应用新的解析规则。
+                        </span>
+                        <button
+                          type="button"
+                          className="link-btn"
+                          disabled={batchBusy || rebuilding}
+                          onClick={() => void reindexOutdated()}
+                        >
+                          全部重新解析
                         </button>
                       </div>
                     ) : null}

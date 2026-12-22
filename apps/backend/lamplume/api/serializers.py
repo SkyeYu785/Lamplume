@@ -7,6 +7,7 @@ from typing import Any
 from fastapi import HTTPException
 
 from .. import db
+from ..services.parser_core import PARSER_VERSION
 
 
 def get_kb_or_404(kb_id: str) -> dict[str, Any]:
@@ -46,6 +47,15 @@ def document_payload(row: dict[str, Any]) -> dict[str, Any]:
         "quality": db.loads(row.get("quality"), {}),
         "eval_status": row.get("eval_status") or "",
         "eval_error": row.get("eval_error"),
+        "parser_version": row.get("parser_version") or "",
+        "parser_outdated": bool(
+            row.get("status") in ("ready", "indexed")
+            and (row.get("parser_version") or "") != PARSER_VERSION
+        ),
+        "progress": int(row.get("progress") or 0),
+        "stage": row.get("stage") or "",
+        "source_id": row.get("source_id") or "",
+        "source_path": row.get("source_path") or "",
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
     }
