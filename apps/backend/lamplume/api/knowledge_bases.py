@@ -6,11 +6,18 @@ import sqlite3
 import uuid
 from pathlib import Path
 
-from fastapi import APIRouter, BackgroundTasks, HTTPException
+from fastapi import APIRouter, BackgroundTasks, File, HTTPException, UploadFile
+from fastapi.responses import FileResponse
+from starlette.background import BackgroundTask
 
 from .. import db
-from ..models import KnowledgeBaseCreate, KnowledgeBaseOut, KnowledgeBaseUpdate
-from ..services import embedding, ingestion, retrieval
+from ..models import (
+    KnowledgeBaseCreate,
+    KnowledgeBaseImportResponse,
+    KnowledgeBaseOut,
+    KnowledgeBaseUpdate,
+)
+from ..services import embedding, ingestion, kb_transfer, retrieval
 from ..services.vector_store import get_vector_store
 from .serializers import get_kb_or_404, kb_summary
 
@@ -43,6 +50,42 @@ def create_knowledge_base(payload: KnowledgeBaseCreate) -> dict:
     except sqlite3.IntegrityError as exc:
         raise HTTPException(status_code=409, detail="同名知识库已存在") from exc
     return kb_summary(get_kb_or_404(kb_id) | {"document_count": 0, "chunk_count": 0})
+
+
+@router.post("/import", response_model=KnowledgeBaseImportResponse, status_code=201)
+async def import_knowledge_base(
+    background: BackgroundTasks,
+    file: UploadFile = File(...),
+) -> dict:
+    data = await file.read()
+    try:
+        result = kb_transfer.import_kb_archive(data)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    for doc_id in result.pop("pending_ids", []):
+        background.add_task(ingestion.process_document, doc_id)
+    kb_row = result["kb"] | {"document_count": 0, "chunk_count": 0}
+    return {
+        "kb": kb_summary(kb_row),
+        "documents": result["documents"],
+        "conversations": result["conversations"],
+    }
+
+
+@router.get("/{kb_id}/export")
+def export_knowledge_base(kb_id: str):
+    get_kb_or_404(kb_id)
+    try:
+        archive_path = kb_transfer.export_kb_archive(kb_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="知识库不存在") from exc
+    filename = f"lamplume-kb-{kb_id[:8]}.zip"
+    return FileResponse(
+        path=str(archive_path),
+        media_type="application/zip",
+        filename=filename,
+        background=BackgroundTask(archive_path.unlink, missing_ok=True),
+    )
 
 
 @router.get("/{kb_id}", response_model=KnowledgeBaseOut)

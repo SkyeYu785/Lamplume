@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import uuid
 from pathlib import Path
 
@@ -9,9 +10,18 @@ from fastapi import APIRouter, BackgroundTasks, File, HTTPException, Query, Uplo
 
 from .. import db
 from ..config import get_settings
-from ..models import ChunkPage, DocumentOut, UploadResponse
-from ..services import eval_generation, ingestion
+from ..models import (
+    ChunkDetail,
+    ChunkPage,
+    ChunkUpdate,
+    DocumentOut,
+    UploadResponse,
+)
+from ..services import eval_generation, ingestion, retrieval
+from ..services.embedding import get_embedder
 from ..services.parsing import SUPPORTED_EXTENSIONS, detect_extension_from_bytes
+from ..services.tokens import count_tokens
+from ..services.vector_store import VectorRecord, get_vector_store
 from .serializers import document_payload, get_kb_or_404
 
 router = APIRouter(tags=["documents"])
@@ -65,6 +75,21 @@ async def upload_documents(
             rejected.append({"name": name, "reason": f"不支持的文件类型 {ext or '（无法识别）'}"})
             continue
 
+        digest = hashlib.sha256(data).hexdigest()
+        duplicate = db.query_one(
+            "SELECT id, name FROM documents"
+            " WHERE kb_id = ? AND content_hash = ? AND status != 'failed' LIMIT 1",
+            (kb_id, digest),
+        )
+        if duplicate is not None:
+            rejected.append(
+                {
+                    "name": name,
+                    "reason": f"内容重复：与已有文档「{duplicate['name']}」相同",
+                }
+            )
+            continue
+
         doc_id = uuid.uuid4().hex
         path = settings.upload_dir / f"{doc_id}{ext}"
         path.write_bytes(data)
@@ -73,10 +98,11 @@ async def upload_documents(
         db.execute(
             """
             INSERT INTO documents
-                (id, kb_id, name, path, ext, size, status, error, chunk_count, char_count, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, 'pending', NULL, 0, 0, ?, ?)
+                (id, kb_id, name, path, ext, size, status, error, chunk_count, char_count,
+                 content_hash, progress, stage, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, 'pending', NULL, 0, 0, ?, 0, '排队中', ?, ?)
             """,
-            (doc_id, kb_id, name, str(path), ext, len(data), timestamp, timestamp),
+            (doc_id, kb_id, name, str(path), ext, len(data), digest, timestamp, timestamp),
         )
         background.add_task(ingestion.process_document, doc_id)
         accept.append(document_payload(db.query_one("SELECT * FROM documents WHERE id = ?", (doc_id,))))

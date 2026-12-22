@@ -183,7 +183,12 @@ def test_kb_embedding_metadata_and_mismatch(client, kb):
     assert kb_payload["embedding_sig"] == "hash:hashing-256:256"
 
     with env_vars(LAMPLUME_EMBEDDING_DIM="128"):
-        second = upload(client, kb["id"], "E-202.md", SAMPLE)
+        second = upload(
+            client,
+            kb["id"],
+            "E-202.md",
+            SAMPLE + "\n\n补充：备用密封件编号 M-77。",
+        )
         second_id = second["accepted"][0]["id"]
         document = client.get(f"/v1/documents/{second_id}").json()
         assert document["status"] == "failed"

@@ -14,11 +14,20 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import auth, db
 from .api import answer as answer_api
-from .api import conversations, documents, evaluation, knowledge_bases, retrieval, system
+from .api import (
+    conversations,
+    documents,
+    evaluation,
+    knowledge_bases,
+    retrieval,
+    sources,
+    system,
+)
 from .config import get_settings
-from .services import embedding, ingestion, llm, rerank
+from .services import embedding, ingestion, llm, rerank, sources as sources_service
 from .services import vector_store as vector_store_service
 from .services.ocr import ocr_status
+from .services.parser_core import PARSER_VERSION
 from .services.parsing import format_catalog
 
 logger = logging.getLogger(__name__)
@@ -105,6 +114,7 @@ def health() -> dict:
             "dedupe_parent": settings.dedupe_parent,
         },
         "max_upload_mb": settings.max_upload_mb,
+        "parser_version": PARSER_VERSION,
         "formats": format_catalog(),
         "ocr": ocr_status(),
     }
@@ -192,6 +202,7 @@ def models_alias() -> dict:
 for router in (
     knowledge_bases.router,
     documents.router,
+    sources.router,
     retrieval.router,
     answer_api.router,
     conversations.router,
