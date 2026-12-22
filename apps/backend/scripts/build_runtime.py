@@ -43,12 +43,17 @@ SITE_PACKAGES = (
     else Path("lib") / f"python{PYTHON_SERIES}" / "site-packages"
 )
 
+# Optional extras bundled into the desktop runtime so the installed app works
+# out of the box (OCR for images and scanned PDFs).
+RUNTIME_EXTRAS = ("ocr",)
+INSTALL_TARGET = "." + "".join(f"[{extra}]" for extra in RUNTIME_EXTRAS)
+
 # Chroma declares these as hard dependencies, but the embedded PersistentClient
 # path used by Lamplume never imports them (they only serve server-side
 # kubernetes discovery, Chroma's bundled ONNX default embedder, and
 # HuggingFace embedding functions).  Keep the list here so it is easy to audit.
+# ``onnxruntime`` is intentionally NOT trimmed because RapidOCR needs it.
 TRIM_SITE_PACKAGES = (
-    "onnxruntime",
     "kubernetes",
     "tokenizers",
     "huggingface_hub",
@@ -104,7 +109,9 @@ def find_managed_python(uv: str, series: str) -> Path:
 
 
 def deps_fingerprint() -> str:
-    return hashlib.sha256((BACKEND_ROOT / "pyproject.toml").read_bytes()).hexdigest()
+    digest = hashlib.sha256((BACKEND_ROOT / "pyproject.toml").read_bytes())
+    digest.update(INSTALL_TARGET.encode("utf-8"))
+    return digest.hexdigest()
 
 
 def load_state() -> dict:
@@ -175,8 +182,10 @@ def main() -> int:
             not copied_distribution
             and state.get("pyproject_sha256") == fingerprint
             and state.get("python_series") == PYTHON_SERIES
+            and state.get("extras") == list(RUNTIME_EXTRAS)
             and (site_packages / "lamplume").is_dir()
             and (site_packages / "fastapi").is_dir()
+            and (site_packages / "rapidocr_onnxruntime").is_dir()
         )
 
         if deps_ready:
@@ -220,11 +229,17 @@ def main() -> int:
                     "--link-mode",
                     "copy",
                     "--compile-bytecode",
-                    ".",
+                    INSTALL_TARGET,
                 ]
             )
             trim_runtime(site_packages)
-            save_state({"pyproject_sha256": fingerprint, "python_series": PYTHON_SERIES})
+            save_state(
+                {
+                    "pyproject_sha256": fingerprint,
+                    "python_series": PYTHON_SERIES,
+                    "extras": list(RUNTIME_EXTRAS),
+                }
+            )
 
     if copied_distribution:
         for relative in TRIM_STDLIB:
