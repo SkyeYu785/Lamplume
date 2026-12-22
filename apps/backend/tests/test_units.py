@@ -128,6 +128,73 @@ def test_table_parent_contains_all_rows():
     assert "E-201" in parents[0].text and "E-202" in parents[0].text
 
 
+def test_long_table_row_repeats_column_names_when_split():
+    table = Table(
+        headers=["型号", "说明", "压力"],
+        rows=[["E-201", "这是一段很长的设备说明。" * 30, "0.8MPa"]],
+        title="台账",
+    )
+    chunks = chunk_sections([Section(table=table)], child_tokens=60, parent_tokens=240)
+    children = _children(chunks)
+
+    assert len(children) > 1
+    for child in children:
+        assert "型号 | 说明 | 压力" in child.text
+        if "很长的设备说明" in child.text:
+            assert "说明: " in child.text
+    assert any("压力: 0.8MPa" in child.text for child in children)
+
+
+def test_fenced_code_block_is_kept_whole_with_language():
+    text = "# 示例\n\n```python\ndef add(a, b):\n    return a + b\n```\n"
+    chunks = chunk_sections([Section(text=text)], child_tokens=120, parent_tokens=300)
+    code_children = [c for c in _children(chunks) if c.meta.get("code") == "python"]
+
+    assert len(code_children) == 1
+    assert code_children[0].text.startswith("[示例]")
+    assert "```python" in code_children[0].text
+    assert "def add(a, b):" in code_children[0].text
+    assert "return a + b" in code_children[0].text
+
+
+def test_long_code_block_splits_on_line_boundaries_and_keeps_language():
+    lines = [f"value_{index} = {index}" for index in range(80)]
+    text = "```python\n" + "\n".join(lines) + "\n```"
+    chunks = chunk_sections([Section(text=text)], child_tokens=60, parent_tokens=200)
+    code_children = [c for c in _children(chunks) if c.meta.get("code") == "python"]
+
+    assert len(code_children) > 1
+    for child in code_children:
+        assert "```python" in child.text
+        assert child.text.count("```") >= 2
+    joined = "\n".join(child.text for child in code_children)
+    assert all(f"value_{index} = {index}" in joined for index in range(80))
+
+
+def test_per_type_chunk_budget_overrides_global_default():
+    table = Table(
+        headers=["型号", "说明"],
+        rows=[["E-201", "设备说明内容。" * 40]],
+    )
+    chunks = chunk_sections(
+        [Section(table=table)],
+        child_tokens=200,
+        parent_tokens=400,
+        table_child_tokens=60,
+    )
+    children = _children(chunks)
+    assert children
+    assert all(count_tokens(child.text) <= 60 for child in children)
+
+
+def test_pdf_fallback_heading_heuristic():
+    from lamplume.services.pdf_text import guess_text_headings, mark_headings
+
+    text = "设备手册\n\n这是一段很长的正文内容，用于说明设备的安装与维护方法。"
+    marked = mark_headings(text, guess_text_headings(text))
+    assert marked.startswith("# 设备手册")
+
+
 def test_bm25_ranks_the_matching_document_first():
     index = BM25Index(["离心泵的额定流量是 120 立方米每小时", "更换机械密封需要 2000 小时", "完全无关的文本"])
     results = index.search("机械密封", 3)

@@ -11,6 +11,8 @@ Sizing is done in **tokens** (:mod:`lamplume.services.tokens`), never in raw
 characters, so Chinese and English documents end up with comparable chunk
 sizes. Tables are rendered row by row as ``列名: 值`` pairs and every chunk
 repeats the header line, so a single row is still interpretable out of context.
+Fenced code blocks are kept whole when possible, and long rows / code lines are
+split while repeating their column or language context.
 """
 
 from __future__ import annotations
@@ -24,6 +26,7 @@ from .text import join_inline
 from .tokens import count_tokens, trim_to_tokens
 
 _HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
+_FENCE_RE = re.compile(r"^(```+|~~~+)\s*(.*)$")
 _SPLIT_RE = re.compile(r"(?<=[。！？；])|(?<=[.!?])\s+|\n+")
 _MD_LINK_RE = re.compile(r"\[(?:\\.|[^\]\\\n])+\]\(https?://[^\s)]+\)")
 
@@ -57,6 +60,8 @@ class Block:
     table: Table | None
     section: int
     meta: dict[str, Any] = field(default_factory=dict)
+    kind: str = "text"  # text | table | code
+    language: str = ""
 
 
 # --------------------------------------------------------------------------- #
@@ -97,29 +102,51 @@ def _iter_blocks(section: Section, headings: list[str], section_index: int) -> I
             offset=0,
             table=section.table,
             section=section_index,
+            kind="table",
         )
         return
 
     text = section.text or ""
     buffer: list[tuple[str, int, int]] = []
+    lines = text.split("\n")
+    offsets: list[tuple[int, int]] = []
     cursor = 0
-    in_fence = False
-    fence_marker = ""
-    for line in text.split("\n"):
-        start, end = cursor, cursor + len(line)
-        cursor = end + 1
+    for line in lines:
+        offsets.append((cursor, cursor + len(line)))
+        cursor += len(line) + 1
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        start, end = offsets[index]
         stripped = line.strip()
-        if in_fence:
-            if stripped.startswith(fence_marker[0] * len(fence_marker)):
-                in_fence = False
-            buffer.append((line, start, end))
-            continue
-        fence = re.match(r"^(```+|~~~+)", stripped)
+        fence = _FENCE_RE.match(stripped)
         if fence:
-            in_fence = True
-            fence_marker = fence.group(1)
-            buffer.append((line, start, end))
+            yield from _flush_lines(buffer, headings, section.page, section_index)
+            buffer = []
+            marker = fence.group(1)
+            language = fence.group(2).strip()
+            code_lines: list[str] = []
+            index += 1
+            content_start = offsets[index][0] if index < len(lines) else end + 1
+            while index < len(lines):
+                code_line = lines[index]
+                index += 1
+                if code_line.strip().startswith(marker[0] * len(marker)):
+                    break
+                code_lines.append(code_line)
+            if code_lines and any(item.strip() for item in code_lines):
+                yield Block(
+                    heading=" > ".join(headings),
+                    text="\n".join(code_lines),
+                    page=section.page,
+                    offset=content_start,
+                    table=None,
+                    section=section_index,
+                    kind="code",
+                    language=language,
+                )
             continue
+
         match = _HEADING_RE.match(stripped)
         if match:
             yield from _flush_lines(buffer, headings, section.page, section_index)
@@ -128,6 +155,7 @@ def _iter_blocks(section: Section, headings: list[str], section_index: int) -> I
             headings[:] = headings[: level - 1] + [match.group(2).strip()]
         else:
             buffer.append((line, start, end))
+        index += 1
     yield from _flush_lines(buffer, headings, section.page, section_index)
 
 
@@ -214,6 +242,27 @@ def _split_parts(text: str, max_tokens: int, base_offset: int = 0) -> list[Part]
     return parts
 
 
+def _split_table_pair(pair: str, max_tokens: int) -> list[Part]:
+    """Split one ``列名: 值`` pair while repeating the column name."""
+    separator = pair.find(": ")
+    if separator < 0:
+        return _hard_split(pair, max_tokens, None)
+    prefix = pair[: separator + 2]
+    value = pair[separator + 2 :]
+    prefix_tokens = count_tokens(prefix)
+    budget = max_tokens - prefix_tokens
+    if budget < 8:
+        return _hard_split(pair, max_tokens, None)
+    parts: list[Part] = []
+    for piece in _hard_split(value, budget, None):
+        text = prefix + piece.text
+        if count_tokens(text) <= max_tokens:
+            parts.append(Part(text))
+        else:
+            parts.extend(_hard_split(text, max_tokens, None))
+    return parts
+
+
 def _table_parts(table: Table, max_tokens: int) -> list[Part]:
     parts: list[Part] = []
     for row in table.rows:
@@ -230,8 +279,52 @@ def _table_parts(table: Table, max_tokens: int) -> list[Part]:
         line = "；".join(pairs)
         if count_tokens(line) <= max_tokens:
             parts.append(Part(line))
+            continue
+
+        group: list[str] = []
+        group_tokens = 0
+        for pair in pairs:
+            pair_tokens = count_tokens(pair)
+            if pair_tokens <= max_tokens:
+                if group and group_tokens + pair_tokens + 1 > max_tokens:
+                    parts.append(Part("；".join(group)))
+                    group = []
+                    group_tokens = 0
+                group.append(pair)
+                group_tokens += pair_tokens + 1
+                continue
+            if group:
+                parts.append(Part("；".join(group)))
+                group = []
+                group_tokens = 0
+            parts.extend(_split_table_pair(pair, max_tokens))
+        if group:
+            parts.append(Part("；".join(group)))
+    return parts
+
+
+def _code_parts(text: str, max_tokens: int, base_offset: int | None = None) -> list[Part]:
+    """Split code on line boundaries; a single overlong line is hard-split."""
+    if not text.strip():
+        return []
+    if count_tokens(text) <= max_tokens:
+        start = base_offset
+        end = None if start is None else start + len(text)
+        return [Part(text, start, end, True)]
+
+    parts: list[Part] = []
+    cursor = 0
+    for line in text.split("\n"):
+        start, end = cursor, cursor + len(line)
+        cursor = end + 1
+        line_start = None if base_offset is None else base_offset + start
+        line_end = None if base_offset is None else base_offset + end
+        if count_tokens(line) <= max_tokens:
+            parts.append(Part(line, line_start, line_end, True))
         else:
-            parts.extend(_hard_split(line, max_tokens, None))
+            for piece in _hard_split(line, max_tokens, line_start):
+                piece.newline = True
+                parts.append(piece)
     return parts
 
 
@@ -239,8 +332,8 @@ def _join_separator(left: str, right: str) -> str:
     return join_inline(left, right)
 
 
-def _group_text(group: list[Part], table: bool = False) -> str:
-    if table:
+def _group_text(group: list[Part], table: bool = False, code: bool = False) -> str:
+    if table or code:
         return "\n".join(part.text for part in group)
     text = ""
     for part in group:
@@ -284,8 +377,31 @@ def _overlap_tail(text: str, max_tokens: int) -> str:
     return tail
 
 
+def _overlap_tail_lines(text: str, max_tokens: int) -> str:
+    """Line-aligned overlap for code and table chunks."""
+    if not text or max_tokens <= 0:
+        return ""
+    if count_tokens(text) <= max_tokens:
+        return text
+    kept: list[str] = []
+    total = 0
+    for line in reversed(text.split("\n")):
+        tokens = count_tokens(line)
+        if kept and total + tokens + 1 > max_tokens:
+            break
+        if not kept and tokens > max_tokens:
+            return _overlap_tail(line, max_tokens)
+        kept.append(line)
+        total += tokens + 1
+    return "\n".join(reversed(kept)).strip("\n")
+
+
 def _pack_parts(
-    parts: list[Part], budget: int, overlap_tokens: int, table: bool = False
+    parts: list[Part],
+    budget: int,
+    overlap_tokens: int,
+    table: bool = False,
+    code: bool = False,
 ) -> list[list[Part]]:
     """Greedily pack parts into groups no larger than ``budget`` tokens."""
     if not parts:
@@ -309,15 +425,44 @@ def _pack_parts(
         groups.append(current)
         carry: Part | None = None
         if overlap_tokens > 0:
-            tail = _overlap_tail(_group_text(current, table), overlap_tokens)
+            text = _group_text(current, table, code)
+            tail = (
+                _overlap_tail_lines(text, overlap_tokens)
+                if table or code
+                else _overlap_tail(text, overlap_tokens)
+            )
             if tail and count_tokens(tail) + tokens + 1 <= budget:
-                carry = Part(tail)
+                bounds = _group_bounds(current)
+                if bounds:
+                    carry = Part(tail, max(0, bounds[1] - len(tail)), bounds[1])
+                else:
+                    carry = Part(tail)
         current = [carry, part] if carry is not None else [part]
         current_tokens = tokens + (count_tokens(carry.text) + 1 if carry is not None else 0)
 
     if current:
         groups.append(current)
     return groups
+
+
+def _apply_timeline(chunk: Chunk, timeline: list[dict[str, Any]] | None) -> None:
+    if not timeline or chunk.start_offset is None or chunk.end_offset is None:
+        return
+    start, end = chunk.start_offset, chunk.end_offset
+    hits = [item for item in timeline if item["end"] > start and item["start"] < end]
+    if not hits:
+        return
+    first, last = hits[0], hits[-1]
+    chunk.meta["start_time"] = first["start_time"]
+    chunk.meta["end_time"] = last["end_time"]
+    chunk.meta["start_seconds"] = first["start_seconds"]
+    chunk.meta["end_seconds"] = last["end_seconds"]
+
+
+def _normalize_params(child_tokens: int, overlap_tokens: int) -> tuple[int, int]:
+    child = max(48, int(child_tokens))
+    overlap = max(0, min(int(overlap_tokens), child // 3))
+    return child, overlap
 
 
 # --------------------------------------------------------------------------- #
@@ -328,50 +473,102 @@ def chunk_sections(
     child_tokens: int = 320,
     parent_tokens: int = 1400,
     overlap_tokens: int = 48,
+    *,
+    table_child_tokens: int | None = None,
+    table_overlap_tokens: int | None = None,
+    code_child_tokens: int | None = None,
+    code_overlap_tokens: int | None = None,
+    subtitle_child_tokens: int | None = None,
+    subtitle_overlap_tokens: int | None = None,
 ) -> list[Chunk]:
     """Return parents and their children, parents first.
 
     Parents carry ``key``; children carry ``parent_key`` matching it.
+    Per-type sizes default to the global values (table/code overlap defaults to
+    0) and can be overridden independently.
     """
-    child_tokens = max(48, child_tokens)
-    parent_tokens = max(child_tokens * 2, parent_tokens)
-    overlap_tokens = max(0, min(overlap_tokens, child_tokens // 3))
+    default_child, default_overlap = _normalize_params(child_tokens, overlap_tokens)
+    table_child, table_overlap = _normalize_params(
+        table_child_tokens if table_child_tokens is not None else default_child,
+        table_overlap_tokens if table_overlap_tokens is not None else 0,
+    )
+    code_child, code_overlap = _normalize_params(
+        code_child_tokens if code_child_tokens is not None else default_child,
+        code_overlap_tokens if code_overlap_tokens is not None else 0,
+    )
+    subtitle_child, subtitle_overlap = _normalize_params(
+        subtitle_child_tokens if subtitle_child_tokens is not None else default_child,
+        subtitle_overlap_tokens if subtitle_overlap_tokens is not None else default_overlap,
+    )
+    base_parent_tokens = max(default_child * 2, parent_tokens)
 
     chunks: list[Chunk] = []
     headings: list[str] = []
 
     for section_index, section in enumerate(sections):
+        section_meta = section.meta if isinstance(section.meta, dict) else {}
+        timeline = section_meta.get("timeline")
+        is_subtitle = bool(timeline) or section_meta.get("kind") == "subtitle"
+
         for block_index, block in enumerate(_iter_blocks(section, headings, section_index)):
+            is_table = block.table is not None
+            is_code = block.kind == "code"
+            if is_table:
+                active_child, active_overlap = table_child, table_overlap
+            elif is_code:
+                active_child, active_overlap = code_child, code_overlap
+            elif is_subtitle:
+                active_child, active_overlap = subtitle_child, subtitle_overlap
+            else:
+                active_child, active_overlap = default_child, default_overlap
+            active_parent = max(active_child * 2, base_parent_tokens)
+
             prefix = _block_prefix(block)
             prefix_tokens = count_tokens(prefix)
-            parts = (
-                _table_parts(block.table, child_tokens)
-                if block.table is not None
-                else _split_parts(block.text, child_tokens, base_offset=block.offset)
-            )
+            fence_open = f"```{block.language}\n" if is_code else ""
+            fence_close = "\n```" if is_code else ""
+            if is_code:
+                prefix_tokens += count_tokens(fence_open) + count_tokens(fence_close)
+            parts_budget = max(32, active_child - prefix_tokens)
+            if is_table:
+                parts = _table_parts(block.table, parts_budget)
+            elif is_code:
+                parts = _code_parts(block.text, parts_budget, base_offset=block.offset)
+            else:
+                parts = _split_parts(block.text, parts_budget, base_offset=block.offset)
             if not parts:
                 continue
 
             meta: dict[str, Any] = {"section": section_index}
             if block.heading:
                 meta["heading"] = block.heading
-            if block.table is not None and block.table.title:
+            if is_table and block.table is not None and block.table.title:
                 meta["table"] = block.table.title
+            if is_code:
+                meta["code"] = (block.language.split()[0] if block.language else "text") or "text"
 
-            parent_budget = max(child_tokens, parent_tokens - prefix_tokens)
-            is_table = block.table is not None
-            for group_index, group in enumerate(_pack_parts(parts, parent_budget, 0, is_table)):
+            parent_budget = max(active_child, active_parent - prefix_tokens)
+            for group_index, group in enumerate(
+                _pack_parts(parts, parent_budget, 0, is_table, is_code)
+            ):
                 key = f"{section_index}:{block_index}:{group_index}"
-                chunks.append(
-                    _build_chunk(block, prefix, meta, group, "parent", key, None, is_table)
+                parent_chunk = _build_chunk(
+                    block, prefix, fence_open, fence_close, meta, group,
+                    "parent", key, None, is_table, is_code,
                 )
+                _apply_timeline(parent_chunk, timeline)
+                chunks.append(parent_chunk)
 
-                child_budget = max(32, child_tokens - prefix_tokens)
-                child_overlap = 0 if is_table else overlap_tokens
-                for child_group in _pack_parts(group, child_budget, child_overlap, is_table):
-                    chunks.append(
-                        _build_chunk(block, prefix, meta, child_group, "child", None, key, is_table)
+                child_budget = parts_budget
+                for child_group in _pack_parts(
+                    group, child_budget, active_overlap, is_table, is_code
+                ):
+                    child_chunk = _build_chunk(
+                        block, prefix, fence_open, fence_close, meta, child_group,
+                        "child", None, key, is_table, is_code,
                     )
+                    _apply_timeline(child_chunk, timeline)
+                    chunks.append(child_chunk)
 
     return chunks
 
@@ -379,16 +576,22 @@ def chunk_sections(
 def _build_chunk(
     block: Block,
     prefix: str,
+    fence_open: str,
+    fence_close: str,
     meta: dict[str, Any],
     group: list[Part],
     level: str,
     key: str | None,
     parent_key: str | None,
     table: bool,
+    code: bool,
 ) -> Chunk:
     bounds = _group_bounds(group)
+    body = _group_text(group, table, code)
+    if code:
+        body = fence_open + body + fence_close
     return Chunk(
-        text=prefix + _group_text(group, table),
+        text=prefix + body,
         page=block.page,
         meta=dict(meta),
         level=level,

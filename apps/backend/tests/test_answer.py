@@ -5,6 +5,7 @@ import json
 from conftest import SAMPLE, upload
 
 from lamplume.services.answer import (
+    _citations,
     _extract_evidence,
     _format_history,
     _is_refusal,
@@ -178,6 +179,18 @@ def test_source_text_falls_back_to_child_when_context_misses_it():
     text = _source_text(hit)
     assert "灯翎（Lamplume）" in text
     assert len(text) <= 1202
+
+
+def test_source_block_and_citations_include_time_range():
+    hit = _hit("第一段内容。", "第一段内容。第二段内容。")
+    hit["meta"] = {"start_time": "00:00:01.000", "end_time": "00:00:03.000"}
+
+    block = _source_block(1, hit)
+    assert "00:00:01.000–00:00:03.000" in block
+
+    citations = _citations("答案 [1]", [hit])
+    assert citations[0]["start_time"] == "00:00:01.000"
+    assert citations[0]["end_time"] == "00:00:03.000"
 
 
 def test_answer_prompt_and_sources_include_matched_child(monkeypatch):

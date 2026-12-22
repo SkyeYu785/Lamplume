@@ -45,6 +45,7 @@ from .parser_core import (
 from .pdf_text import (
     clean_text,
     detect_boilerplate,
+    guess_text_headings,
     heading_key,
     mark_headings,
     reflow,
@@ -998,7 +999,10 @@ def _parse_pdf_pypdf(path: Path) -> ParsedDocument:
             raw = page.extract_text() or ""
         except Exception:
             raw = ""
-        text = normalize(mark_headings(reflow(clean_text(raw))))
+        cleaned = clean_text(raw)
+        guessed = guess_text_headings(cleaned)
+        flowed = reflow(cleaned, guessed)
+        text = normalize(mark_headings(flowed, guessed))
         had_text_layer = bool(text)
         if not text and ocr_enabled and _ocr_allowed(ocr_limit, ocr_pages + ocr_images):
             ocr_text = _ocr_pdf_page_from_path(

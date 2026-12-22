@@ -150,6 +150,8 @@ export type Citation = {
   page: number | null;
   score: number;
   preview: string;
+  start_time?: string | null;
+  end_time?: string | null;
 };
 
 export type MessageMeta = {

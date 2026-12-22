@@ -369,6 +369,12 @@ python apps/backend/scripts/eval_baseline.py --dataset "E-201离心泵手册 · 
 | `LAMPLUME_CHILD_TOKENS` | `320` | 检索单元（child）目标长度，token |
 | `LAMPLUME_PARENT_TOKENS` | `1400` | 父块（parent）目标长度，token |
 | `LAMPLUME_CHUNK_OVERLAP` | `48` | 相邻 child 的重叠 token 数 |
+| `LAMPLUME_TABLE_CHILD_TOKENS` | 同 `LAMPLUME_CHILD_TOKENS` | 表格 child 目标长度 |
+| `LAMPLUME_TABLE_OVERLAP_TOKENS` | `0` | 表格 child 重叠 token 数 |
+| `LAMPLUME_CODE_CHILD_TOKENS` | 同 `LAMPLUME_CHILD_TOKENS` | 代码块 child 目标长度 |
+| `LAMPLUME_CODE_OVERLAP_TOKENS` | `0` | 代码块 child 重叠 token 数 |
+| `LAMPLUME_SUBTITLE_CHILD_TOKENS` | 同 `LAMPLUME_CHILD_TOKENS` | 字幕/转写 child 目标长度 |
+| `LAMPLUME_SUBTITLE_OVERLAP_TOKENS` | 同 `LAMPLUME_CHUNK_OVERLAP` | 字幕/转写 child 重叠 token 数 |
 | `LAMPLUME_MAX_UPLOAD_MB` | `50` | 单文件大小上限 |
 | `LAMPLUME_RERANK_PROVIDER` | `none` | `none` / `http` / `local` |
 | `LAMPLUME_RERANK_BASE_URL` | `http://127.0.0.1:8082/v1` | rerank 服务地址 |
@@ -411,10 +417,12 @@ python apps/backend/scripts/eval_baseline.py --dataset "E-201离心泵手册 · 
 解析器先还原结构（Markdown 标题、DOCX 段落与表格、XLSX/CSV 表格），再在 **token** 口径下分块（`services/tokens.py`：CJK 1 字 ≈ 1 token，拉丁 4 字符 ≈ 1 token）：
 
 1. **按标题切块**：维护 `A > B` 标题路径，跨段落、跨表格延续；路径作为前缀写进每个分块，既参与召回也作为引用信息；
-2. **表格转行**：每行渲染成 `型号: E-201；压力: 0.8MPa`，表头在**每个分块**重复，单独一行也能读懂；
-3. **两层粒度**：parent 是标题小节 / 整张表（默认 1400 tokens），child 是检索单元（默认 320 tokens，重叠 48）；
-4. **父子回填**：只索引 child；检索命中后 `context` 返回 parent，检索精度和生成上下文两头都要；
-5. **可回溯**：每块带 `page`、标题路径和 `start_offset/end_offset`（相对所在解析段）。
+2. **表格转行**：每行渲染成 `型号: E-201；压力: 0.8MPa`，表头在**每个分块**重复；长行按单元格边界拆分并重复列名，避免键值错位；
+3. **代码块保护**：识别 fenced code，整块优先；超长时按行切分，每块都保留 ``` 语言标识；
+4. **字幕时间戳**：SRT / VTT 解析时把每个 cue 的时间区间写入 `chunk.meta`（`start_time` / `end_time`），支持按时间引用；
+5. **两层粒度**：parent 是标题小节 / 整张表（默认 1400 tokens），child 是检索单元（默认 320 tokens，重叠 48）；表格、代码块、字幕可通过独立环境变量配置窗口与重叠；
+6. **父子回填**：只索引 child；检索命中后 `context` 返回 parent，检索精度和生成上下文两头都要；
+7. **可回溯**：每块带 `page`、标题路径和 `start_offset/end_offset`（相对所在解析段）。
 
 > `LAMPLUME_CHUNK_SIZE` 仍作为 `LAMPLUME_CHILD_TOKENS` 的别名保留，但语义已从「字符」改为「token」。
 

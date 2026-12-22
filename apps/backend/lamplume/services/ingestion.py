@@ -92,6 +92,12 @@ def process_document(doc_id: str) -> None:
             child_tokens=settings.child_tokens,
             parent_tokens=settings.parent_tokens,
             overlap_tokens=settings.overlap_tokens,
+            table_child_tokens=settings.table_child_tokens,
+            table_overlap_tokens=settings.table_overlap_tokens,
+            code_child_tokens=settings.code_child_tokens,
+            code_overlap_tokens=settings.code_overlap_tokens,
+            subtitle_child_tokens=settings.subtitle_child_tokens,
+            subtitle_overlap_tokens=settings.subtitle_overlap_tokens,
         )
         parents = [chunk for chunk in chunks if chunk.level == "parent"]
         children = [chunk for chunk in chunks if chunk.level == "child"]
@@ -470,6 +476,8 @@ def _quality_report(parsed, children) -> dict:
     tables = [section.table for section in parsed.sections if section.table is not None]
 
     warnings: list[str] = []
+    if str(parsed.meta.get("engine") or "") == "pypdf":
+        warnings.append("PDF 使用 pypdf 回退解析，表格与复杂版式未识别，分片质量可能下降")
     if empty_pages:
         suffix = "" if ocr_engine else "（安装 OCR 依赖可自动识别扫描页）"
         warnings.append(f"{empty_pages} 页没有提取到文本，可能是扫描件{suffix}")

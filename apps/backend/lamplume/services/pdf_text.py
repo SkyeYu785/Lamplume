@@ -182,6 +182,32 @@ def strip_boilerplate(text: str, boilerplate: set[str]) -> tuple[str, int]:
     return "\n".join(kept).strip(), removed
 
 
+def guess_text_headings(text: str) -> dict[str, int]:
+    """Best-effort heading detection when font sizes are unavailable.
+
+    Used by the pypdf fallback path: a short standalone line without sentence
+    punctuation followed by a noticeably longer paragraph is treated as a
+    level-1 heading. Numbered headings are handled separately by
+    :func:`mark_headings`.
+    """
+    lines = [line.strip() for line in text.split("\n")]
+    headings: dict[str, int] = {}
+    for index, line in enumerate(lines):
+        if not (2 <= len(line) <= 30):
+            continue
+        if line.endswith(tuple(_SENTENCE_END) + ("，", ",", "、", "：", ":", "；", ";")):
+            continue
+        if _LIST_START_RE.match(line) or _HEADING_RE.match(line):
+            continue
+        if line.count(" ") > 6 or "\t" in line:
+            continue
+        next_line = next((later for later in lines[index + 1 :] if later), "")
+        if not next_line or len(next_line) <= len(line) + 4:
+            continue
+        headings[heading_key(line)] = 1
+    return headings
+
+
 def mark_headings(text: str, headings: dict[str, int] | None = None) -> str:
     """Prefix heading lines with ``#`` so the chunker can use them as boundaries.
 

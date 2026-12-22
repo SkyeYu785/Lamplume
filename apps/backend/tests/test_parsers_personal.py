@@ -431,6 +431,40 @@ def test_srt_and_vtt_drop_timestamps(tmp_path):
     assert "第二句" in parsed_vtt.sections[0].text
 
 
+def test_subtitle_chunks_keep_time_ranges_in_meta(tmp_path):
+    srt = tmp_path / "talk.srt"
+    first_text = "第一段内容" * 7 + "。"
+    second_text = "第二段内容" * 7 + "。"
+    srt.write_text(
+        "1\n"
+        "00:00:01,000 --> 00:00:03,000\n"
+        f"{first_text}\n\n"
+        "2\n"
+        "00:00:04,000 --> 00:00:06,500\n"
+        f"{second_text}\n",
+        encoding="utf-8",
+    )
+    parsed = parse_file(srt)
+    assert parsed.meta["start_time"] == "00:00:01.000"
+    assert parsed.meta["end_time"] == "00:00:06.500"
+    assert parsed.sections[0].meta["kind"] == "subtitle"
+
+    chunks = chunk_sections(
+        parsed.sections,
+        child_tokens=48,
+        parent_tokens=120,
+        subtitle_child_tokens=48,
+        subtitle_overlap_tokens=0,
+    )
+    children = [chunk for chunk in chunks if chunk.level == "child"]
+    first = next(chunk for chunk in children if "第一段内容" in chunk.text and "第二段内容" not in chunk.text)
+    second = next(chunk for chunk in children if "第二段内容" in chunk.text and "第一段内容" not in chunk.text)
+    assert first.meta["start_time"] == "00:00:01.000"
+    assert first.meta["end_time"] == "00:00:03.000"
+    assert second.meta["start_time"] == "00:00:04.000"
+    assert second.meta["end_time"] == "00:00:06.500"
+
+
 def test_csv_sniffs_delimiter_and_tsv_uses_tabs(tmp_path):
     semicolon = tmp_path / "parts.csv"
     semicolon.write_text("型号;压力\nE-201;0.8MPa\n", encoding="utf-8")

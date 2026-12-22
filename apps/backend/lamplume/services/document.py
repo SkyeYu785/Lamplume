@@ -32,6 +32,7 @@ class Section:
     page: int | None = None
     table: Table | None = None
     bbox: tuple[float, float, float, float] | None = None
+    meta: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass

@@ -21,6 +21,7 @@ from lamplume.services import embedding as embedding_service
 from lamplume.services import ingestion, retrieval
 from lamplume.services.embedding import OpenAIEmbedder, get_embedder
 from lamplume.services.llm import LLMUnavailable
+from lamplume.services.parsing import parse_file
 from lamplume.services.vector_store import (
     ChromaVectorStore,
     get_vector_store,
@@ -352,6 +353,49 @@ def test_rebuild_kb_vectors_endpoint_restores_chroma(client, kb, tmp_path):
             "/v1/retrieve", json={"kb_id": kb["id"], "query": "机械密封", "top_k": 3}
         ).json()["hits"]
         assert hits
+
+
+def test_per_type_chunk_settings_are_read_from_env():
+    with env_vars(
+        LAMPLUME_TABLE_CHILD_TOKENS="160",
+        LAMPLUME_TABLE_OVERLAP_TOKENS="12",
+        LAMPLUME_CODE_CHILD_TOKENS="240",
+        LAMPLUME_CODE_OVERLAP_TOKENS="24",
+        LAMPLUME_SUBTITLE_CHILD_TOKENS="200",
+        LAMPLUME_SUBTITLE_OVERLAP_TOKENS="16",
+    ):
+        settings = get_settings()
+        assert settings.table_child_tokens == 160
+        assert settings.table_overlap_tokens == 12
+        assert settings.code_child_tokens == 240
+        assert settings.code_overlap_tokens == 24
+        assert settings.subtitle_child_tokens == 200
+        assert settings.subtitle_overlap_tokens == 16
+
+
+def test_pdf_pypdf_fallback_marks_headings_and_warns(tmp_path):
+    from reportlab.pdfgen import canvas
+
+    path = tmp_path / "manual.pdf"
+    pdf = canvas.Canvas(str(path))
+    pdf.setFont("Helvetica", 16)
+    pdf.drawString(72, 760, "Pump Manual")
+    pdf.setFont("Helvetica", 11)
+    pdf.drawString(
+        72,
+        730,
+        "This is a long paragraph describing the pump maintenance procedure in detail.",
+    )
+    pdf.showPage()
+    pdf.save()
+
+    with env_vars(LAMPLUME_PDF_ENGINE="pypdf"):
+        parsed = parse_file(path)
+        assert parsed.meta["engine"] == "pypdf"
+        text = "\n".join(section.text for section in parsed.sections if section.text)
+        assert "# Pump Manual" in text
+        quality = ingestion._quality_report(parsed, [])
+        assert any("pypdf" in warning for warning in quality["warnings"])
 
 
 def test_rebuild_kb_vectors_keeps_vectors_in_chroma(client, kb):

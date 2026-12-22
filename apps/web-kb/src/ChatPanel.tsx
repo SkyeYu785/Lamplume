@@ -678,6 +678,9 @@ export default function ChatPanel({
                           >
                             [{cite.index}] {cite.doc_name}
                             {cite.page ? ` · 第 ${cite.page} 页` : ''}
+                            {cite.start_time
+                              ? ` · ${cite.start_time}${cite.end_time ? `–${cite.end_time}` : ''}`
+                              : ''}
                             <span className="faint"> {(cite.preview || '').slice(0, 90)}</span>
                           </button>
                         ))}

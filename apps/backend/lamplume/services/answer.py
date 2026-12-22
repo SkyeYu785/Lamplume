@@ -264,13 +264,25 @@ def _source_text(hit: dict[str, Any], limit: int = 1200) -> str:
     return _window_around(context, child, limit)
 
 
+def _time_label(meta: dict[str, Any]) -> str:
+    start = meta.get("start_time")
+    end = meta.get("end_time")
+    if start and end:
+        return f"{start}–{end}"
+    return str(start or "")
+
+
 def _source_block(index: int, hit: dict[str, Any], limit: int = 1200) -> str:
     text = _source_text(hit, limit)
+    meta = hit.get("meta") or {}
     header = f"[{index}] 《{hit['doc_name']}》"
     if hit.get("page"):
         header += f" 第 {hit['page']} 页"
-    if hit.get("meta", {}).get("heading"):
-        header += f" · {hit['meta']['heading']}"
+    time_label = _time_label(meta)
+    if time_label:
+        header += f" · {time_label}"
+    if meta.get("heading"):
+        header += f" · {meta['heading']}"
     return f"{header}\n{text}"
 
 
@@ -281,17 +293,20 @@ def _citations(answer: str, hits: list[dict]) -> list[dict]:
         if not (1 <= position <= len(hits)):
             continue
         hit = hits[position - 1]
-        citations.append(
-            {
-                "index": position,
-                "chunk_id": hit["chunk_id"],
-                "doc_id": hit["doc_id"],
-                "doc_name": hit["doc_name"],
-                "page": hit["page"],
-                "score": round(float(hit["score"]), 6),
-                "preview": snippet(hit["text"], 200),
-            }
-        )
+        meta = hit.get("meta") or {}
+        citation = {
+            "index": position,
+            "chunk_id": hit["chunk_id"],
+            "doc_id": hit["doc_id"],
+            "doc_name": hit["doc_name"],
+            "page": hit["page"],
+            "score": round(float(hit["score"]), 6),
+            "preview": snippet(hit["text"], 200),
+        }
+        if meta.get("start_time"):
+            citation["start_time"] = meta["start_time"]
+            citation["end_time"] = meta.get("end_time")
+        citations.append(citation)
     return citations
 
 

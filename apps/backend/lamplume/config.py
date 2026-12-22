@@ -54,6 +54,12 @@ class Settings:
     child_tokens: int
     parent_tokens: int
     overlap_tokens: int
+    table_child_tokens: int
+    table_overlap_tokens: int
+    code_child_tokens: int
+    code_overlap_tokens: int
+    subtitle_child_tokens: int
+    subtitle_overlap_tokens: int
     max_upload_mb: int
     # reranker
     rerank_provider: str
@@ -135,6 +141,21 @@ def get_settings() -> Settings:
     parent_tokens = max(child_tokens * 2, _int("LAMPLUME_PARENT_TOKENS", 1400))
     overlap_tokens = max(0, min(_int("LAMPLUME_CHUNK_OVERLAP", 48), child_tokens // 3))
 
+    def _typed_child(name: str, fallback: int) -> int:
+        return max(48, _int(name, fallback))
+
+    def _typed_overlap(name: str, fallback: int, child: int) -> int:
+        return max(0, min(_int(name, fallback), child // 3))
+
+    table_child_tokens = _typed_child("LAMPLUME_TABLE_CHILD_TOKENS", child_tokens)
+    table_overlap_tokens = _typed_overlap("LAMPLUME_TABLE_OVERLAP_TOKENS", 0, table_child_tokens)
+    code_child_tokens = _typed_child("LAMPLUME_CODE_CHILD_TOKENS", child_tokens)
+    code_overlap_tokens = _typed_overlap("LAMPLUME_CODE_OVERLAP_TOKENS", 0, code_child_tokens)
+    subtitle_child_tokens = _typed_child("LAMPLUME_SUBTITLE_CHILD_TOKENS", child_tokens)
+    subtitle_overlap_tokens = _typed_overlap(
+        "LAMPLUME_SUBTITLE_OVERLAP_TOKENS", overlap_tokens, subtitle_child_tokens
+    )
+
     settings = Settings(
         data_dir=data_dir,
         db_path=data_dir / "lamplume.db",
@@ -150,6 +171,12 @@ def get_settings() -> Settings:
         child_tokens=child_tokens,
         parent_tokens=parent_tokens,
         overlap_tokens=overlap_tokens,
+        table_child_tokens=table_child_tokens,
+        table_overlap_tokens=table_overlap_tokens,
+        code_child_tokens=code_child_tokens,
+        code_overlap_tokens=code_overlap_tokens,
+        subtitle_child_tokens=subtitle_child_tokens,
+        subtitle_overlap_tokens=subtitle_overlap_tokens,
         max_upload_mb=max(1, _int("LAMPLUME_MAX_UPLOAD_MB", 50)),
         rerank_provider=_str("LAMPLUME_RERANK_PROVIDER", "none").lower(),
         rerank_model=_str("LAMPLUME_RERANK_MODEL", "BAAI/bge-reranker-v2-m3"),
