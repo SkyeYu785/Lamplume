@@ -8,6 +8,18 @@ export type Config = {
   vector_store: string;
 };
 
+export type DocumentFormat = {
+  name: string;
+  extensions: string[];
+  description: string;
+};
+
+export type OcrInfo = {
+  available: boolean;
+  engine: string;
+  hint: string;
+};
+
 export type Health = {
   status: string;
   version: string;
@@ -21,6 +33,8 @@ export type Health = {
   };
   llm: { configured: boolean; model: string; base_url?: string };
   max_upload_mb: number;
+  formats?: DocumentFormat[];
+  ocr?: OcrInfo;
 };
 
 export type KnowledgeBase = {
@@ -39,11 +53,21 @@ export type KnowledgeBase = {
 
 export type DocumentQuality = {
   engine?: string;
+  format?: string;
+  title?: string;
   pages?: number | null;
   tables?: number;
   table_rows?: number;
   empty_pages?: number;
   bad_chars?: number;
+  ocr_pages?: number;
+  ocr_images?: number;
+  ocr_engine?: string;
+  boilerplate_lines?: number;
+  table_continuations?: number;
+  sheets?: number | null;
+  chapters?: number | null;
+  blocks?: number;
   warnings?: string[];
   chunks?: number;
   tokens?: number;

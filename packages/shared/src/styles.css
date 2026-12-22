@@ -814,6 +814,52 @@ table.table {
   font-size: 11.5px;
 }
 
+.parse-meta {
+  display: grid;
+  grid-template-columns: 110px minmax(0, 1fr);
+  gap: 8px 14px;
+  margin: 0;
+  font-size: 12.5px;
+}
+
+.parse-meta dt {
+  color: var(--faint);
+}
+
+.parse-meta dd {
+  margin: 0;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.parse-warnings,
+.parse-error {
+  margin-top: 14px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  font-size: 12.5px;
+}
+
+.parse-warnings {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.parse-error {
+  background: var(--err-soft);
+  color: var(--err);
+}
+
+.parse-warnings ul {
+  margin: 6px 0 0;
+  padding-left: 18px;
+}
+
+.parse-error div {
+  margin-top: 4px;
+  overflow-wrap: anywhere;
+}
+
 /* ------------------------------------------------------------------- inputs */
 .field {
   display: flex;

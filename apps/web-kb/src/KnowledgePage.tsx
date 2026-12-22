@@ -28,8 +28,12 @@ import {
   useConfirm,
   useToast,
 } from '@shared/ui';
-
-const SUPPORTED = '.pdf,.docx,.xlsx,.pptx,.csv,.md,.markdown,.txt,.html,.htm,.eml';
+import {
+  ParseDetailsModal,
+  acceptFromHealth,
+  formatHint,
+  qualitySummary,
+} from '@shared/parse';
 
 type DocStatusFilter = 'all' | 'ready' | 'busy' | 'failed';
 
@@ -327,6 +331,7 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
     loading: boolean;
     focusId: string | null;
   } | null>(null);
+  const [detailDoc, setDetailDoc] = useState<DocumentOut | null>(null);
   const [docQuery, setDocQuery] = useState('');
   const [docStatus, setDocStatus] = useState<DocStatusFilter>('all');
   const [selectedDocIds, setSelectedDocIds] = useState<Set<string>>(() => new Set());
@@ -1103,7 +1108,7 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                       type="file"
                       multiple
                       hidden
-                      accept={SUPPORTED}
+                      accept={acceptFromHealth(health)}
                       onChange={(event) => {
                         const files = event.target.files ? [...event.target.files] : [];
                         event.target.value = '';
@@ -1116,7 +1121,8 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                         {uploading ? '正在上传…' : '拖拽文档到此处，或点击选择'}
                       </div>
                       <div className="dz-hint">
-                        支持 PDF / DOCX / XLSX / PPTX / CSV / MD / TXT / HTML / EML · 单文件 ≤{' '}
+                        {formatHint(health)}
+                        {health?.ocr?.available ? ' · OCR 已启用' : ''} · 单文件 ≤{' '}
                         {health?.max_upload_mb ?? 50}MB
                       </div>
                     </div>
@@ -1289,6 +1295,7 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                             filteredDocs.map((doc) => {
                               const ext = (doc.ext || '').replace('.', '').toUpperCase() || 'FILE';
                               const warnings = docWarnings(doc);
+                              const summary = qualitySummary(doc.quality);
                               const selected = selectedDocIds.has(doc.id);
                               return (
                                 <tr
@@ -1316,6 +1323,19 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                                       <span className="file-ext">{ext}</span>
                                       <div style={{ minWidth: 0 }}>
                                         <div className="name">{doc.name}</div>
+                                        {summary || doc.status === 'ready' ? (
+                                          <div className="doc-quality">
+                                            {summary}
+                                            {summary ? ' · ' : ''}
+                                            <button
+                                              type="button"
+                                              className="link-btn"
+                                              onClick={() => setDetailDoc(doc)}
+                                            >
+                                              解析详情
+                                            </button>
+                                          </div>
+                                        ) : null}
                                         {warnings.length ? (
                                           <div className="warn-text">{warnings.join('；')}</div>
                                         ) : null}
@@ -1409,6 +1429,9 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
           onPage={(offset) => void openChunks(chunkModal.doc, offset, chunkModal.focusId)}
         />
       ) : null}
+      {detailDoc ? (
+        <ParseDetailsModal doc={detailDoc} onClose={() => setDetailDoc(null)} />
+      ) : null}
       {docMenu
         ? createPortal(
             <div
@@ -1416,6 +1439,18 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
               role="menu"
               style={{ position: 'fixed', top: docMenu.top, right: docMenu.right }}
             >
+              <button
+                type="button"
+                role="menuitem"
+                className="more-item"
+                onClick={() => {
+                  const target = docMenu.doc;
+                  setDocMenu(null);
+                  setDetailDoc(target);
+                }}
+              >
+                解析详情
+              </button>
               <button
                 type="button"
                 role="menuitem"

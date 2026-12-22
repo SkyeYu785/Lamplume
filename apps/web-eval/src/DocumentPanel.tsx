@@ -9,8 +9,12 @@ import {
   useConfirm,
   useToast,
 } from '@shared/ui';
-
-const SUPPORTED = '.pdf,.docx,.xlsx,.pptx,.csv,.md,.markdown,.txt,.html,.htm,.eml';
+import {
+  ParseDetailsModal,
+  acceptFromHealth,
+  formatHint,
+  qualitySummary,
+} from '@shared/parse';
 
 type StepState = 'done' | 'active' | 'error' | 'idle';
 
@@ -37,15 +41,8 @@ function evalStep(doc: DocumentOut): StepState {
 }
 
 function renderQuality(doc: DocumentOut): string {
-  const bits: string[] = [];
-  const quality = doc.quality || {};
-  if (quality.engine) bits.push(quality.engine);
-  if (quality.pages) bits.push(`${quality.pages} 页`);
-  if (quality.tables) bits.push(`${quality.tables} 表`);
-  if (typeof quality.empty_pages === 'number' && quality.empty_pages) {
-    bits.push(`空页 ${quality.empty_pages}`);
-  }
-  return bits.length ? `解析：${bits.join(' · ')}` : '';
+  const summary = qualitySummary(doc.quality);
+  return summary ? `解析：${summary}` : '';
 }
 
 function DocProgress({ doc, hasLlm }: { doc: DocumentOut; hasLlm: boolean }) {
@@ -199,6 +196,7 @@ export default function DocumentPanel({
     page: ChunkPage | null;
     loading: boolean;
   } | null>(null);
+  const [detailDoc, setDetailDoc] = useState<DocumentOut | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const kbIdRef = useRef(kb.id);
 
@@ -449,7 +447,7 @@ export default function DocumentPanel({
           type="file"
           multiple
           hidden
-          accept={SUPPORTED}
+          accept={acceptFromHealth(health)}
           onChange={(event) => {
             const files = event.target.files ? [...event.target.files] : [];
             event.target.value = '';
@@ -460,7 +458,8 @@ export default function DocumentPanel({
         <div className="dz-copy">
           <div className="dz-title">{uploading ? '正在上传…' : '拖拽文档到此处，或点击选择'}</div>
           <div className="dz-hint">
-            支持 PDF / DOCX / XLSX / PPTX / CSV / MD / TXT / HTML / EML · 单文件 ≤{' '}
+            {formatHint(health)}
+            {health?.ocr?.available ? ' · OCR 已启用' : ''} · 单文件 ≤{' '}
             {health?.max_upload_mb ?? 50}MB
           </div>
         </div>
@@ -508,7 +507,19 @@ export default function DocumentPanel({
                         <span className="file-ext">{ext}</span>
                         <div style={{ minWidth: 0 }}>
                           <div className="name">{doc.name}</div>
-                          {qualityLine ? <div className="doc-quality">{qualityLine}</div> : null}
+                          {qualityLine || doc.status === 'ready' ? (
+                            <div className="doc-quality">
+                              {qualityLine}
+                              {qualityLine ? ' · ' : ''}
+                              <button
+                                type="button"
+                                className="link-btn"
+                                onClick={() => setDetailDoc(doc)}
+                              >
+                                解析详情
+                              </button>
+                            </div>
+                          ) : null}
                           {warnings.length ? (
                             <div className="warn-text">{warnings.join('；')}</div>
                           ) : null}
@@ -580,6 +591,9 @@ export default function DocumentPanel({
           onClose={() => setChunkModal(null)}
           onPage={(offset) => void openChunks(chunkModal.doc, offset)}
         />
+      ) : null}
+      {detailDoc ? (
+        <ParseDetailsModal doc={detailDoc} onClose={() => setDetailDoc(null)} />
       ) : null}
       {dialog}
     </div>

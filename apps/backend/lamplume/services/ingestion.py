@@ -604,23 +604,48 @@ def _quality_report(parsed, children) -> dict:
     text = "\n".join(section.text for section in parsed.sections if section.text)
     bad_chars = sum(1 for char in text if char == "\ufffd")
     empty_pages = int(parsed.meta.get("empty_pages") or 0)
+    ocr_pages = int(parsed.meta.get("ocr_pages") or 0)
+    ocr_images = int(parsed.meta.get("ocr_images") or 0)
+    images_without_ocr = int(parsed.meta.get("images_without_ocr") or 0)
+    ocr_engine = str(parsed.meta.get("ocr_engine") or "")
     tables = [section.table for section in parsed.sections if section.table is not None]
 
     warnings: list[str] = []
     if empty_pages:
-        warnings.append(f"{empty_pages} 页没有提取到文本")
+        suffix = "" if ocr_engine else "（安装 OCR 依赖可自动识别扫描页）"
+        warnings.append(f"{empty_pages} 页没有提取到文本，可能是扫描件{suffix}")
+    if ocr_pages:
+        engine = f"（{ocr_engine}）" if ocr_engine else ""
+        warnings.append(f"{ocr_pages} 页通过 OCR 识别{engine}")
+    if ocr_images:
+        engine = f"（{ocr_engine}）" if ocr_engine else ""
+        warnings.append(f"{ocr_images} 张嵌入图片通过 OCR 识别{engine}")
+    if images_without_ocr:
+        suffix = (
+            "（已达到 OCR 上限）"
+            if ocr_engine
+            else "（启用 OCR 后可识别图片中的文字）"
+        )
+        warnings.append(f"{images_without_ocr} 张嵌入图片未识别文字{suffix}")
     if bad_chars:
         warnings.append(f"{bad_chars} 个字符无法识别")
 
     return {
         "engine": parsed.meta.get("engine", "unknown"),
+        "format": parsed.meta.get("format") or parsed.meta.get("engine", "unknown"),
         "pages": parsed.meta.get("pages"),
         "tables": len(tables),
         "table_rows": sum(len(table.rows) for table in tables),
         "empty_pages": empty_pages,
         "bad_chars": bad_chars,
+        "ocr_pages": ocr_pages,
+        "ocr_images": ocr_images,
+        "ocr_engine": ocr_engine,
         "boilerplate_lines": int(parsed.meta.get("boilerplate_lines") or 0),
         "table_continuations": int(parsed.meta.get("table_continuations") or 0),
+        "sheets": parsed.meta.get("sheets"),
+        "chapters": parsed.meta.get("chapters"),
+        "title": parsed.meta.get("title") or "",
         "blocks": len(parsed.blocks),
         "chunks": len(children),
         "tokens": sum(count_tokens(chunk.text) for chunk in children),
