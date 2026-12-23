@@ -1778,7 +1778,10 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                         <button
                           type="button"
                           className="link-btn"
-                          onClick={() => setDocStatus('failed')}
+                          onClick={() => {
+                            setDocStatus('failed');
+                            setDocPage(1);
+                          }}
                         >
                           只看失败
                         </button>
