@@ -5,14 +5,18 @@ from __future__ import annotations
 import hashlib
 import html
 import io
+import ipaddress
 import logging
 import os
 import re
 import shutil
+import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import uuid
+from collections.abc import Mapping
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import urljoin, urlparse
@@ -28,6 +32,96 @@ from .parsing import SUPPORTED_EXTENSIONS, detect_extension_from_bytes
 logger = logging.getLogger(__name__)
 
 _TITLE_RE = re.compile(rb"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
+_MAX_REDIRECTS = 5
+
+
+def _is_public_ip(address: str) -> bool:
+    try:
+        ip = ipaddress.ip_address(address)
+    except ValueError:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return not (
+        ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_multicast
+        or ip.is_reserved
+        or ip.is_unspecified
+    )
+
+
+def _resolve_host_addresses(host: str, port: int) -> list[str]:
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except socket.gaierror as exc:
+        raise ValueError(f"无法解析主机名：{host}") from exc
+    return [str(info[4][0]) for info in infos]
+
+
+def _validate_public_url(url: str) -> str:
+    parsed = urlparse(url.strip())
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise ValueError("请输入有效的 http/https 网页地址")
+    host = (parsed.hostname or "").strip()
+    if not host:
+        raise ValueError("请输入有效的 http/https 网页地址")
+    try:
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    except ValueError as exc:
+        raise ValueError("请输入有效的 http/https 网页地址") from exc
+    try:
+        literal = ipaddress.ip_address(host)
+        addresses = [str(literal)]
+    except ValueError:
+        addresses = _resolve_host_addresses(host, port)
+    if not addresses:
+        raise ValueError(f"无法解析主机名：{host}")
+    for address in addresses:
+        if not _is_public_ip(address):
+            raise ValueError("出于安全考虑，不允许访问本机、内网或保留地址")
+    return parsed.geturl()
+
+
+def _download_limited(
+    client,
+    url: str,
+    max_bytes: int,
+    *,
+    label: str = "网页内容",
+) -> tuple[bytes, Mapping[str, str], str]:
+    """Download with SSRF validation, redirect checks and a streaming size cap."""
+    current = _validate_public_url(url)
+    limit_mb = max(1, max_bytes // (1024 * 1024))
+    for _ in range(_MAX_REDIRECTS + 1):
+        with client.stream("GET", current) as response:
+            status = getattr(response, "status_code", 200)
+            headers = response.headers or {}
+            if status in {301, 302, 303, 307, 308}:
+                location = headers.get("location")
+                if not location:
+                    raise ValueError("网页重定向缺少目标地址")
+                current = _validate_public_url(urljoin(current, location))
+                continue
+            response.raise_for_status()
+            content_length = headers.get("content-length")
+            if content_length:
+                try:
+                    declared = int(content_length)
+                except (TypeError, ValueError):
+                    declared = 0
+                if declared > max_bytes:
+                    raise ValueError(f"{label}超过大小限制（{limit_mb}MB）")
+            chunks: list[bytes] = []
+            total = 0
+            for chunk in response.iter_bytes():
+                total += len(chunk)
+                if total > max_bytes:
+                    raise ValueError(f"{label}超过大小限制（{limit_mb}MB）")
+                chunks.append(chunk)
+            return b"".join(chunks), headers, current
+    raise ValueError("网页重定向次数过多")
 
 
 def source_payload(row: dict, document_count: int | None = None) -> dict:
@@ -346,7 +440,7 @@ def _enrich_html_with_ocr(data: bytes, base_url: str, settings) -> bytes:
     replacements: list[tuple[str, str]] = []
     seen: set[str] = set()
     with httpx.Client(
-        follow_redirects=True,
+        follow_redirects=False,
         timeout=10.0,
         headers={"User-Agent": "Lamplume/1.0"},
     ) as client:
@@ -359,14 +453,14 @@ def _enrich_html_with_ocr(data: bytes, base_url: str, settings) -> bytes:
                 continue
             seen.add(image_url)
             try:
-                response = client.get(image_url)
-                response.raise_for_status()
-                content = response.content or b""
-                content_type = (response.headers.get("content-type") or "").lower()
+                content, headers, _ = _download_limited(
+                    client, image_url, _MAX_OCR_IMAGE_BYTES, label="图片"
+                )
+                content_type = (headers.get("content-type") or "").lower()
             except Exception as exc:  # noqa: BLE001 - best-effort image enrichment
                 logger.info("skip OCR for %s: %s", image_url, exc)
                 continue
-            if not content or len(content) > _MAX_OCR_IMAGE_BYTES:
+            if not content:
                 continue
             if content_type and not content_type.startswith("image/"):
                 continue
@@ -451,21 +545,34 @@ def _render_with_headless_browser(url: str, timeout: float = 30.0) -> bytes | No
     browser = _find_headless_browser()
     if not browser:
         return None
+    try:
+        _validate_public_url(url)
+    except ValueError:
+        return None
     with tempfile.TemporaryDirectory(prefix="lamplume-render-") as profile:
         command = [
             browser,
             "--headless=new",
             "--disable-gpu",
-            "--no-sandbox",
             "--no-first-run",
             "--no-default-browser-check",
             "--disable-extensions",
             "--disable-background-networking",
-            f"--user-data-dir={profile}",
-            "--virtual-time-budget=5000",
-            "--dump-dom",
-            url,
         ]
+        if (
+            sys.platform.startswith("linux")
+            and hasattr(os, "geteuid")
+            and os.geteuid() == 0
+        ):
+            command.append("--no-sandbox")
+        command.extend(
+            [
+                f"--user-data-dir={profile}",
+                "--virtual-time-budget=5000",
+                "--dump-dom",
+                url,
+            ]
+        )
         try:
             result = subprocess.run(command, capture_output=True, timeout=timeout)
         except (OSError, subprocess.TimeoutExpired) as exc:
@@ -500,28 +607,22 @@ def import_url(kb_id: str, url: str, name: str = "") -> dict:
     if parsed.scheme not in {"http", "https"} or not parsed.netloc:
         raise ValueError("请输入有效的 http/https 网页地址")
 
-    import httpx
-
     settings = get_settings()
     max_bytes = settings.max_upload_mb * 1024 * 1024
     try:
         with httpx.Client(
-            follow_redirects=True,
+            follow_redirects=False,
             timeout=20.0,
             headers={"User-Agent": "Lamplume/1.0"},
         ) as client:
-            response = client.get(parsed.geturl())
-            response.raise_for_status()
+            data, headers, final_url = _download_limited(client, url, max_bytes)
     except httpx.HTTPError as exc:
         raise ValueError(f"网页抓取失败：{exc}") from exc
 
-    data = response.content or b""
     if not data:
         raise ValueError("网页内容为空")
-    if len(data) > max_bytes:
-        raise ValueError(f"网页内容超过大小限制（{settings.max_upload_mb}MB）")
 
-    content_type = (response.headers.get("content-type") or "").split(";")[0].strip().lower()
+    content_type = (headers.get("content-type") or "").split(";")[0].strip().lower()
     filename = Path(parsed.path).name or "webpage"
     ext = detect_extension_from_bytes(filename, data)
     if ext not in SUPPORTED_EXTENSIONS:
@@ -537,7 +638,6 @@ def import_url(kb_id: str, url: str, name: str = "") -> dict:
         raise ValueError(f"无法识别网页内容类型（{content_type or '未知'}）")
 
     if ext in {".html", ".htm"}:
-        final_url = str(getattr(response, "url", None) or parsed.geturl())
         if b"<script" in data.lower() and _static_html_text_length(data) < _MIN_STATIC_HTML_CHARS:
             rendered = _render_with_headless_browser(final_url)
             if rendered and _static_html_text_length(rendered) > _MIN_STATIC_HTML_CHARS:

@@ -6,9 +6,11 @@ from pathlib import Path
 
 import httpx
 import numpy as np
+import pytest
 
 from lamplume import db
 from lamplume.services import ingestion, parsing
+from lamplume.services import sources as sources_service
 from lamplume.services.embedding import OpenAIEmbedder
 from lamplume.services.parser_core import PARSER_VERSION, parse_file
 
@@ -264,11 +266,21 @@ def test_url_import_creates_document(client, kb, monkeypatch):
     html = "<html><head><title>网页标题</title></head><body><nav>导航</nav><main><h1>正文</h1><p>网页里的重要信息是蓝色。</p></main></body></html>"
 
     class FakeResponse:
+        status_code = 200
         content = html.encode("utf-8")
         headers = {"content-type": "text/html; charset=utf-8"}
 
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
         def raise_for_status(self) -> None:
             return None
+
+        def iter_bytes(self):
+            yield self.content
 
     class FakeClient:
         def __init__(self, *args, **kwargs) -> None:
@@ -280,10 +292,14 @@ def test_url_import_creates_document(client, kb, monkeypatch):
         def __exit__(self, *args):
             return False
 
-        def get(self, url):
+        def stream(self, method, url):
             return FakeResponse()
 
     monkeypatch.setattr("httpx.Client", FakeClient)
+    monkeypatch.setattr(
+        "lamplume.services.sources._resolve_host_addresses",
+        lambda host, port: ["93.184.216.34"],
+    )
     response = client.post(
         f"/v1/knowledge-bases/{kb['id']}/import-url",
         json={"url": "https://example.com/article"},
@@ -303,6 +319,56 @@ def test_url_import_creates_document(client, kb, monkeypatch):
         json={"url": "file:///etc/passwd"},
     )
     assert invalid.status_code == 400
+
+    private = client.post(
+        f"/v1/knowledge-bases/{kb['id']}/import-url",
+        json={"url": "http://127.0.0.1:8080/secret"},
+    )
+    assert private.status_code == 400
+    assert "不允许访问" in private.json()["detail"]
+
+
+def test_download_limited_blocks_oversized_responses(monkeypatch):
+    class FakeResponse:
+        def __init__(self, *, content_length: str | None = None) -> None:
+            self.status_code = 200
+            self.headers = {"content-type": "image/png"}
+            if content_length is not None:
+                self.headers["content-length"] = content_length
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def raise_for_status(self) -> None:
+            return None
+
+        def iter_bytes(self):
+            yield b"1234567890"
+
+    class FakeClient:
+        def __init__(self, response):
+            self.response = response
+
+        def stream(self, method, url):
+            return self.response
+
+    with pytest.raises(ValueError, match="不允许访问"):
+        sources_service._validate_public_url("http://127.0.0.1:8080/secret")
+
+    monkeypatch.setattr(sources_service, "_validate_public_url", lambda url: url)
+
+    with pytest.raises(ValueError, match="超过大小限制"):
+        sources_service._download_limited(
+            FakeClient(FakeResponse(content_length="100")), "https://example.com/a", 5
+        )
+
+    with pytest.raises(ValueError, match="超过大小限制"):
+        sources_service._download_limited(
+            FakeClient(FakeResponse()), "https://example.com/a", 5
+        )
 
 
 def test_knowledge_base_export_and_import(client, kb):
