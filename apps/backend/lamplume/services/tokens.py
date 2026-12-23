@@ -5,7 +5,9 @@ models) and OpenAI-style tokenizers. For chunk sizing we only need a stable,
 cheap estimate, so the default counter is a heuristic calibrated on the two:
 
 * every CJK character (including full-width punctuation) counts as 1 token,
-* every 4 latin/digit characters count as 1 token,
+* every 3 latin/digit characters count as 1 token,
+* every other symbol (paths, backslashes, punctuation, operators) counts as 1
+  token, because BERT-style tokenizers rarely merge them,
 * whitespace is free.
 
 If ``tiktoken`` is installed and ``LAMPLUME_TOKENIZER=tiktoken`` is set, the
@@ -25,13 +27,19 @@ _CJK = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af\u3000-
 def _heuristic_count(text: str) -> int:
     if not text:
         return 0
-    cjk = len(_CJK.findall(text))
+    cjk = 0
     latin = 0
+    symbols = 0
     for char in text:
-        if char.isspace() or _CJK.match(char):
+        if char.isspace():
             continue
-        latin += 1
-    return cjk + math.ceil(latin / 4)
+        if _CJK.match(char):
+            cjk += 1
+        elif char.isalnum():
+            latin += 1
+        else:
+            symbols += 1
+    return cjk + symbols + math.ceil(latin / 3)
 
 
 @lru_cache(maxsize=1)

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import re
 import time
 from collections import Counter
 from functools import lru_cache
@@ -143,6 +144,63 @@ class SentenceTransformerEmbedder(EmbeddingProvider):
         return np.asarray(matrix, dtype=np.float32)
 
 
+class _InputTooLargeError(RuntimeError):
+    """The embedding server rejected an input for exceeding its batch/context size."""
+
+
+def _response_error_detail(response) -> str:
+    """Best-effort extraction of an error message from an HTTP error response."""
+    try:
+        text = response.text
+    except Exception:  # noqa: BLE001 - test doubles may not expose text
+        return ""
+    if not text:
+        return ""
+    detail = text.strip()
+    try:
+        payload = response.json()
+    except Exception:  # noqa: BLE001 - non-JSON body
+        return detail[:500]
+    if isinstance(payload, dict):
+        error = payload.get("error")
+        if isinstance(error, str):
+            detail = error
+        elif isinstance(error, dict) and isinstance(error.get("message"), str):
+            detail = error["message"]
+        elif isinstance(payload.get("detail"), str):
+            detail = payload["detail"]
+    return str(detail).strip()[:500]
+
+
+_TOO_LARGE_PATTERN = re.compile(
+    r"too large"
+    r"|too many tokens"
+    r"|batch size"
+    r"|maximum context"
+    r"|context (?:length|size)"
+    r"|input (?:length|is too long)"
+    r"|exceed\w*\s+(?:the\s+)?(?:max\w*\s+)?(?:token|context|batch|input|size|limit)"
+)
+
+
+def _is_input_too_large(response, detail: str) -> bool:
+    if response.status_code not in {400, 413, 422, 500}:
+        return False
+    return bool(_TOO_LARGE_PATTERN.search(detail.lower()))
+
+
+def _split_text_half(text: str) -> tuple[str, str]:
+    """Split an over-long input near the middle, preferring a natural boundary."""
+    middle = len(text) // 2
+    for boundary in ("\n", " ", "\t"):
+        index = text.rfind(boundary, max(1, middle // 2), middle + middle // 2)
+        if index > 0:
+            left, right = text[: index + 1], text[index + 1 :]
+            if left.strip() and right.strip():
+                return left, right
+    return text[:middle], text[middle:]
+
+
 class OpenAIEmbedder(EmbeddingProvider):
     name = "openai"
 
@@ -176,8 +234,16 @@ class OpenAIEmbedder(EmbeddingProvider):
                 return response
             except httpx.HTTPStatusError as exc:
                 status = exc.response.status_code
+                detail = _response_error_detail(exc.response)
+                if _is_input_too_large(exc.response, detail):
+                    # Retrying or shrinking the batch cannot help a single
+                    # over-long input; let the caller split it instead.
+                    raise _InputTooLargeError(detail or f"HTTP {status}") from exc
                 if status not in {429, 500, 502, 503, 504} or attempt == attempts - 1:
-                    raise
+                    message = f"embedding 请求失败（HTTP {status}）"
+                    if detail:
+                        message += f"：{detail}"
+                    raise RuntimeError(message) from exc
                 retry_after = exc.response.headers.get("Retry-After") if exc.response.headers else None
                 try:
                     wait = float(retry_after) if retry_after else 0.5 * (2**attempt)
@@ -189,6 +255,38 @@ class OpenAIEmbedder(EmbeddingProvider):
                     raise
                 time.sleep(0.5 * (2**attempt))
         raise RuntimeError("embedding 请求重试后仍失败")
+
+    def _embed_batch(
+        self, client, url: str, headers: dict, batch: list[str]
+    ) -> list[list[float]]:
+        """Embed one batch, shrinking it when the server rejects the input size."""
+        try:
+            payload = self._post_batch(client, url, headers, batch).json()
+        except _InputTooLargeError as exc:
+            if len(batch) > 1:
+                middle = len(batch) // 2
+                return self._embed_batch(client, url, headers, batch[:middle]) + self._embed_batch(
+                    client, url, headers, batch[middle:]
+                )
+            text = batch[0]
+            if len(text) <= 1:
+                raise RuntimeError(f"embedding 输入超过服务端限制且无法拆分：{exc}") from exc
+            left, right = _split_text_half(text)
+            left_vector = self._embed_batch(client, url, headers, [left])[0]
+            right_vector = self._embed_batch(client, url, headers, [right])[0]
+            # Both halves describe the same chunk; pool them into one vector.
+            return [[(a + b) / 2 for a, b in zip(left_vector, right_vector)]]
+
+        data = sorted(payload.get("data") or [], key=lambda item: item.get("index", 0))
+        if len(data) != len(batch):
+            raise RuntimeError(f"embedding 返回数量不一致：期望 {len(batch)}，实际 {len(data)}")
+        vectors: list[list[float]] = []
+        for item in data:
+            vector = item.get("embedding") if isinstance(item, dict) else None
+            if not isinstance(vector, list) or not vector:
+                raise RuntimeError("embedding 返回了无效的向量")
+            vectors.append(vector)
+        return vectors
 
     def _request(
         self,
@@ -206,18 +304,7 @@ class OpenAIEmbedder(EmbeddingProvider):
         with httpx.Client(timeout=120.0) as client:
             for start in range(0, len(texts), batch_size):
                 batch = texts[start : start + batch_size]
-                response = self._post_batch(client, url, headers, batch)
-                payload = response.json()
-                data = sorted(payload.get("data") or [], key=lambda item: item.get("index", 0))
-                if len(data) != len(batch):
-                    raise RuntimeError(
-                        f"embedding 返回数量不一致：期望 {len(batch)}，实际 {len(data)}"
-                    )
-                for item in data:
-                    vector = item.get("embedding") if isinstance(item, dict) else None
-                    if not isinstance(vector, list) or not vector:
-                        raise RuntimeError("embedding 返回了无效的向量")
-                    vectors.append(vector)
+                vectors.extend(self._embed_batch(client, url, headers, batch))
                 if on_progress:
                     on_progress(min(start + batch_size, len(texts)), len(texts))
         matrix = np.asarray(vectors, dtype=np.float32)

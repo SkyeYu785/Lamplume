@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import httpx
+import numpy as np
 
 from lamplume import db
 from lamplume.services import ingestion, parsing
@@ -156,6 +157,63 @@ def test_openai_embedder_retries_and_reports_progress(monkeypatch):
     assert len(attempts) == 2
     assert matrix.shape == (1, 2)
     assert progress == [(1, 1)]
+
+
+def test_openai_embedder_splits_inputs_rejected_as_too_large(monkeypatch):
+    received: list[list[str]] = []
+
+    class FakeResponse:
+        def __init__(self, batch: list[str], rejected: bool) -> None:
+            self.batch = batch
+            self.rejected = rejected
+
+        def raise_for_status(self) -> None:
+            if self.rejected:
+                request = httpx.Request("POST", "http://example.test/v1/embeddings")
+                response = httpx.Response(
+                    500,
+                    request=request,
+                    json={
+                        "error": {
+                            "code": 500,
+                            "message": "input (516 tokens) is too large to process. "
+                            "increase the physical batch size (current batch size: 512)",
+                        }
+                    },
+                )
+                raise httpx.HTTPStatusError("server error", request=request, response=response)
+
+        def json(self) -> dict:
+            return {
+                "data": [
+                    {"index": index, "embedding": [1.0, 0.0]}
+                    for index in range(len(self.batch))
+                ]
+            }
+
+    class FakeClient:
+        def __init__(self, timeout=None) -> None:
+            self.timeout = timeout
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def post(self, url, headers=None, json=None):
+            batch = json["input"]
+            received.append(batch)
+            return FakeResponse(batch, rejected=any(len(text) > 10 for text in batch))
+
+    monkeypatch.setattr("httpx.Client", FakeClient)
+    embedder = OpenAIEmbedder("demo", "http://example.test/v1", "")
+    matrix = embedder.embed_documents(["short", "x" * 30, "ok"])
+
+    assert matrix.shape == (3, 2)
+    assert np.allclose(np.linalg.norm(matrix, axis=1), [1.0, 1.0, 1.0])
+    # The rejected batch is split until every request is accepted.
+    assert any(len(batch) == 1 and len(batch[0]) <= 10 for batch in received)
 
 
 def test_folder_source_sync_add_update_remove(client, kb, tmp_path: Path):
