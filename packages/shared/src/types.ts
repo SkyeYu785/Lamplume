@@ -109,6 +109,7 @@ export type ChunkItem = {
   tokens: number;
   level: string;
   excluded?: boolean;
+  meta?: Record<string, unknown>;
   start_offset: number | null;
   end_offset: number | null;
 };
@@ -194,14 +195,26 @@ export type Citation = {
   page: number | null;
   score: number;
   preview: string;
+  meta?: Record<string, unknown>;
   start_time?: string | null;
   end_time?: string | null;
+};
+
+export type NearbySource = {
+  index?: number;
+  chunk_id: string;
+  doc_id?: string;
+  doc_name: string;
+  page?: number | null;
+  meta?: Record<string, unknown>;
+  preview?: string;
 };
 
 export type MessageMeta = {
   query_used?: string;
   rewritten?: boolean;
   citations?: Citation[];
+  sources?: NearbySource[];
   refused?: boolean;
   grounded?: boolean;
   retried?: boolean;

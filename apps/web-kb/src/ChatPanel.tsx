@@ -685,6 +685,15 @@ export default function ChatPanel({
                           >
                             [{cite.index}] {cite.doc_name}
                             {cite.page ? ` · 第 ${cite.page} 页` : ''}
+                            {cite.meta?.table ? ` · ${String(cite.meta.table)}` : ''}
+                            {typeof cite.meta?.row_start === 'number'
+                              ? ` · 第 ${cite.meta.row_start}${
+                                  typeof cite.meta?.row_end === 'number' &&
+                                  cite.meta.row_end !== cite.meta.row_start
+                                    ? `–${cite.meta.row_end}`
+                                    : ''
+                                } 行`
+                              : ''}
                             {cite.start_time
                               ? ` · ${cite.start_time}${cite.end_time ? `–${cite.end_time}` : ''}`
                               : ''}

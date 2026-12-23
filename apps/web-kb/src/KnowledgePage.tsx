@@ -21,6 +21,7 @@ import type {
   Health,
   KnowledgeBase,
   KnowledgeBaseImportResponse,
+  RetrievalHit,
 } from '@shared/types';
 import {
   EmptyState,
@@ -193,6 +194,7 @@ function ChunkPreviewModal({
   page,
   loading,
   focusId,
+  focusDetail,
   onClose,
   onPage,
   onChunkUpdated,
@@ -202,6 +204,7 @@ function ChunkPreviewModal({
   page: ChunkPage | null;
   loading: boolean;
   focusId: string | null;
+  focusDetail?: ChunkDetail | null;
   onClose: () => void;
   onPage: (offset: number) => void;
   onChunkUpdated: (chunk: ChunkDetail) => void;
@@ -216,6 +219,25 @@ function ChunkPreviewModal({
   const [editText, setEditText] = useState('');
   const [savingId, setSavingId] = useState<string | null>(null);
   const focusRef = useRef<HTMLDivElement>(null);
+  const [openingFile, setOpeningFile] = useState(false);
+
+  const openOriginalFile = async () => {
+    setOpeningFile(true);
+    try {
+      const { blob } = await apiDownload(`/documents/${doc.id}/file`);
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.target = '_blank';
+      link.rel = 'noopener';
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    } catch (error) {
+      toast(error instanceof Error ? error.message : String(error), 'err');
+    } finally {
+      setOpeningFile(false);
+    }
+  };
 
   const patchChunk = async (chunkId: string, payload: { text?: string; excluded?: boolean }) => {
     setSavingId(chunkId);
@@ -331,9 +353,19 @@ function ChunkPreviewModal({
         <span className="muted">
           {loading && !page ? '正在加载分块…' : `共 ${total} 个分块`}
         </span>
-        <span className="mono faint">
-          {loading ? '加载中…' : `${total ? offset + 1 : 0}–${Math.min(offset + 20, total)} / ${total}`}
-        </span>
+        <div className="row" style={{ gap: 8 }}>
+          <button
+            type="button"
+            className="btn sm"
+            disabled={openingFile}
+            onClick={() => void openOriginalFile()}
+          >
+            {openingFile ? '打开中…' : '打开原文件'}
+          </button>
+          <span className="mono faint">
+            {loading ? '加载中…' : `${total ? offset + 1 : 0}–${Math.min(offset + 20, total)} / ${total}`}
+          </span>
+        </div>
       </div>
       <div
         className="search-body"
@@ -344,6 +376,9 @@ function ChunkPreviewModal({
         {page?.items.map((item) => {
           const editing = editingId === item.id;
           const saving = savingId === item.id;
+          const itemMeta = item.meta || {};
+          const rowStart = typeof itemMeta.row_start === 'number' ? itemMeta.row_start : null;
+          const rowEnd = typeof itemMeta.row_end === 'number' ? itemMeta.row_end : null;
           return (
             <div
               className={`hit ${item.id === focusId ? 'hit-focus' : ''} ${
@@ -355,6 +390,13 @@ function ChunkPreviewModal({
               <div className="hit-head">
                 <span className="hit-rank">#{item.ordinal + 1}</span>
                 {item.page ? <span className="pill">第 {item.page} 页</span> : null}
+                {itemMeta.table ? <span className="pill">{String(itemMeta.table)}</span> : null}
+                {rowStart ? (
+                  <span className="pill">
+                    第 {rowStart}
+                    {rowEnd && rowEnd !== rowStart ? `–${rowEnd}` : ''} 行
+                  </span>
+                ) : null}
                 {item.excluded ? <span className="pill warn">已停用</span> : null}
                 <span className="hit-score">{item.tokens || item.text.length} tokens</span>
                 <span className="hit-actions">
@@ -420,6 +462,14 @@ function ChunkPreviewModal({
                   <LinkText text={item.text} />
                 </div>
               )}
+              {item.id === focusId && focusDetail?.context ? (
+                <div className="hit-context">
+                  <div className="faint">所在上下文</div>
+                  <div className="hit-text">
+                    <LinkText text={focusDetail.context} />
+                  </div>
+                </div>
+              ) : null}
             </div>
           );
         })}
@@ -716,6 +766,7 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
     page: ChunkPage | null;
     loading: boolean;
     focusId: string | null;
+    focusDetail?: ChunkDetail | null;
   } | null>(null);
   const [detailDoc, setDetailDoc] = useState<DocumentOut | null>(null);
   const [sourcesOpen, setSourcesOpen] = useState(false);
@@ -1010,8 +1061,13 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
     }
   };
 
-  const openChunks = async (doc: DocumentOut, offset: number, focusId: string | null = null) => {
-    setChunkModal({ doc, offset, page: null, loading: true, focusId });
+  const openChunks = async (
+    doc: DocumentOut,
+    offset: number,
+    focusId: string | null = null,
+    focusDetail: ChunkDetail | null = null,
+  ) => {
+    setChunkModal({ doc, offset, page: null, loading: true, focusId, focusDetail });
     try {
       const page = await api<ChunkPage>(`/documents/${doc.id}/chunks?offset=${offset}&limit=20`);
       setChunkModal((current) =>
@@ -1023,25 +1079,34 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
     }
   };
 
-  const openCitation = async (citation: Citation) => {
+  const openChunkById = async (chunkId: string, docIdHint?: string) => {
     try {
-      const detail = await api<ChunkDetail>(`/chunks/${citation.chunk_id}`);
-      const doc = docs.find((item) => item.id === detail.doc_id) ||
-        docs.find((item) => item.id === citation.doc_id);
+      const detail = await api<ChunkDetail>(`/chunks/${chunkId}`);
+      const doc =
+        docs.find((item) => item.id === detail.doc_id) ||
+        docs.find((item) => item.id === docIdHint);
       if (!doc) {
-        toast('引用对应的文档已不存在，可能已被删除', 'warn');
+        toast('引用对应的文档已不存在，可能已被删除，请重新提问', 'warn');
         return;
       }
       const pageOffset = Math.floor(detail.ordinal / 20) * 20;
-      void openChunks(doc, pageOffset, detail.id);
+      void openChunks(doc, pageOffset, detail.id, detail);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       if (message.includes('不存在')) {
-        toast('没有找到引用对应的分块，文档可能已重新解析', 'warn');
+        toast('来源已更新，原引用分块已变化，请重新提问或打开文档查看最新内容', 'warn');
       } else {
         toast(message, 'err');
       }
     }
+  };
+
+  const openCitation = async (citation: Citation) => {
+    await openChunkById(citation.chunk_id, citation.doc_id);
+  };
+
+  const openSearchHit = (hit: RetrievalHit) => {
+    void openChunkById(hit.chunk_id, hit.doc_id);
   };
 
   const toggleDocSelection = (id: string) => {
@@ -2074,8 +2139,11 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
           page={chunkModal.page}
           loading={chunkModal.loading}
           focusId={chunkModal.focusId}
+          focusDetail={chunkModal.focusDetail}
           onClose={() => setChunkModal(null)}
-          onPage={(offset) => void openChunks(chunkModal.doc, offset, chunkModal.focusId)}
+          onPage={(offset) =>
+            void openChunks(chunkModal.doc, offset, chunkModal.focusId, chunkModal.focusDetail ?? null)
+          }
           onChunkUpdated={(updated) =>
             setChunkModal((current) => {
               if (!current?.page) return current;

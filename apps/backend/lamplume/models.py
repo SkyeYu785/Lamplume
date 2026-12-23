@@ -72,6 +72,7 @@ class ChunkOut(BaseModel):
     tokens: int = 0
     level: str = "child"
     excluded: bool = False
+    meta: dict[str, Any] = Field(default_factory=dict)
     start_offset: int | None = None
     end_offset: int | None = None
 
@@ -298,6 +299,7 @@ class AnswerCitation(BaseModel):
     page: int | None = None
     score: float
     preview: str
+    meta: dict[str, Any] = Field(default_factory=dict)
 
 
 class AnswerResponse(BaseModel):

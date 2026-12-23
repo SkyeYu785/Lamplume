@@ -302,6 +302,7 @@ def _citations(answer: str, hits: list[dict]) -> list[dict]:
             "page": hit["page"],
             "score": round(float(hit["score"]), 6),
             "preview": snippet(hit["text"], 200),
+            "meta": meta,
         }
         if meta.get("start_time"):
             citation["start_time"] = meta["start_time"]

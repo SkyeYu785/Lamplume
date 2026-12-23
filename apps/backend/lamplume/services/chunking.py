@@ -37,6 +37,7 @@ class Part:
     start: int | None = None
     end: int | None = None
     newline: bool = False  # this part starts a new paragraph in the source
+    row: int | None = None
 
 
 @dataclass
@@ -265,7 +266,7 @@ def _split_table_pair(pair: str, max_tokens: int) -> list[Part]:
 
 def _table_parts(table: Table, max_tokens: int) -> list[Part]:
     parts: list[Part] = []
-    for row in table.rows:
+    for row_index, row in enumerate(table.rows, start=1):
         pairs: list[str] = []
         for index, cell in enumerate(row):
             value = (cell or "").strip()
@@ -278,7 +279,7 @@ def _table_parts(table: Table, max_tokens: int) -> list[Part]:
             continue
         line = "；".join(pairs)
         if count_tokens(line) <= max_tokens:
-            parts.append(Part(line))
+            parts.append(Part(line, row=row_index))
             continue
 
         group: list[str] = []
@@ -287,19 +288,21 @@ def _table_parts(table: Table, max_tokens: int) -> list[Part]:
             pair_tokens = count_tokens(pair)
             if pair_tokens <= max_tokens:
                 if group and group_tokens + pair_tokens + 1 > max_tokens:
-                    parts.append(Part("；".join(group)))
+                    parts.append(Part("；".join(group), row=row_index))
                     group = []
                     group_tokens = 0
                 group.append(pair)
                 group_tokens += pair_tokens + 1
                 continue
             if group:
-                parts.append(Part("；".join(group)))
+                parts.append(Part("；".join(group), row=row_index))
                 group = []
                 group_tokens = 0
-            parts.extend(_split_table_pair(pair, max_tokens))
+            for piece in _split_table_pair(pair, max_tokens):
+                piece.row = row_index
+                parts.append(piece)
         if group:
-            parts.append(Part("；".join(group)))
+            parts.append(Part("；".join(group), row=row_index))
     return parts
 
 
@@ -642,10 +645,16 @@ def _build_chunk(
     body = _group_text(group, table, code)
     if code:
         body = fence_open + body + fence_close
+    chunk_meta = dict(meta)
+    if table:
+        rows = sorted({part.row for part in group if part.row is not None})
+        if rows:
+            chunk_meta["row_start"] = rows[0]
+            chunk_meta["row_end"] = rows[-1]
     return Chunk(
         text=prefix + body,
         page=block.page,
-        meta=dict(meta),
+        meta=chunk_meta,
         level=level,
         key=key,
         parent_key=parent_key,

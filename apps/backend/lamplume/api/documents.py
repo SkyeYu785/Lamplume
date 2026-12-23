@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import hashlib
+import mimetypes
 import uuid
 from pathlib import Path
 
 from fastapi import APIRouter, BackgroundTasks, File, HTTPException, Query, UploadFile
+from fastapi.responses import FileResponse
 
 from .. import db
 from ..config import get_settings
@@ -118,6 +120,23 @@ def get_document(doc_id: str) -> dict:
     return document_payload(row)
 
 
+@router.get("/documents/{doc_id}/file")
+def get_document_file(doc_id: str) -> FileResponse:
+    row = db.query_one("SELECT name, path FROM documents WHERE id = ?", (doc_id,))
+    if row is None:
+        raise HTTPException(status_code=404, detail="文档不存在")
+    path = Path(row["path"])
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="原文件不存在，可能已被移动或删除")
+    media_type = mimetypes.guess_type(row["name"])[0] or "application/octet-stream"
+    return FileResponse(
+        path,
+        media_type=media_type,
+        filename=row["name"],
+        content_disposition_type="inline",
+    )
+
+
 @router.post("/documents/{doc_id}/reindex", response_model=DocumentOut, status_code=202)
 def reindex_document(doc_id: str, background: BackgroundTasks) -> dict:
     row = db.query_one("SELECT * FROM documents WHERE id = ?", (doc_id,))
@@ -164,11 +183,12 @@ def list_chunks(
     )["n"]
     rows = db.query_all(
         "SELECT id, doc_id, ordinal, text, page, token_count AS tokens, level,"
-        " excluded, start_offset, end_offset FROM chunks"
+        " excluded, meta, start_offset, end_offset FROM chunks"
         " WHERE doc_id = ? AND level = 'child' ORDER BY ordinal LIMIT ? OFFSET ?",
         (doc_id, limit, offset),
     )
-    return {"total": total, "items": rows}
+    items = [{**row, "meta": db.loads(row.get("meta"), {})} for row in rows]
+    return {"total": total, "items": items}
 
 
 def _chunk_detail(chunk_id: str) -> dict:
