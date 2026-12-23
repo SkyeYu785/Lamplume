@@ -1332,7 +1332,7 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
     const readyCount = docs.filter((doc) => doc.status === 'ready').length;
     const ok = await confirm({
       title: '重建向量索引',
-      message: `将使用当前 embedding 模型（${kb.embedding_model || config.embedding.model}）为「${kb.name}」重新计算全部向量。不会重新解析文档或重新分块，分块内容与引用保持不变；仅处理「已就绪」状态的文档（当前 ${readyCount} 篇），重建期间检索结果可能暂时不完整。`,
+      message: `将使用当前 embedding 模型（${config.embedding.model || kb.embedding_model}）为「${kb.name}」重新计算全部向量。如果与知识库原向量模型不同，重建后知识库会切换到当前模型；不会重新解析或重新分块，分块内容与引用保持不变。仅处理「已就绪」状态的文档（当前 ${readyCount} 篇），失败的文档请在重建完成后点击重新解析；重建期间检索结果可能暂时不完整。`,
       confirmText: '开始重建',
       danger: false,
     });
@@ -1596,7 +1596,7 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                           role="menuitem"
                           className="more-item"
                           disabled={rebuilding}
-                          title="仅用当前 embedding 模型重新计算向量，不重新解析文档或重新分块；分块内容与引用保持不变"
+                          title="用当前 embedding 模型重新计算向量，可切换向量模型；不重新解析或重新分块，分块内容与引用保持不变"
                           onClick={() => {
                             setActionsOpen(false);
                             void rebuildVectors();

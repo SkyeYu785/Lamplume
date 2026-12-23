@@ -204,11 +204,35 @@ def test_kb_embedding_metadata_and_mismatch(client, kb):
         )
         assert response.status_code == 409
         assert "不一致" in response.json()["detail"]
-        assert client.post(f"/v1/knowledge-bases/{kb['id']}/rebuild-vectors").status_code == 409
 
+        # Rebuilding vectors is allowed to switch the KB to the current model.
+        rebuild = client.post(f"/v1/knowledge-bases/{kb['id']}/rebuild-vectors")
+        assert rebuild.status_code == 202
+        kb_migrated = client.get(f"/v1/knowledge-bases/{kb['id']}").json()
+        assert kb_migrated["embedding_sig"] == "hash:hashing-128:128"
+        assert kb_migrated["embedding_dim"] == 128
+        assert client.get(f"/v1/documents/{doc_id}").json()["status"] == "ready"
+
+        response = client.post(
+            "/v1/retrieve",
+            json={"kb_id": kb["id"], "query": "最大工作压力"},
+        )
+        assert response.status_code == 200
+        assert response.json()["hits"]
+
+        # New uploads now use the migrated model.
+        third = upload(client, kb["id"], "E-203.md", SAMPLE + "\n\n补充：迁移后的新文档。")
+        assert client.get(f"/v1/documents/{third['accepted'][0]['id']}").json()["status"] == "ready"
+
+        # The previously failed upload can be retried after the migration.
+        retry = client.post(f"/v1/documents/{second_id}/reindex")
+        assert retry.status_code in {200, 202}
+        assert client.get(f"/v1/documents/{second_id}").json()["status"] == "ready"
+
+    # Once the old model is restored, the KB index now belongs to the new model.
     assert client.post(
         "/v1/retrieve", json={"kb_id": kb["id"], "query": "最大工作压力"}
-    ).status_code == 200
+    ).status_code == 409
 
 
 class FailingChromaLikeStore:
@@ -268,8 +292,8 @@ class FailingChromaLikeStore:
 
 def test_chroma_write_failure_keeps_document_indexed_and_startup_backfills(client, kb, monkeypatch):
     fake = FailingChromaLikeStore()
-    monkeypatch.setattr("lamplume.services.ingestion.get_vector_store", lambda: fake)
-    monkeypatch.setattr("lamplume.services.retrieval.get_vector_store", lambda: fake)
+    monkeypatch.setattr("lamplume.services.ingestion.get_vector_store", lambda *_: fake)
+    monkeypatch.setattr("lamplume.services.retrieval.get_vector_store", lambda *_: fake)
 
     result = upload(client, kb["id"], "E-201.md", SAMPLE)
     doc_id = result["accepted"][0]["id"]

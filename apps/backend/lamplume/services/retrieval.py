@@ -503,7 +503,9 @@ def retrieve(
     recall_limit = max(top_k, get_settings().rerank_candidates) if reranker else max(top_k * 4, 40)
     recall_limit = min(recall_limit, index.size)
 
-    vector_hits = get_vector_store().query(kb_id, query_vector, recall_limit)
+    vector_hits = get_vector_store(int(query_vector.shape[0])).query(
+        kb_id, query_vector, recall_limit
+    )
     vector_scores = {chunk_id: score for chunk_id, score in vector_hits}
     vector_ranked = [
         (index.id_index[chunk_id], score)

@@ -156,7 +156,7 @@ def process_document(doc_id: str) -> None:
         assert_embedding_compatible(kb_id, signature)
         provider, model, dim, signature = _kb_embedding_columns(signature)
 
-        store = get_vector_store()
+        store = get_vector_store(vector_dim)
 
         # parents first: children reference them through parent_id
         parent_ids = {chunk.key: uuid.uuid4().hex for chunk in parents if chunk.key}
@@ -357,7 +357,7 @@ def sync_document_vectors(doc_id: str, *, mark_ready: bool = True) -> int:
     if kb_sig and kb_sig != signature:
         raise RuntimeError(_mismatch_message(kb_sig, signature))
 
-    store = get_vector_store()
+    store = get_vector_store(dim)
     records = _records_for_rows(rows, matrix)
     store.delete(kb_id, doc_id)
     store.upsert(records)
@@ -373,7 +373,7 @@ def sync_document_vectors(doc_id: str, *, mark_ready: bool = True) -> int:
         )
         conn.execute(
             "UPDATE chunks SET dim = ?, embedding_sig = ?"
-            " WHERE doc_id = ? AND level = 'child' AND (dim = 0 OR embedding_sig = '')",
+            " WHERE doc_id = ? AND level = 'child'",
             (dim, signature, doc_id),
         )
         if mark_ready:
@@ -479,13 +479,12 @@ def rebuild_kb_vectors(kb_id: str) -> dict[str, object]:
     kb = db.query_one("SELECT * FROM knowledge_bases WHERE id = ?", (kb_id,))
     if kb is None:
         raise KeyError(kb_id)
-    kb_sig = str(kb["embedding_sig"]) if kb and kb["embedding_sig"] else ""
-
     embedder = get_embedder()
-    if kb_sig and not kb_sig.startswith(f"{embedder.name}:{embedder.model}:"):
-        raise retrieval.IndexMismatch(_mismatch_message(kb_sig, f"{embedder.name}:{embedder.model}:*"))
+    signature = embedder.signature
+    signature_dim = int(embedder.dim)
+    provider, model, _, _ = _kb_embedding_columns(signature)
 
-    store = get_vector_store()
+    store = get_vector_store(signature_dim)
     documents = db.query_all(
         "SELECT id FROM documents WHERE kb_id = ? AND status = 'ready' ORDER BY created_at",
         (kb_id,),
@@ -506,18 +505,10 @@ def rebuild_kb_vectors(kb_id: str) -> dict[str, object]:
             if len(matrix) != len(rows):
                 raise RuntimeError("embedding 返回的向量数量与分块数量不一致")
             dim = int(matrix.shape[1])
-            signature = embedder.signature
-            if kb_sig and kb_sig != signature:
-                raise retrieval.IndexMismatch(_mismatch_message(kb_sig, signature))
-            if not kb_sig:
-                provider, model, sig_dim, _ = _kb_embedding_columns(signature)
-                db.execute(
-                    "UPDATE knowledge_bases SET embedding_provider = ?, embedding_model = ?,"
-                    " embedding_dim = ?, embedding_sig = ? WHERE id = ?",
-                    (provider, model, int(sig_dim or dim), signature, kb_id),
+            if dim != signature_dim:
+                raise RuntimeError(
+                    f"embedding 维度不一致：知识库重建期望 {signature_dim}，本次为 {dim}"
                 )
-                kb_sig = signature
-
             records = _records_for_rows(rows, matrix)
             store.delete(kb_id, doc_id)
             store.upsert(records)
@@ -540,7 +531,14 @@ def rebuild_kb_vectors(kb_id: str) -> dict[str, object]:
                 (f"向量重建失败：{exc}"[:1000], db.now(), doc_id),
             )
 
-    db.bump_kb_version(kb_id)
+    # Switching embedding models is allowed here: update the KB signature so
+    # ready chunks (and later reparses of failed docs) use the new model.
+    db.execute(
+        "UPDATE knowledge_bases SET embedding_provider = ?, embedding_model = ?,"
+        " embedding_dim = ?, embedding_sig = ?, version = version + 1, updated_at = ?"
+        " WHERE id = ?",
+        (provider, model, signature_dim, signature, db.now(), kb_id),
+    )
     retrieval.invalidate(kb_id)
     return {"kb_id": kb_id, "documents": synced_docs, "chunks": total_chunks, "failed": failed}
 

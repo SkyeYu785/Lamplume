@@ -260,10 +260,9 @@ def update_chunk(chunk_id: str, body: ChunkUpdate) -> dict:
         need_embed = not new_excluded and (
             text_changed or (excluded_changed and was_excluded)
         )
-        store = get_vector_store()
         if new_excluded:
             try:
-                store.delete_ids([chunk_id])
+                get_vector_store(dim or None).delete_ids([chunk_id])
             except Exception as exc:  # noqa: BLE001
                 raise HTTPException(status_code=500, detail=f"更新向量索引失败：{exc}") from exc
         elif need_embed:
@@ -275,6 +274,7 @@ def update_chunk(chunk_id: str, body: ChunkUpdate) -> dict:
                 dim = int(vector.shape[0]) if getattr(vector, "ndim", 1) else 0
                 if dim <= 0:
                     raise RuntimeError("embedding 返回了空向量")
+                store = get_vector_store(dim)
                 store.upsert(
                     [
                         VectorRecord(

@@ -121,22 +121,15 @@ def update_knowledge_base(kb_id: str, payload: KnowledgeBaseUpdate) -> dict:
 @router.post("/{kb_id}/rebuild-vectors", status_code=202)
 @router.post("/{kb_id}/reindex-vectors", status_code=202, include_in_schema=False)
 def rebuild_knowledge_base_vectors(kb_id: str, background: BackgroundTasks) -> dict:
-    kb = get_kb_or_404(kb_id)
-    stored_sig = kb.get("embedding_sig") or ""
-    if stored_sig:
-        try:
-            embedder = embedding.get_embedder()
-        except Exception as exc:  # noqa: BLE001 - surfaced as a configuration error
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
-        if not stored_sig.startswith(f"{embedder.name}:{embedder.model}:"):
-            raise HTTPException(
-                status_code=409,
-                detail=(
-                    f"该知识库建索引时使用的 embedding 配置为 {stored_sig}，当前配置为 "
-                    f"{embedder.name}:{embedder.model}，两者不一致，无法重建向量索引。"
-                    "请恢复原 embedding 配置，或新建知识库后重新上传文档。"
-                ),
-            )
+    get_kb_or_404(kb_id)
+    try:
+        embedder = embedding.get_embedder()
+        # Probe once so an unavailable endpoint / invalid model fails fast.
+        _ = embedder.dim
+    except Exception as exc:  # noqa: BLE001 - surfaced as a configuration error
+        raise HTTPException(
+            status_code=409, detail=f"当前 embedding 配置不可用：{exc}"
+        ) from exc
     background.add_task(ingestion.rebuild_kb_vectors, kb_id)
     return {"status": "queued", "kb_id": kb_id}
 
