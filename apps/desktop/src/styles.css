@@ -604,25 +604,9 @@ button.small {
 .endpoint-row + .endpoint-row { border-top: 1px solid var(--divider); }
 .endpoint-row .icon-btn { justify-self: end; }
 .endpoint-row code { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.api-key-field { margin-bottom: 0; }
 .api-key-row { display: flex; align-items: center; gap: 6px; }
 .api-key-row .icon-btn { flex: none; }
-.api-key-value {
-  flex: 1;
-  min-width: 0;
-  display: block;
-  height: var(--control-h);
-  padding: 0 10px;
-  border-radius: 9px;
-  background: var(--surface-2);
-  border: 1px solid var(--border);
-  font-size: var(--fs-xs);
-  line-height: calc(var(--control-h) - 2px);
-  color: var(--text-1);
-  white-space: nowrap;
-  overflow-x: auto;
-  overflow-y: hidden;
-  user-select: all;
-}
 .endpoint .label { display: block; color: var(--text-3); font-size: var(--fs-xs); letter-spacing: 0.2px; }
 .endpoint code { font-size: var(--fs-sm); font-weight: 400; color: var(--text-2); }
 .endpoint code.placeholder { color: var(--text-3); }
@@ -642,6 +626,8 @@ button.small {
   border-radius: 7px;
   outline: none;
 }
+.field input[type='password']::-ms-reveal,
+.field input[type='password']::-ms-clear { display: none; }
 .field input:focus { border-color: var(--primary-focus); box-shadow: 0 0 0 3px var(--primary-ring); }
 .field input:focus-visible { outline: none; }
 .field input[readonly] { background: var(--surface-2); cursor: default; }

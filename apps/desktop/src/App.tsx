@@ -537,6 +537,7 @@ function App() {
   const [cancelArmed, setCancelArmed] = useState(false);
   const startingRef = useRef(false);
   const [apiKey, setApiKey] = useState('');
+  const [apiKeyRevealed, setApiKeyRevealed] = useState(false);
   const [regenPrompt, setRegenPrompt] = useState(false);
   const [regenerating, setRegenerating] = useState(false);
   const [configError, setConfigError] = useState('');
@@ -951,6 +952,7 @@ function App() {
     try {
       const nextKey = await invoke<string>('regenerate_api_key');
       setApiKey(nextKey);
+      setApiKeyRevealed(false);
       setRegenPrompt(false);
       showSuccess('API Key 已重新生成，旧 Key 已立即失效。');
     } catch (exc) {
@@ -1061,11 +1063,6 @@ function App() {
     serviceActive &&
     Boolean(status?.data_dir) &&
     !samePath(status?.data_dir ?? '', config.data_dir);
-  const maskedApiKey = apiKey
-    ? apiKey.length > 12
-      ? `${apiKey.slice(0, 8)}${'*'.repeat(Math.max(4, Math.floor(apiKey.length / 2) - 12))}${apiKey.slice(-4)}`
-      : `${apiKey.slice(0, 2)}${'*'.repeat(8)}`
-    : '';
   const logs = status?.logs ?? [];
   const searchingLogs = Boolean(logQuery.trim());
   const visibleLogs = filterLogs(logs, logQuery);
@@ -1397,38 +1394,67 @@ function App() {
                   </div>
                 </div>
                 {apiKey ? (
-                  <div className="api-key-row">
-                    <code className="api-key-value">{maskedApiKey}</code>
-                    <button
-                      type="button"
-                      className="icon-btn"
-                      title="重新生成 API Key"
-                      aria-label="重新生成 API Key"
-                      disabled={!apiKey || state === 'starting' || regenerating}
-                      onClick={() => setRegenPrompt(true)}
-                    >
-                      <svg width="14" height="14" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                        <path d="M16 10a6 6 0 1 1-1.8-4.3" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-                        <path d="M16 4.5V8h-3.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-                      </svg>
-                    </button>
-                    <button
-                      type="button"
-                      className="icon-btn"
-                      title="复制 API Key"
-                      aria-label="复制 API Key"
-                      onClick={copyApiKey}
-                    >
-                      <svg width="14" height="14" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                        <rect x="7" y="7" width="9" height="10" rx="2" stroke="currentColor" strokeWidth="1.5" />
-                        <path
-                          d="M13 7V5.5A1.5 1.5 0 0 0 11.5 4h-6A1.5 1.5 0 0 0 4 5.5v8A1.5 1.5 0 0 0 5.5 15H7"
-                          stroke="currentColor"
-                          strokeWidth="1.5"
-                          strokeLinecap="round"
+                  <div className="field api-key-field">
+                    <div className="api-key-row">
+                      <div className="secret-field">
+                        <input
+                          type={apiKeyRevealed ? 'text' : 'password'}
+                          value={apiKey}
+                          readOnly
+                          aria-label="API Key"
+                          spellCheck={false}
                         />
-                      </svg>
-                    </button>
+                        <button
+                          type="button"
+                          className="secret-toggle"
+                          aria-label={apiKeyRevealed ? '隐藏 API Key' : '显示 API Key'}
+                          title={apiKeyRevealed ? '隐藏' : '显示'}
+                          onClick={() => setApiKeyRevealed((current) => !current)}
+                        >
+                          {apiKeyRevealed ? (
+                            <svg width="14" height="14" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                              <path d="M3 3l14 14M8.2 8.3a2.4 2.4 0 0 0 3.4 3.4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+                              <path d="M6.3 5.6C4.9 6.6 3.9 8 3.4 10c1.1 3 3.6 5 6.6 5 1.3 0 2.5-.4 3.5-1M9.2 5.1c.3 0 .5-.1.8-.1 3 0 5.5 2 6.6 5-.3.9-.8 1.7-1.4 2.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+                            </svg>
+                          ) : (
+                            <svg width="14" height="14" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                              <path d="M3.4 10c1.1-3 3.6-5 6.6-5s5.5 2 6.6 5c-1.1 3-3.6 5-6.6 5s-5.5-2-6.6-5Z" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" />
+                              <circle cx="10" cy="10" r="2.2" stroke="currentColor" strokeWidth="1.5" />
+                            </svg>
+                          )}
+                        </button>
+                      </div>
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        title="重新生成 API Key"
+                        aria-label="重新生成 API Key"
+                        disabled={!apiKey || state === 'starting' || regenerating}
+                        onClick={() => setRegenPrompt(true)}
+                      >
+                        <svg width="14" height="14" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                          <path d="M16 10a6 6 0 1 1-1.8-4.3" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+                          <path d="M16 4.5V8h-3.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+                        </svg>
+                      </button>
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        title="复制 API Key"
+                        aria-label="复制 API Key"
+                        onClick={copyApiKey}
+                      >
+                        <svg width="14" height="14" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                          <rect x="7" y="7" width="9" height="10" rx="2" stroke="currentColor" strokeWidth="1.5" />
+                          <path
+                            d="M13 7V5.5A1.5 1.5 0 0 0 11.5 4h-6A1.5 1.5 0 0 0 4 5.5v8A1.5 1.5 0 0 0 5.5 15H7"
+                            stroke="currentColor"
+                            strokeWidth="1.5"
+                            strokeLinecap="round"
+                          />
+                        </svg>
+                      </button>
+                    </div>
                   </div>
                 ) : (
                   <p className="muted">首次启动服务时自动生成 API Key</p>
