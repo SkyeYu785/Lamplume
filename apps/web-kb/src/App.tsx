@@ -42,7 +42,7 @@ function ConsoleApp() {
       <header className="topbar">
         <a className="brand" href="/">
           <LogoMark className="logo" size={26} />
-          <span>灯翎</span>
+          <span>灯翎 Lamplume</span>
           <span className="brand-sub">知识库</span>
         </a>
         <div className="topbar-right">
