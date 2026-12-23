@@ -169,6 +169,8 @@ class RetrievalHit(BaseModel):
     score: float
     relevance: float = 0.0
     scores: dict[str, float] = Field(default_factory=dict)
+    snippet: str = ""
+    highlights: list[list[int]] = Field(default_factory=list)
 
 
 class RetrieveResponse(BaseModel):
@@ -184,6 +186,23 @@ class RetrieveResponse(BaseModel):
     rerank_warning: str | None = None
     filter_score: str = ""
     hits: list[RetrievalHit]
+
+
+class SearchRequest(BaseModel):
+    kb_id: str
+    query: str = Field(min_length=1, max_length=4000)
+    mode: RetrievalMode = "hybrid"
+    limit: int = Field(default=20, ge=1, le=50)
+
+
+class SearchResponse(BaseModel):
+    query: str
+    mode: RetrievalMode
+    kb_id: str
+    total_chunks: int
+    latency_ms: float
+    hits: list[RetrievalHit]
+
 
 # --------------------------------------------------------------------------- #
 # evaluation

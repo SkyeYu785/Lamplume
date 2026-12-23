@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import threading
 import time
+import unicodedata
 from dataclasses import dataclass
 
 import numpy as np
@@ -25,6 +27,177 @@ from .vector_store import get_vector_store
 logger = logging.getLogger(__name__)
 
 RRF_K = 60
+
+_QUOTED_RE = re.compile(r'"([^"]{1,80})"|“([^”]{1,80})”|「([^」]{1,80})」')
+_EXACT_TOKEN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/,%+-]*")
+_CJK_RUN_RE = re.compile(r"[\u4e00-\u9fff]{2,}")
+_WORD_RE = re.compile(r"[A-Za-z][A-Za-z0-9._-]{1,}")
+
+
+def normalize_query(query: str) -> str:
+    """Normalize full-width characters and whitespace before retrieval."""
+    return re.sub(r"\s+", " ", unicodedata.normalize("NFKC", query)).strip()
+
+
+def _normalize_match(text: str) -> str:
+    text = unicodedata.normalize("NFKC", text).lower()
+    text = text.replace("年", "-").replace("月", "-").replace("日", "")
+    return re.sub(r"[\s,，]", "", text)
+
+
+def _exact_terms(query: str) -> list[str]:
+    """Extract numbers, codes, dates and quoted phrases that deserve exact matching."""
+    norm = unicodedata.normalize("NFKC", query)
+    raw_terms: list[str] = []
+    for match in _QUOTED_RE.finditer(norm):
+        term = next((group for group in match.groups() if group), "").strip()
+        if term:
+            raw_terms.append(term)
+    for match in _EXACT_TOKEN_RE.finditer(norm):
+        token = match.group(0).strip("._/,-")
+        if len(token) < 2:
+            continue
+        if not re.search(r"\d", token) and not any(ch in token for ch in "-_/"):
+            continue
+        raw_terms.append(token)
+    seen: set[str] = set()
+    terms: list[str] = []
+    for term in raw_terms:
+        key = _normalize_match(term)
+        if len(key) < 2 or key in seen:
+            continue
+        seen.add(key)
+        terms.append(term)
+    return terms
+
+
+def _highlight_terms(query: str) -> list[str]:
+    norm = unicodedata.normalize("NFKC", query)
+    terms = list(_exact_terms(norm))
+    for match in _CJK_RUN_RE.finditer(norm):
+        run = match.group(0)
+        if len(run) <= 4:
+            terms.append(run)
+        else:
+            terms.extend(run[index : index + 2] for index in range(len(run) - 1))
+    for match in _WORD_RE.finditer(norm):
+        terms.append(match.group(0))
+    seen: set[str] = set()
+    unique: list[str] = []
+    for term in sorted((item.lower() for item in terms if item), key=len, reverse=True):
+        if term not in seen:
+            seen.add(term)
+            unique.append(term)
+    return unique
+
+
+_QUESTION_RE = re.compile(
+    r"[?？]|怎么|如何|为什么|什么|哪些|哪个|是否|多少|多久|何时|吗|呢|请|帮我|总结|对比|分析|解释"
+)
+_PLAIN_TERM_RE = re.compile(r"^[A-Za-z0-9._/,\-+% ]+$")
+
+
+def _looks_like_keyword_query(query: str) -> bool:
+    text = normalize_query(query)
+    if not text:
+        return False
+    if len(text) <= 12 and not _QUESTION_RE.search(text):
+        return True
+    return bool(_PLAIN_TERM_RE.fullmatch(text)) and len(text) <= 24
+
+
+def select_relevant_hits(hits: list[dict], query: str, mode: str) -> list[dict]:
+    """Drop weak tail results so search and answer only use relevant chunks."""
+    if not hits:
+        return []
+    if not any(hit.get("scores") for hit in hits):
+        return hits
+
+    def scores(hit: dict) -> dict:
+        return hit.get("scores") or {}
+
+    exact_hits = [hit for hit in hits if float(scores(hit).get("exact", 0)) > 0]
+    if exact_hits:
+        return exact_hits
+
+    keyword_hits = [hit for hit in hits if float(scores(hit).get("keyword", 0)) > 0]
+    if _looks_like_keyword_query(query) and keyword_hits:
+        query_norm = _normalize_match(query)
+        if query_norm:
+            full_matches = [
+                hit
+                for hit in keyword_hits
+                if query_norm in _normalize_match(hit["text"])
+            ]
+            if full_matches:
+                return full_matches
+        return keyword_hits
+
+    if mode == "keyword":
+        return keyword_hits
+
+    vectors = [float(scores(hit).get("vector", 0)) for hit in hits]
+    top_vector = max(vectors) if vectors else 0.0
+    vector_kept = (
+        [
+            hit
+            for hit in hits
+            if float(scores(hit).get("vector", 0)) >= top_vector * 0.75
+        ]
+        if top_vector > 0.05
+        else []
+    )
+    if mode == "vector":
+        return vector_kept
+
+    keep_ids = {hit["chunk_id"] for hit in vector_kept}
+    if keyword_hits:
+        top_keyword = max(float(scores(hit).get("keyword", 0)) for hit in keyword_hits)
+        keep_ids.update(
+            hit["chunk_id"]
+            for hit in keyword_hits
+            if float(scores(hit).get("keyword", 0)) >= top_keyword * 0.35
+        )
+    return [hit for hit in hits if hit["chunk_id"] in keep_ids]
+
+
+def search_snippet(text: str, query: str, max_len: int = 180) -> tuple[str, list[list[int]]]:
+    """Build a short highlighted snippet around the first query match."""
+    source = text or ""
+    if len(source) <= max_len:
+        snippet = source
+        offset = 0
+    else:
+        lower = source.lower()
+        first = None
+        for term in _highlight_terms(query):
+            position = lower.find(term)
+            if position >= 0 and (first is None or position < first):
+                first = position
+        offset = 0 if first is None else max(0, first - max_len // 3)
+        if offset + max_len > len(source):
+            offset = max(0, len(source) - max_len)
+        snippet = source[offset : offset + max_len]
+    ranges: list[list[int]] = []
+    for term in _highlight_terms(query):
+        if not term:
+            continue
+        for match in re.finditer(re.escape(term), snippet, re.IGNORECASE):
+            ranges.append([match.start(), match.end()])
+    ranges.sort()
+    merged: list[list[int]] = []
+    for start, end in ranges:
+        if merged and start <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], end)
+        else:
+            merged.append([start, end])
+    prefix = "…" if offset > 0 else ""
+    suffix = "…" if offset + max_len < len(source) else ""
+    if prefix or suffix:
+        shift = len(prefix)
+        snippet = prefix + snippet + suffix
+        merged = [[start + shift, end + shift] for start, end in merged]
+    return snippet, merged
 
 
 class IndexMismatch(RuntimeError):
@@ -288,7 +461,18 @@ def retrieve(
             "candidates": [],
         }
 
-    query_vector = get_embedder().embed_query(query)
+    normalized_query = normalize_query(query)
+    exact_terms = _exact_terms(normalized_query)
+    exact_norms = [_normalize_match(term) for term in exact_terms]
+    exact_counts: dict[int, int] = {}
+    if exact_norms:
+        for position, text in enumerate(index.texts):
+            haystack = _normalize_match(text)
+            matched = sum(1 for term in exact_norms if term in haystack)
+            if matched:
+                exact_counts[position] = matched
+
+    query_vector = get_embedder().embed_query(normalized_query)
     query_vector = np.asarray(query_vector, dtype=np.float32)
     norm = float(np.linalg.norm(query_vector))
     if norm:
@@ -327,12 +511,16 @@ def retrieve(
         if chunk_id in index.id_index
     ]
 
-    keyword_scores = index.bm25.scores(query)
+    keyword_scores = index.bm25.scores(normalized_query).copy()
+    for position, count in exact_counts.items():
+        keyword_scores[position] += 0.02 * count + 0.001
     keyword_ranked = _top_indices(keyword_scores, recall_limit)
 
     if mode == "vector":
-        candidates = vector_ranked[:recall_limit]
-        fused: dict[int, float] = {i: score for i, score in candidates}
+        fused = {i: score for i, score in vector_ranked}
+        for position, count in exact_counts.items():
+            fused[position] = fused.get(position, 0.0) + 0.02 * count + 0.001
+        candidates = sorted(fused.items(), key=lambda item: item[1], reverse=True)[:recall_limit]
     elif mode == "keyword":
         candidates = keyword_ranked[:recall_limit]
         fused = {i: score for i, score in candidates}
@@ -342,6 +530,8 @@ def retrieve(
             scores[i] = scores.get(i, 0.0) + 1.0 / (RRF_K + rank + 1)
         for rank, (i, _) in enumerate(keyword_ranked):
             scores[i] = scores.get(i, 0.0) + 1.0 / (RRF_K + rank + 1)
+        for position, count in exact_counts.items():
+            scores[position] = scores.get(position, 0.0) + 0.02 * count + 0.001
         candidates = sorted(scores.items(), key=lambda item: item[1], reverse=True)[:recall_limit]
         fused = dict(candidates)
 
@@ -367,6 +557,7 @@ def retrieve(
                     "vector": float(vector_scores.get(chunk_id, 0.0)),
                     "keyword": float(keyword_scores[i]),
                     "fused": float(fused.get(i, score)),
+                    "exact": float(exact_counts.get(i, 0)),
                 },
             }
         )
@@ -381,7 +572,8 @@ def retrieve(
             rerank_scores = reranker.rerank(query, [hit["text"] for hit in hits])
             validate_scores(rerank_scores)
             for hit, rerank_score in zip(hits, rerank_scores):
-                hit["scores"]["rerank"] = float(rerank_score)
+                exact = float(hit["scores"].get("exact", 0.0))
+                hit["scores"]["rerank"] = float(rerank_score) + 0.05 * exact
             hits.sort(key=lambda hit: hit["scores"].get("rerank", -1e9), reverse=True)
             rerank_applied = True
         except Exception as exc:  # noqa: BLE001 - degrade to hybrid ranking
@@ -392,6 +584,8 @@ def retrieve(
         score_key = "rerank"
     elif mode == "keyword":
         score_key = "keyword"
+    elif exact_norms:
+        score_key = "fused"
     else:
         score_key = "vector"
 

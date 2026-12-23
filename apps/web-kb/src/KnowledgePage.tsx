@@ -10,6 +10,7 @@ import {
 import { createPortal } from 'react-dom';
 import { api, apiDownload } from '@shared/api';
 import ChatPanel from './ChatPanel';
+import SearchPanel from './SearchPanel';
 import type {
   ChunkDetail,
   ChunkPage,
@@ -71,9 +72,9 @@ function pageWindow(current: number, total: number): Array<number | 'ellipsis'> 
   return pages;
 }
 
-type KbTab = 'docs' | 'chat';
+type KbTab = 'docs' | 'search' | 'chat';
 
-const KB_TABS: KbTab[] = ['docs', 'chat'];
+const KB_TABS: KbTab[] = ['docs', 'search', 'chat'];
 
 type KbHashState = { tab?: KbTab; kb?: string; conv?: string };
 
@@ -1650,6 +1651,15 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                 <button
                   type="button"
                   role="tab"
+                  aria-selected={tab === 'search'}
+                  className={tab === 'search' ? 'active' : ''}
+                  onClick={() => setTab('search')}
+                >
+                  搜索
+                </button>
+                <button
+                  type="button"
+                  role="tab"
                   aria-selected={tab === 'chat'}
                   className={tab === 'chat' ? 'active' : ''}
                   onClick={() => setTab('chat')}
@@ -2093,6 +2103,16 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                     ) : null}
                   </div>
                 </>
+              ) : null}
+
+              {tab === 'search' ? (
+                <SearchPanel
+                  key={kb.id}
+                  kb={kb}
+                  hasDocuments={kbHasDocs}
+                  active={tab === 'search'}
+                  onOpenHit={openSearchHit}
+                />
               ) : null}
 
               {chatMounted ? (

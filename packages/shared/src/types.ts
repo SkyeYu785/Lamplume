@@ -169,7 +169,18 @@ export type RetrievalHit = {
   meta: Record<string, unknown>;
   score: number;
   relevance: number;
-  scores: { vector: number; keyword: number; fused: number; rerank?: number };
+  scores: { vector: number; keyword: number; fused: number; exact?: number; rerank?: number };
+  snippet?: string;
+  highlights?: number[][];
+};
+
+export type SearchResponse = {
+  query: string;
+  mode: RetrievalMode;
+  kb_id: string;
+  total_chunks: number;
+  latency_ms: number;
+  hits: RetrievalHit[];
 };
 
 export type RetrieveResponse = {

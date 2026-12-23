@@ -1026,3 +1026,57 @@
 .answer-text.streaming .markdown {
   margin-top: 8px;
 }
+
+/* ------------------------------------------------------------ search tab */
+.search-panel .section-head {
+  margin-bottom: 10px;
+}
+
+.search-toolbar {
+  margin-bottom: 12px;
+}
+
+.search-input {
+  max-width: 520px;
+}
+
+.search-modes {
+  display: flex;
+  gap: 6px;
+}
+
+.search-summary {
+  margin: 2px 0 10px;
+  font-size: 12.5px;
+}
+
+.search-hit-text {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  line-height: 1.65;
+  text-align: left;
+  cursor: pointer;
+}
+
+.search-hit-text:hover {
+  color: var(--accent-text);
+}
+
+.search-mark {
+  padding: 0 2px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--accent) 26%, transparent);
+  color: inherit;
+}
+
+.hit-context {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border);
+  font-size: 12.5px;
+}
