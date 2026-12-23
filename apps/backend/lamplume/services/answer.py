@@ -20,22 +20,27 @@ REFUSAL_MARKERS = (
     "无法确定",
     "没有相关信息",
     "无法从资料",
+    "无法精确",
+    "无法统计",
+    "无法汇总",
+    "无法计算",
 )
 _MATERIAL_REFUSAL_RE = re.compile(
     r"(资料|文档|原文|知识库|材料|表格|内容|上下文)[^。！？!?\n]{0,12}"
     r"(没有找到|未找到|找不到|无法找到|未提供|未出现|未提及|未提到|"
-    r"没有提及|没有提到|未包含|不包含)"
+    r"没有提及|没有提到|未包含|不包含|没有直接给出|未给出)"
 )
 
-SYSTEM_PROMPT = """你是企业知识库问答助手。只能依据用户提供的【资料】回答，禁止使用资料之外的知识。
+SYSTEM_PROMPT = """你是个人知识库助手。只能依据用户提供的【资料】回答，禁止使用资料之外的知识。
 规则：
 1. 每个结论后必须标注来源编号，例如 [1]；可同时引用多个来源 [1][2]。
 2. 资料不足以回答时，只输出：根据现有资料无法回答。
 3. 数字、日期、金额、条款必须与资料完全一致，不得推测或改写。
-4. 用中文回答，先给结论，再给依据，保持简洁。
-5. 资料可能有多条，请逐条检查后再回答，不要只看第一条；表格按“列名：值”阅读。
+4. 用中文回答，先给结论，再给依据，保持简洁。只回答用户问题直接涉及的内容，不要主动罗列资料中的全部信息（如联系方式、全部工作经历、全部教育经历）；普通问题控制在 2–4 句，除非用户明确要求详细总结或列清单。
+5. 资料可能有多条，先检查与问题最相关的证据再回答；不要逐条复述无关资料；表格按“列名：值”阅读。
 6. 只要资料中出现了与问题对应的数值或条款，即使表述略有差异，也应直接回答并引用，不要拒答。
-7. 【对话历史】只用于理解当前问题里的指代，不能作为回答证据；证据只能来自【资料】，引用编号必须对应【资料】中的来源。"""
+7. 如果问题要求总计、合计、平均、占比、求和或统计，而资料中没有现成结果，不要自行跨行计算；请说明资料不足，并提示查看完整表格。
+8. 【对话历史】只用于理解当前问题里的指代，不能作为回答证据；证据只能来自【资料】，引用编号必须对应【资料】中的来源。"""
 
 REFUSAL_ANSWER = "根据现有资料无法回答。"
 
@@ -386,6 +391,7 @@ def answer_question(
         min_score=min_score,
         relative_cutoff=relative_cutoff,
     )
+    hits = retrieval.select_relevant_hits(hits, query_used, mode)
 
     if not hits:
         return {
@@ -454,7 +460,11 @@ def answer_question(
             {
                 "index": index,
                 "chunk_id": hit["chunk_id"],
+                "doc_id": hit["doc_id"],
                 "doc_name": hit["doc_name"],
+                "page": hit["page"],
+                "meta": hit.get("meta") or {},
+                "preview": snippet(hit["text"], 160),
                 "text": _source_text(hit),
             }
             for index, hit in enumerate(hits, start=1)
@@ -493,6 +503,7 @@ async def answer_question_stream(
         min_score=min_score,
         relative_cutoff=relative_cutoff,
     )
+    hits = retrieval.select_relevant_hits(hits, query_used, mode)
 
     if not hits:
         yield {
@@ -572,7 +583,11 @@ async def answer_question_stream(
                 {
                     "index": index,
                     "chunk_id": hit["chunk_id"],
+                    "doc_id": hit["doc_id"],
                     "doc_name": hit["doc_name"],
+                    "page": hit["page"],
+                    "meta": hit.get("meta") or {},
+                    "preview": snippet(hit["text"], 160),
                     "text": _source_text(hit),
                 }
                 for index, hit in enumerate(hits, start=1)

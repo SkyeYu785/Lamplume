@@ -648,6 +648,7 @@ export default function ChatPanel({
               }
               const meta = message.meta || {};
               const citations = meta.citations ?? [];
+              const nearbySources = meta.sources ?? [];
               const citationByIndex = new Map(citations.map((cite) => [cite.index, cite]));
               const showStatus = meta.refused || meta.grounded === false;
               const hasDetails = Boolean(
@@ -673,6 +674,35 @@ export default function ChatPanel({
                         if (cite) onOpenCitation?.(cite);
                       }}
                     />
+                    {meta.refused && !citations.length && nearbySources.length ? (
+                      <div className="answer-cites">
+                        <span className="faint">相近来源：</span>
+                        {nearbySources.map((source, index) => (
+                          <button
+                            type="button"
+                            key={`${source.chunk_id}-${index}`}
+                            className="cite cite-link"
+                            title="查看相近来源"
+                            onClick={() =>
+                              onOpenCitation?.({
+                                index: Number(source.index) || index + 1,
+                                chunk_id: source.chunk_id,
+                                doc_id: source.doc_id || '',
+                                doc_name: source.doc_name,
+                                page: source.page ?? null,
+                                score: 0,
+                                preview: source.preview || '',
+                                meta: source.meta,
+                              })
+                            }
+                          >
+                            [{source.index ?? index + 1}] {source.doc_name}
+                            {source.page ? ` · 第 ${source.page} 页` : ''}
+                            <span className="faint"> {(source.preview || '').slice(0, 60)}</span>
+                          </button>
+                        ))}
+                      </div>
+                    ) : null}
                     {citations.length ? (
                       <div className="answer-cites">
                         {citations.map((cite) => (

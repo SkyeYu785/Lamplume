@@ -175,10 +175,24 @@ def list_messages(conversation_id: str) -> list[dict[str, Any]]:
 
 
 def _assistant_meta(content: str, query_used: str, result: dict[str, Any]) -> dict[str, Any]:
+    nearby = [
+        {
+            "index": item.get("index"),
+            "chunk_id": item.get("chunk_id", ""),
+            "doc_id": item.get("doc_id", ""),
+            "doc_name": item.get("doc_name", ""),
+            "page": item.get("page"),
+            "meta": item.get("meta") or {},
+            "preview": item.get("preview", ""),
+        }
+        for item in result.get("sources", [])
+        if isinstance(item, dict) and item.get("chunk_id")
+    ]
     return {
         "query_used": query_used,
         "rewritten": query_used != content,
         "citations": result.get("citations", []),
+        "sources": nearby if result.get("refused") else [],
         "refused": bool(result.get("refused")),
         "grounded": bool(result.get("grounded")),
         "retried": bool(result.get("retried")),
