@@ -56,6 +56,20 @@ function isDocFailed(doc: DocumentOut): boolean {
   return doc.status === 'failed' || (doc.status === 'indexed' && Boolean(doc.error));
 }
 
+const DOC_PAGE_SIZES = [20, 50, 100];
+
+function pageWindow(current: number, total: number): Array<number | 'ellipsis'> {
+  if (total <= 7) return Array.from({ length: total }, (_, index) => index + 1);
+  const pages: Array<number | 'ellipsis'> = [1];
+  const start = Math.max(2, current - 1);
+  const end = Math.min(total - 1, current + 1);
+  if (start > 2) pages.push('ellipsis');
+  for (let page = start; page <= end; page += 1) pages.push(page);
+  if (end < total - 1) pages.push('ellipsis');
+  pages.push(total);
+  return pages;
+}
+
 type KbTab = 'docs' | 'chat';
 
 const KB_TABS: KbTab[] = ['docs', 'chat'];
@@ -710,6 +724,8 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
   const importInputRef = useRef<HTMLInputElement>(null);
   const [docQuery, setDocQuery] = useState('');
   const [docStatus, setDocStatus] = useState<DocStatusFilter>('all');
+  const [docPage, setDocPage] = useState(1);
+  const [docPageSize, setDocPageSize] = useState(DOC_PAGE_SIZES[0]);
   const [selectedDocIds, setSelectedDocIds] = useState<Set<string>>(() => new Set());
   const [batchMode, setBatchMode] = useState(false);
   const [batchBusy, setBatchBusy] = useState(false);
@@ -721,6 +737,7 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
     right: number;
   } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const docTableRef = useRef<HTMLDivElement>(null);
   const actionsRef = useRef<HTMLDivElement>(null);
   const rebuildTimerRef = useRef<number | null>(null);
   const kbIdRef = useRef<string | null>(kbId);
@@ -795,6 +812,7 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
     setDocs([]);
     setDocQuery('');
     setDocStatus('all');
+    setDocPage(1);
     setSelectedDocIds(new Set());
     setBatchMode(false);
     setBatchBusy(false);
@@ -872,6 +890,19 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
     });
   }, [docs, docQuery, docStatus]);
 
+  const docPageCount = Math.max(1, Math.ceil(filteredDocs.length / docPageSize));
+  const currentDocPage = Math.min(docPage, docPageCount);
+  const docPageStart = (currentDocPage - 1) * docPageSize;
+  const pagedDocs = useMemo(
+    () => filteredDocs.slice(docPageStart, docPageStart + docPageSize),
+    [filteredDocs, docPageStart, docPageSize],
+  );
+  const hasDocPager = filteredDocs.length > docPageSize;
+
+  useEffect(() => {
+    if (docPage > docPageCount) setDocPage(docPageCount);
+  }, [docPage, docPageCount]);
+
   const filteredKbs = useMemo(() => {
     const query = kbQuery.trim().toLowerCase();
     const sorted = [...kbs].sort((a, b) => (b.updated_at || '').localeCompare(a.updated_at || ''));
@@ -885,8 +916,10 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
 
   const filterActive = Boolean(docQuery.trim()) || docStatus !== 'all';
   const allVisibleSelected =
+    pagedDocs.length > 0 && pagedDocs.every((doc) => selectedDocIds.has(doc.id));
+  const someVisibleSelected = pagedDocs.some((doc) => selectedDocIds.has(doc.id));
+  const allFilteredSelected =
     filteredDocs.length > 0 && filteredDocs.every((doc) => selectedDocIds.has(doc.id));
-  const someVisibleSelected = filteredDocs.some((doc) => selectedDocIds.has(doc.id));
 
   useEffect(() => {
     if (tab === 'chat') setChatMounted(true);
@@ -1023,9 +1056,17 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
   const toggleAllVisible = () => {
     setSelectedDocIds((current) => {
       const next = new Set(current);
-      const ids = filteredDocs.map((doc) => doc.id);
+      const ids = pagedDocs.map((doc) => doc.id);
       if (ids.every((id) => current.has(id))) ids.forEach((id) => next.delete(id));
       else ids.forEach((id) => next.add(id));
+      return next;
+    });
+  };
+
+  const selectAllFiltered = () => {
+    setSelectedDocIds((current) => {
+      const next = new Set(current);
+      filteredDocs.forEach((doc) => next.add(doc.id));
       return next;
     });
   };
@@ -1033,6 +1074,15 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
   const clearDocFilters = () => {
     setDocQuery('');
     setDocStatus('all');
+    setDocPage(1);
+  };
+
+  const goToDocPage = (page: number) => {
+    const target = Math.min(Math.max(1, page), docPageCount);
+    if (target === currentDocPage) return;
+    setDocPage(target);
+    setDocMenu(null);
+    docTableRef.current?.scrollIntoView({ block: 'start', behavior: 'smooth' });
   };
 
   const batchReindex = async () => {
@@ -1647,13 +1697,19 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                           type="search"
                           className="doc-search"
                           value={docQuery}
-                          onChange={(event) => setDocQuery(event.target.value)}
+                          onChange={(event) => {
+                            setDocQuery(event.target.value);
+                            setDocPage(1);
+                          }}
                           placeholder="搜索文件名或错误信息…"
                           aria-label="搜索文档"
                         />
                         <Select
                           value={docStatus}
-                          onChange={(value) => setDocStatus(value as DocStatusFilter)}
+                          onChange={(value) => {
+                            setDocStatus(value as DocStatusFilter);
+                            setDocPage(1);
+                          }}
                           options={[
                             { value: 'all', label: `全部状态 (${docs.length})` },
                             { value: 'ready', label: `已就绪 (${readyDocsCount})` },
@@ -1674,13 +1730,13 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                         ) : null}
                       </div>
                     ) : null}
-                    {batchMode && selectedDocIds.size > 0 ? (
+                    {batchMode ? (
                       <div className="doc-batch">
                         <span className="muted">已选 {selectedDocIds.size} 项</span>
                         <button
                           type="button"
                           className="btn sm"
-                          disabled={batchBusy || rebuilding}
+                          disabled={!selectedDocIds.size || batchBusy || rebuilding}
                           title="重新读取原文件、重新分块并重算向量；分块 ID 会变化，基于旧分块的引用将失效"
                           onClick={() => void batchReindex()}
                         >
@@ -1689,15 +1745,25 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                         <button
                           type="button"
                           className="btn sm danger"
-                          disabled={batchBusy || rebuilding}
+                          disabled={!selectedDocIds.size || batchBusy || rebuilding}
                           onClick={() => void batchDelete()}
                         >
                           {batchBusy ? '处理中…' : '批量删除'}
                         </button>
+                        {filteredDocs.length > pagedDocs.length && !allFilteredSelected ? (
+                          <button
+                            type="button"
+                            className="link-btn"
+                            disabled={batchBusy || rebuilding}
+                            onClick={selectAllFiltered}
+                          >
+                            选择全部 {filteredDocs.length} 个筛选结果
+                          </button>
+                        ) : null}
                         <button
                           type="button"
                           className="link-btn"
-                          disabled={batchBusy}
+                          disabled={batchBusy || !selectedDocIds.size}
                           onClick={() => setSelectedDocIds(new Set())}
                         >
                           取消选择
@@ -1733,7 +1799,7 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                         </button>
                       </div>
                     ) : null}
-                    <div className="table-wrap">
+                    <div className="table-wrap doc-table-wrap" ref={docTableRef}>
                       <table className="table doc-table">
                         <thead>
                           <tr>
@@ -1741,7 +1807,8 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                               <th className="check-col">
                                 <input
                                   type="checkbox"
-                                  aria-label="选择全部筛选结果"
+                                  aria-label={`选择本页（${pagedDocs.length} 篇）`}
+                                  title="选择本页"
                                   checked={allVisibleSelected}
                                   ref={(element) => {
                                     if (element) {
@@ -1750,7 +1817,7 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                                     }
                                   }}
                                   onChange={toggleAllVisible}
-                                  disabled={!filteredDocs.length || batchBusy || rebuilding}
+                                  disabled={!pagedDocs.length || batchBusy || rebuilding}
                                 />
                               </th>
                             ) : null}
@@ -1791,7 +1858,7 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                               </td>
                             </tr>
                           ) : (
-                            filteredDocs.map((doc) => {
+                            pagedDocs.map((doc) => {
                               const ext = (doc.ext || '').replace('.', '').toUpperCase() || 'FILE';
                               const warnings = docWarnings(doc);
                               const summary = qualitySummary(doc.quality);
@@ -1890,6 +1957,72 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                         </tbody>
                       </table>
                     </div>
+                    {hasDocPager ? (
+                      <div className="doc-pager">
+                        <span className="muted pager-info">
+                          第 {docPageStart + 1}–
+                          {Math.min(docPageStart + docPageSize, filteredDocs.length)} 篇 / 共{' '}
+                          {filteredDocs.length} 篇
+                        </span>
+                        <div className="pager-controls">
+                          <div className="doc-page-size">
+                            <span className="muted">每页</span>
+                            <Select
+                              value={String(docPageSize)}
+                              onChange={(value) => {
+                                setDocPageSize(Number(value));
+                                setDocPage(1);
+                              }}
+                              options={DOC_PAGE_SIZES.map((size) => ({
+                                value: String(size),
+                                label: `${size} 篇`,
+                              }))}
+                              title="每页显示文档数量"
+                              label="每页显示"
+                            />
+                          </div>
+                          <button
+                            type="button"
+                            className="btn sm"
+                            disabled={currentDocPage <= 1}
+                            onClick={() => goToDocPage(currentDocPage - 1)}
+                          >
+                            上一页
+                          </button>
+                          {pageWindow(currentDocPage, docPageCount).map((entry, index) =>
+                            entry === 'ellipsis' ? (
+                              <span
+                                key={`ellipsis-${index}`}
+                                className="muted doc-pager-ellipsis"
+                                aria-hidden
+                              >
+                                …
+                              </span>
+                            ) : (
+                              <button
+                                key={entry}
+                                type="button"
+                                className={`btn sm doc-page-btn${
+                                  entry === currentDocPage ? ' active' : ''
+                                }`}
+                                aria-current={entry === currentDocPage ? 'page' : undefined}
+                                onClick={() => goToDocPage(entry)}
+                              >
+                                {entry}
+                              </button>
+                            ),
+                          )}
+                          <button
+                            type="button"
+                            className="btn sm"
+                            disabled={currentDocPage >= docPageCount}
+                            onClick={() => goToDocPage(currentDocPage + 1)}
+                          >
+                            下一页
+                          </button>
+                        </div>
+                      </div>
+                    ) : null}
                   </div>
                 </>
               ) : null}

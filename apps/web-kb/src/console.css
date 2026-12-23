@@ -350,6 +350,48 @@
   font-size: 12px;
 }
 
+.doc-table-wrap {
+  scroll-margin-top: 72px;
+}
+
+.doc-pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+  font-size: 12.5px;
+}
+
+.doc-pager .pager-controls {
+  gap: 6px;
+}
+
+.doc-page-size {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-right: 4px;
+}
+
+.doc-page-btn {
+  min-width: 28px;
+  padding: 0 6px;
+  font-variant-numeric: tabular-nums;
+}
+
+.doc-page-btn.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.doc-pager-ellipsis {
+  padding: 0 2px;
+  user-select: none;
+}
+
 .doc-batch {
   display: flex;
   align-items: center;
