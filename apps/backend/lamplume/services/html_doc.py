@@ -9,6 +9,7 @@ chunker can repeat its header row in every chunk.
 from __future__ import annotations
 
 import re
+from difflib import SequenceMatcher
 from html.parser import HTMLParser
 
 from .document import ParsedDocument, Section, Table
@@ -60,7 +61,206 @@ _BLOCK_TAGS = {
 }
 _HEADINGS = {"h1": 1, "h2": 2, "h3": 3, "h4": 4, "h5": 5, "h6": 6}
 _VOID_TAGS = {"br", "hr", "img", "meta", "link", "input", "source", "wbr"}
+_INLINE_TAGS = {
+    "a",
+    "abbr",
+    "b",
+    "bdi",
+    "bdo",
+    "cite",
+    "code",
+    "data",
+    "dfn",
+    "em",
+    "font",
+    "i",
+    "kbd",
+    "label",
+    "mark",
+    "q",
+    "s",
+    "samp",
+    "small",
+    "span",
+    "strong",
+    "sub",
+    "sup",
+    "time",
+    "u",
+    "var",
+}
 _WS = re.compile(r"[ \t\r\f\v]+")
+_IMAGE_LINE_RE = re.compile(r"^\[图片[:：]\s*(.*)\]\s*$")
+_COMPACT_RE = re.compile(r"[\W_]+", re.UNICODE)
+_HIDDEN_STYLE_RE = re.compile(r"(?:display\s*:\s*none|visibility\s*:\s*hidden)", re.IGNORECASE)
+_NO_SPACE_BEFORE = set("，。、；：！？,.;:!?)]}）】》」』\"'")
+
+
+def _is_hidden(attrs: list[tuple[str, str | None]]) -> bool:
+    values = dict(attrs)
+    if "hidden" in values:
+        return True
+    if str(values.get("aria-hidden") or "").strip().lower() == "true":
+        return True
+    return bool(_HIDDEN_STYLE_RE.search(values.get("style") or ""))
+
+
+def _compact(text: str) -> str:
+    return _COMPACT_RE.sub("", text).lower()
+
+
+def _image_alt(line: str) -> str | None:
+    match = _IMAGE_LINE_RE.match(line.strip())
+    return match.group(1).strip() if match else None
+
+
+def _section_score(section: Section) -> int:
+    if section.table is not None:
+        table = section.table
+        cells = [cell for row in table.rows for cell in row if cell]
+        return len(_compact(table.title + "".join(cells)))
+    score = 0
+    for line in (section.text or "").split("\n"):
+        stripped = line.strip()
+        if not stripped or _image_alt(stripped) is not None:
+            continue
+        score += len(_compact(stripped))
+    return score
+
+
+def _select_sections(entries: list[tuple[int | None, Section]]) -> list[Section]:
+    """Keep the richest layout when a page ships desktop/mobile duplicates."""
+    main_ids = sorted({key for key, _ in entries if key is not None})
+    if len(main_ids) <= 1:
+        return [section for _, section in entries]
+    scores = {key: 0 for key in main_ids}
+    for key, section in entries:
+        if key is not None:
+            scores[key] += _section_score(section)
+    best = max(main_ids, key=lambda key: scores[key])
+    return [section for key, section in entries if key is None or key == best]
+
+
+def _similar_alt(left: str, right: str) -> bool:
+    if not left or not right:
+        return False
+    shorter, longer = sorted((len(left), len(right)))
+    if shorter / longer < 0.6:
+        return False
+    return SequenceMatcher(None, left, right).ratio() >= 0.85
+
+
+def _dedupe_image_alts(sections: list[Section], title: str = "") -> list[Section]:
+    """Drop image alt text that repeats the page's visible text."""
+    existing_lines: list[str] = []
+    for section in sections:
+        if section.table is not None:
+            table = section.table
+            existing_lines.append(_compact(table.title))
+            existing_lines.extend(_compact(cell) for cell in table.headers)
+            for row in table.rows:
+                existing_lines.extend(_compact(cell) for cell in row)
+            continue
+        for line in (section.text or "").split("\n"):
+            if line.strip() and _image_alt(line) is None:
+                existing_lines.append(_compact(line))
+    existing_lines = [line for line in existing_lines if line]
+    combined = _compact(title) + "".join(existing_lines)
+    seen_alts: set[str] = set()
+    result: list[Section] = []
+
+    for section in sections:
+        if section.table is not None:
+            result.append(section)
+            continue
+        text = section.text or ""
+        if "[图片" not in text:
+            result.append(section)
+            continue
+        kept: list[str] = []
+        for line in text.split("\n"):
+            alt = _image_alt(line)
+            if alt is None:
+                kept.append(line)
+                continue
+            compact = _compact(alt)
+            if len(compact) < 4:
+                kept.append(line)
+                continue
+            duplicate = compact in seen_alts or compact in combined
+            if not duplicate:
+                duplicate = any(_similar_alt(compact, existing) for existing in existing_lines)
+            seen_alts.add(compact)
+            if duplicate:
+                continue
+            kept.append(line)
+        cleaned = normalize("\n".join(kept))
+        if cleaned:
+            result.append(
+                Section(text=cleaned, page=section.page, bbox=section.bbox, meta=section.meta)
+            )
+    return result
+
+
+def _apply_ocr_updates(sections: list[Section], ocr_texts: list[str]) -> list[Section]:
+    """Replace a shortened layout paragraph with the fuller OCR text of its image."""
+    if not ocr_texts:
+        return sections
+    used: set[int] = set()
+    result: list[Section] = []
+    for section in sections:
+        if section.table is not None or not section.text:
+            result.append(section)
+            continue
+        lines = section.text.split("\n")
+        heading_lines = [line for line in lines if line.strip().startswith("#")]
+        body_lines = [
+            line.strip()
+            for line in lines
+            if line.strip() and not line.strip().startswith("#")
+        ]
+        if not body_lines:
+            result.append(section)
+            continue
+        body_compact = _compact("".join(body_lines))
+        heading_compacts = {
+            _compact(line.lstrip("#").strip()) for line in heading_lines
+        }
+        best: tuple[float, int, list[str]] | None = None
+        for index, ocr in enumerate(ocr_texts):
+            if index in used:
+                continue
+            ocr_lines = [line.strip() for line in ocr.split("\n") if line.strip()]
+            if len(ocr_lines) >= 2 and heading_compacts:
+                if _compact(ocr_lines[0]) in heading_compacts:
+                    ocr_lines = ocr_lines[1:]
+            ocr_compact = _compact("".join(ocr_lines))
+            if len(ocr_compact) < len(body_compact) or ocr_compact == body_compact:
+                continue
+            ratio = SequenceMatcher(None, ocr_compact, body_compact).ratio()
+            if (
+                ratio >= 0.6
+                and (best is None or ratio > best[0])
+            ):
+                best = (ratio, index, ocr_lines)
+        if best is None:
+            result.append(section)
+            continue
+        _, index, ocr_lines = best
+        used.add(index)
+        new_lines = heading_lines[:]
+        if new_lines:
+            new_lines.append("")
+        new_lines.extend(ocr_lines)
+        result.append(
+            Section(
+                text="\n".join(new_lines),
+                page=section.page,
+                bbox=section.bbox,
+                meta=section.meta,
+            )
+        )
+    return result
 
 
 class _TableBuilder:
@@ -137,8 +337,10 @@ class HTMLDocumentParser(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.sections: list[Section] = []
         self.title = ""
+        self._entries: list[tuple[int | None, Section]] = []
         self._text: list[str] = []
         self._skip_tag: str | None = None
+        self._skip_depth = 0
         self._table: _TableBuilder | None = None
         self._table_depth = 0
         self._heading_level = 0
@@ -147,21 +349,50 @@ class HTMLDocumentParser(HTMLParser):
         self._list_depth = 0
         self._in_title = False
         self._pre_depth = 0
+        self._main_depth = 0
+        self._main_index: int | None = None
+        self._next_main = 0
+        self._inline_gap = False
+        self._ocr_texts: list[str] = []
 
     # -- text helpers ------------------------------------------------------- #
+    def _emit(self, section: Section) -> None:
+        self._entries.append((self._main_index, section))
+
+    def _append_target(self, buffer: list[str], text: str) -> None:
+        if self._inline_gap:
+            self._inline_gap = False
+            last = ""
+            for chunk in reversed(buffer):
+                if chunk:
+                    last = chunk[-1]
+                    break
+            first = text[:1]
+            if (
+                last
+                and first
+                and last.isascii()
+                and last.isalnum()
+                and not first.isspace()
+                and first not in _NO_SPACE_BEFORE
+            ):
+                buffer.append(" ")
+        buffer.append(text)
+
     def _append(self, text: str) -> None:
         if self._table is not None:
             if self._table.in_caption:
-                self._table.caption.append(text)
+                self._append_target(self._table.caption, text)
             elif self._table.in_cell:
-                self._table.cell.append(text)
+                self._append_target(self._table.cell, text)
             return
         if self._heading_level:
-            self._heading.append(text)
+            self._append_target(self._heading, text)
             return
-        self._text.append(text)
+        self._append_target(self._text, text)
 
     def _newline(self) -> None:
+        self._inline_gap = False
         if self._table is not None:
             if self._table.in_cell:
                 self._table.cell.append(" ")
@@ -175,19 +406,24 @@ class HTMLDocumentParser(HTMLParser):
             self._text.append("\n")
 
     def _flush_text(self) -> None:
+        self._inline_gap = False
         text = normalize("".join(self._text))
         if text:
-            self.sections.append(Section(text=text))
+            self._emit(Section(text=text))
         self._text = []
 
     # -- HTMLParser --------------------------------------------------------- #
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         tag = tag.lower()
         if self._skip_tag is not None:
+            if tag == self._skip_tag and tag not in _VOID_TAGS:
+                self._skip_depth += 1
             return
-        if tag in _SKIP_TAGS:
+        if tag in _SKIP_TAGS or _is_hidden(attrs):
             if tag not in _VOID_TAGS:
                 self._skip_tag = tag
+                self._skip_depth = 1
+                self._inline_gap = False
             return
         if tag == "title":
             self._in_title = True
@@ -199,7 +435,15 @@ class HTMLDocumentParser(HTMLParser):
             self._newline()
             return
         if tag == "img":
-            alt = dict(attrs).get("alt") or ""
+            values = dict(attrs)
+            ocr_text = normalize(values.get("data-lamplume-ocr") or "").strip()
+            if ocr_text:
+                self._ocr_texts.append(ocr_text)
+                self._newline()
+                self._append(ocr_text)
+                self._newline()
+                return
+            alt = values.get("alt") or ""
             if alt.strip():
                 self._append(f"[图片: {alt.strip()}]")
             return
@@ -229,6 +473,14 @@ class HTMLDocumentParser(HTMLParser):
                 self._table.in_caption = True
             elif tag in _BLOCK_TAGS:
                 self._newline()
+            return
+
+        if tag == "main":
+            self._flush_text()
+            if self._main_depth == 0:
+                self._main_index = self._next_main
+                self._next_main += 1
+            self._main_depth += 1
             return
 
         if tag == "table":
@@ -262,8 +514,11 @@ class HTMLDocumentParser(HTMLParser):
     def handle_endtag(self, tag: str) -> None:
         tag = tag.lower()
         if self._skip_tag is not None:
-            if tag == self._skip_tag:
-                self._skip_tag = None
+            if tag == self._skip_tag and tag not in _VOID_TAGS:
+                self._skip_depth -= 1
+                if self._skip_depth <= 0:
+                    self._skip_tag = None
+                    self._skip_depth = 0
             return
         if tag == "title":
             self._in_title = False
@@ -275,7 +530,7 @@ class HTMLDocumentParser(HTMLParser):
                 if self._table_depth == 0 and self._table is not None:
                     table = self._table.finish(self._last_heading)
                     if table is not None and table.rows:
-                        self.sections.append(Section(table=table))
+                        self._emit(Section(table=table))
                     self._table = None
                 return
             if self._table_depth > 1:
@@ -288,6 +543,14 @@ class HTMLDocumentParser(HTMLParser):
                 self._table.in_caption = False
             elif tag in _BLOCK_TAGS:
                 self._newline()
+            return
+
+        if tag == "main":
+            self._flush_text()
+            if self._main_depth > 0:
+                self._main_depth -= 1
+                if self._main_depth == 0:
+                    self._main_index = None
             return
 
         if tag in _HEADINGS and self._heading_level:
@@ -311,6 +574,9 @@ class HTMLDocumentParser(HTMLParser):
             self._pre_depth = max(0, self._pre_depth - 1)
             self._newline()
             return
+        if tag in _INLINE_TAGS:
+            self._inline_gap = True
+            return
         if tag in _BLOCK_TAGS:
             self._newline()
 
@@ -331,22 +597,27 @@ class HTMLDocumentParser(HTMLParser):
         if self._table is not None:
             table = self._table.finish(self._last_heading)
             if table is not None and table.rows:
-                self.sections.append(Section(table=table))
+                self._emit(Section(table=table))
             self._table = None
         self._flush_text()
+        self.sections = _apply_ocr_updates(
+            _select_sections(self._entries), self._ocr_texts
+        )
 
 
 def parse_html_text(text: str, *, engine: str = "html", source: str = "") -> ParsedDocument:
     parser = HTMLDocumentParser()
     parser.feed(text)
     parser.close()
-    if not parser.sections:
+    title = normalize(parser.title).strip()
+    sections = _dedupe_image_alts(parser.sections, title)
+    if not sections:
         raise ParseError("HTML 中没有可提取的文本")
     return ParsedDocument(
-        sections=parser.sections,
+        sections=sections,
         meta={
             "engine": engine,
-            "title": normalize(parser.title).strip(),
+            "title": title,
             "source": source,
         },
     )

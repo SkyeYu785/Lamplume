@@ -4,16 +4,25 @@ from __future__ import annotations
 
 import hashlib
 import html
+import io
 import logging
+import os
 import re
+import shutil
+import subprocess
+import tempfile
 import threading
 import uuid
+from html.parser import HTMLParser
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
+
+import httpx
 
 from .. import db
 from ..config import get_settings
 from . import ingestion
+from .parser_core import decode_text
 from .parsing import SUPPORTED_EXTENSIONS, detect_extension_from_bytes
 
 logger = logging.getLogger(__name__)
@@ -269,6 +278,223 @@ def sync_folder_source(source_id: str) -> dict:
     return summary
 
 
+_MAX_OCR_IMAGES = 6
+_MAX_OCR_IMAGE_BYTES = 8 * 1024 * 1024
+_MIN_OCR_IMAGE_WIDTH = 120
+_MIN_OCR_IMAGE_HEIGHT = 40
+
+
+class _ImageTagCollector(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.images: list[tuple[str, dict[str, str | None]]] = []
+        self._skip_tag: str | None = None
+        self._skip_depth = 0
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        tag = tag.lower()
+        if self._skip_tag is not None:
+            if tag == self._skip_tag:
+                self._skip_depth += 1
+            return
+        if tag in {"nav", "footer", "aside"}:
+            self._skip_tag = tag
+            self._skip_depth = 1
+            return
+        if tag != "img":
+            return
+        values = dict(attrs)
+        alt = (values.get("alt") or "").strip()
+        src = (values.get("src") or "").strip()
+        if not alt or not src or src.startswith("data:"):
+            return
+        if str(values.get("aria-hidden") or "").strip().lower() == "true":
+            return
+        if "data-lamplume-ocr" in values:
+            return
+        raw = self.get_starttag_text()
+        if raw:
+            self.images.append((raw, values))
+
+    def handle_endtag(self, tag: str) -> None:
+        if self._skip_tag is None or tag.lower() != self._skip_tag:
+            return
+        self._skip_depth -= 1
+        if self._skip_depth <= 0:
+            self._skip_tag = None
+            self._skip_depth = 0
+
+
+def _enrich_html_with_ocr(data: bytes, base_url: str, settings) -> bytes:
+    """OCR text-bearing content images and attach their text to the saved HTML."""
+    from PIL import Image
+
+    from .ocr import ocr_available, ocr_image
+
+    if settings.ocr_mode == "off" or not ocr_available():
+        return data
+    text = decode_text(data)
+    collector = _ImageTagCollector()
+    try:
+        collector.feed(text)
+        collector.close()
+    except Exception:  # noqa: BLE001 - malformed HTML should not block import
+        return data
+    if not collector.images:
+        return data
+
+    replacements: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    with httpx.Client(
+        follow_redirects=True,
+        timeout=10.0,
+        headers={"User-Agent": "Lamplume/1.0"},
+    ) as client:
+        for raw, values in collector.images:
+            if len(replacements) >= _MAX_OCR_IMAGES:
+                break
+            src = (values.get("src") or "").strip()
+            image_url = urljoin(base_url, src)
+            if image_url in seen:
+                continue
+            seen.add(image_url)
+            try:
+                response = client.get(image_url)
+                response.raise_for_status()
+                content = response.content or b""
+                content_type = (response.headers.get("content-type") or "").lower()
+            except Exception as exc:  # noqa: BLE001 - best-effort image enrichment
+                logger.info("skip OCR for %s: %s", image_url, exc)
+                continue
+            if not content or len(content) > _MAX_OCR_IMAGE_BYTES:
+                continue
+            if content_type and not content_type.startswith("image/"):
+                continue
+            try:
+                with Image.open(io.BytesIO(content)) as image:
+                    width, height = image.size
+                    if width < _MIN_OCR_IMAGE_WIDTH or height < _MIN_OCR_IMAGE_HEIGHT:
+                        continue
+                    ocr_text = ocr_image(image, lang=settings.ocr_lang)
+            except Exception as exc:  # noqa: BLE001 - skip unreadable images
+                logger.info("OCR failed for %s: %s", image_url, exc)
+                continue
+            if not ocr_text:
+                continue
+            ocr_text = re.sub(r"[，,]\s*$", "。", ocr_text)
+            ocr_length = len(re.sub(r"[\W_]+", "", ocr_text))
+            alt_length = len(re.sub(r"[\W_]+", "", values.get("alt") or ""))
+            if ocr_length < max(16, int(alt_length * 1.5)):
+                continue
+            escaped = html.escape(ocr_text, quote=True).replace("\n", "&#10;")
+            stripped = raw.strip()
+            if stripped.endswith("/>"):
+                new_tag = f'{stripped[:-2].rstrip()} data-lamplume-ocr="{escaped}" />'
+            elif stripped.endswith(">"):
+                new_tag = f'{stripped[:-1].rstrip()} data-lamplume-ocr="{escaped}">'
+            else:
+                continue
+            replacements.append((raw, new_tag))
+    if not replacements:
+        return data
+    enriched = text
+    for raw, new_tag in replacements:
+        enriched = enriched.replace(raw, new_tag, 1)
+    return enriched.encode("utf-8")
+
+
+_MIN_STATIC_HTML_CHARS = 80
+
+
+def _find_headless_browser() -> str | None:
+    for name in (
+        "msedge",
+        "microsoft-edge",
+        "google-chrome",
+        "google-chrome-stable",
+        "chromium",
+        "chromium-browser",
+        "chrome",
+    ):
+        path = shutil.which(name)
+        if path:
+            return path
+    roots = (
+        os.environ.get("PROGRAMFILES"),
+        os.environ.get("PROGRAMFILES(X86)"),
+        os.environ.get("LOCALAPPDATA"),
+    )
+    relative_paths = (
+        ("Microsoft", "Edge", "Application", "msedge.exe"),
+        ("Google", "Chrome", "Application", "chrome.exe"),
+    )
+    for root in roots:
+        if not root:
+            continue
+        for relative in relative_paths:
+            candidate = os.path.join(root, *relative)
+            if os.path.isfile(candidate):
+                return candidate
+    for candidate in (
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+        "/usr/bin/google-chrome",
+        "/usr/bin/chromium",
+        "/usr/bin/chromium-browser",
+    ):
+        if os.path.isfile(candidate):
+            return candidate
+    return None
+
+
+def _render_with_headless_browser(url: str, timeout: float = 30.0) -> bytes | None:
+    browser = _find_headless_browser()
+    if not browser:
+        return None
+    with tempfile.TemporaryDirectory(prefix="lamplume-render-") as profile:
+        command = [
+            browser,
+            "--headless=new",
+            "--disable-gpu",
+            "--no-sandbox",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--disable-extensions",
+            "--disable-background-networking",
+            f"--user-data-dir={profile}",
+            "--virtual-time-budget=5000",
+            "--dump-dom",
+            url,
+        ]
+        try:
+            result = subprocess.run(command, capture_output=True, timeout=timeout)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            logger.info("headless render failed for %s: %s", url, exc)
+            return None
+    if result.returncode != 0:
+        logger.info("headless render exited %s for %s", result.returncode, url)
+        return None
+    output = result.stdout or b""
+    return output if output.strip() else None
+
+
+def _static_html_text_length(data: bytes) -> int:
+    from .html_doc import parse_html_text
+
+    try:
+        parsed = parse_html_text(decode_text(data))
+    except Exception:  # noqa: BLE001 - only used as a fallback heuristic
+        return 0
+    chars = 0
+    for section in parsed.sections:
+        if section.table is not None:
+            chars += len(section.table.title)
+            chars += sum(len(cell) for row in section.table.rows for cell in row)
+        else:
+            chars += len(re.sub(r"\s+", "", section.text or ""))
+    return chars
+
+
 def import_url(kb_id: str, url: str, name: str = "") -> dict:
     parsed = urlparse(url.strip())
     if parsed.scheme not in {"http", "https"} or not parsed.netloc:
@@ -309,6 +535,17 @@ def import_url(kb_id: str, url: str, name: str = "") -> dict:
         ext = fallback or ""
     if ext not in SUPPORTED_EXTENSIONS:
         raise ValueError(f"无法识别网页内容类型（{content_type or '未知'}）")
+
+    if ext in {".html", ".htm"}:
+        final_url = str(getattr(response, "url", None) or parsed.geturl())
+        if b"<script" in data.lower() and _static_html_text_length(data) < _MIN_STATIC_HTML_CHARS:
+            rendered = _render_with_headless_browser(final_url)
+            if rendered and _static_html_text_length(rendered) > _MIN_STATIC_HTML_CHARS:
+                data = rendered
+        try:
+            data = _enrich_html_with_ocr(data, final_url, settings)
+        except Exception as exc:  # noqa: BLE001 - OCR is best effort
+            logger.info("URL image OCR enrichment failed: %s", exc)
 
     title = ""
     if ext in {".html", ".htm"}:

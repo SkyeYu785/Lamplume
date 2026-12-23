@@ -107,6 +107,76 @@ def test_xlsx_keeps_empty_cells_aligned(tmp_path):
     assert table.rows == [["E-201", "", "12"]]
 
 
+def test_html_skips_hidden_and_keeps_richest_responsive_layout(tmp_path):
+    path = tmp_path / "about.html"
+    path.write_text(
+        "<html><head><title>关于圆周旅迹</title></head><body>"
+        "<div style='display:none'>隐藏文案</div>"
+        "<div hidden>隐藏属性</div>"
+        "<main>"
+        "<img alt='陪你出发的智能旅行伙伴'>"
+        "<ol><li>2024.01 创建行程</li></ol>"
+        "</main>"
+        "<main>"
+        "<h1>陪你出发的智能旅行伙伴</h1>"
+        "<h2>一个懂你的智能旅行伙伴</h2>"
+        "<p>圆周是一个聪明、为你带来惊喜的旅行伙伴。</p>"
+        "<h2>每次迭代</h2>"
+        "<p><strong>2024.01</strong><span>创建行程</span></p>"
+        "</main></body></html>",
+        encoding="utf-8",
+    )
+
+    parsed = parse_file(path)
+    text = "\n".join(section.text for section in parsed.sections if section.text)
+
+    assert "隐藏文案" not in text and "隐藏属性" not in text
+    assert text.count("陪你出发的智能旅行伙伴") == 1
+    assert "2024.01 创建行程" in text
+    assert "图片:" not in text
+
+
+def test_html_drops_image_alt_duplicating_visible_text(tmp_path):
+    path = tmp_path / "page.html"
+    path.write_text(
+        "<html><body><main>"
+        "<img alt='设备巡检规范'>"
+        "<h1>设备巡检规范</h1>"
+        "<p>每日巡检一次。</p>"
+        "<img alt='巡检流程图'>"
+        "</main></body></html>",
+        encoding="utf-8",
+    )
+
+    text = "\n".join(section.text for section in parse_file(path).sections if section.text)
+
+    assert "[图片: 设备巡检规范]" not in text
+    assert "[图片: 巡检流程图]" in text
+
+
+def test_html_uses_image_ocr_text_and_replaces_shorter_copy(tmp_path):
+    path = tmp_path / "about.html"
+    path.write_text(
+        "<html><body>"
+        "<main><img alt='简介' data-lamplume-ocr='一个懂你的智能旅行伙伴&#10;"
+        "圆周是一个聪明、为我、带来惊喜并能陪我出发的智能旅行伙伴。&#10;"
+        "圆周的智能感能把嘈杂信息变清晰。'></main>"
+        "<main><h1>陪你出发</h1><h2>一个懂你的智能旅行伙伴</h2>"
+        "<p>圆周是一个聪明、为你、带来惊喜并能陪你出发的智能旅行伙伴：</p>"
+        "<p>圆周的智能感能把嘈杂信息变清晰。</p></main>"
+        "</body></html>",
+        encoding="utf-8",
+    )
+
+    parsed = parse_file(path)
+    text = "\n".join(section.text for section in parsed.sections if section.text)
+
+    assert "圆周是一个聪明、为我、带来惊喜并能陪我出发的智能旅行伙伴。" in text
+    assert "为你、带来惊喜" not in text
+    assert "[图片: 简介]" not in text
+    assert text.count("圆周的智能感能把嘈杂信息变清晰。") == 1
+
+
 def test_table_continuation_heuristics():
     last = {
         "page": 1,

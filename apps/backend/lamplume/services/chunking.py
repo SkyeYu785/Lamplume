@@ -459,6 +459,54 @@ def _apply_timeline(chunk: Chunk, timeline: list[dict[str, Any]] | None) -> None
     chunk.meta["end_seconds"] = last["end_seconds"]
 
 
+def _merge_tiny_heading_blocks(
+    items: list[tuple[Any, int, int, Block]],
+    limit: int,
+) -> list[tuple[Any, int, int, Block]]:
+    """Merge a tiny heading-only block into the next nested section block."""
+    merged: list[tuple[Any, int, int, Block]] = []
+    index = 0
+    while index < len(items):
+        section, section_index, block_index, block = items[index]
+        if (
+            index + 1 < len(items)
+            and block.table is None
+            and block.kind == "text"
+            and block.heading
+            and not (isinstance(section.meta, dict) and section.meta.get("timeline"))
+            and count_tokens(_block_prefix(block) + block.text) <= limit
+        ):
+            next_section, next_section_index, next_block_index, next_block = items[index + 1]
+            is_nested_heading = (
+                next_block.table is None
+                and next_block.kind == "text"
+                and next_block.heading.startswith(block.heading + " > ")
+                and next_block.page == block.page
+                and not (
+                    isinstance(next_section.meta, dict)
+                    and next_section.meta.get("timeline")
+                )
+            )
+            if is_nested_heading and block.text.strip() and next_block.text.strip():
+                combined = Block(
+                    heading=next_block.heading,
+                    text=block.text.strip() + "\n\n" + next_block.text.strip(),
+                    page=next_block.page,
+                    offset=next_block.offset,
+                    table=None,
+                    section=next_block.section,
+                    meta=dict(next_block.meta),
+                    kind=next_block.kind,
+                    language=next_block.language,
+                )
+                merged.append((next_section, next_section_index, next_block_index, combined))
+                index += 2
+                continue
+        merged.append((section, section_index, block_index, block))
+        index += 1
+    return merged
+
+
 def _normalize_params(child_tokens: int, overlap_tokens: int) -> tuple[int, int]:
     child = max(48, int(child_tokens))
     overlap = max(0, min(int(overlap_tokens), child // 3))
@@ -504,71 +552,75 @@ def chunk_sections(
 
     chunks: list[Chunk] = []
     headings: list[str] = []
-
+    items: list[tuple[Any, int, int, Block]] = []
     for section_index, section in enumerate(sections):
+        for block_index, block in enumerate(_iter_blocks(section, headings, section_index)):
+            items.append((section, section_index, block_index, block))
+    items = _merge_tiny_heading_blocks(items, max(48, default_child // 4))
+
+    for section, section_index, block_index, block in items:
         section_meta = section.meta if isinstance(section.meta, dict) else {}
         timeline = section_meta.get("timeline")
         is_subtitle = bool(timeline) or section_meta.get("kind") == "subtitle"
 
-        for block_index, block in enumerate(_iter_blocks(section, headings, section_index)):
-            is_table = block.table is not None
-            is_code = block.kind == "code"
-            if is_table:
-                active_child, active_overlap = table_child, table_overlap
-            elif is_code:
-                active_child, active_overlap = code_child, code_overlap
-            elif is_subtitle:
-                active_child, active_overlap = subtitle_child, subtitle_overlap
-            else:
-                active_child, active_overlap = default_child, default_overlap
-            active_parent = max(active_child * 2, base_parent_tokens)
+        is_table = block.table is not None
+        is_code = block.kind == "code"
+        if is_table:
+            active_child, active_overlap = table_child, table_overlap
+        elif is_code:
+            active_child, active_overlap = code_child, code_overlap
+        elif is_subtitle:
+            active_child, active_overlap = subtitle_child, subtitle_overlap
+        else:
+            active_child, active_overlap = default_child, default_overlap
+        active_parent = max(active_child * 2, base_parent_tokens)
 
-            prefix = _block_prefix(block)
-            prefix_tokens = count_tokens(prefix)
-            fence_open = f"```{block.language}\n" if is_code else ""
-            fence_close = "\n```" if is_code else ""
-            if is_code:
-                prefix_tokens += count_tokens(fence_open) + count_tokens(fence_close)
-            parts_budget = max(32, active_child - prefix_tokens)
-            if is_table:
-                parts = _table_parts(block.table, parts_budget)
-            elif is_code:
-                parts = _code_parts(block.text, parts_budget, base_offset=block.offset)
-            else:
-                parts = _split_parts(block.text, parts_budget, base_offset=block.offset)
-            if not parts:
-                continue
+        prefix = _block_prefix(block)
+        prefix_tokens = count_tokens(prefix)
+        fence_open = f"```{block.language}\n" if is_code else ""
+        fence_close = "\n```" if is_code else ""
+        if is_code:
+            prefix_tokens += count_tokens(fence_open) + count_tokens(fence_close)
+        parts_budget = max(32, active_child - prefix_tokens)
+        if is_table:
+            parts = _table_parts(block.table, parts_budget)
+        elif is_code:
+            parts = _code_parts(block.text, parts_budget, base_offset=block.offset)
+        else:
+            parts = _split_parts(block.text, parts_budget, base_offset=block.offset)
+        if not parts:
+            continue
 
-            meta: dict[str, Any] = {"section": section_index}
-            if block.heading:
-                meta["heading"] = block.heading
-            if is_table and block.table is not None and block.table.title:
-                meta["table"] = block.table.title
-            if is_code:
-                meta["code"] = (block.language.split()[0] if block.language else "text") or "text"
+        meta: dict[str, Any] = {"section": section_index}
+        if block.heading:
+            meta["heading"] = block.heading
+        if is_table and block.table is not None and block.table.title:
+            meta["table"] = block.table.title
+        if is_code:
+            meta["code"] = (block.language.split()[0] if block.language else "text") or "text"
 
-            parent_budget = max(active_child, active_parent - prefix_tokens)
-            for group_index, group in enumerate(
-                _pack_parts(parts, parent_budget, 0, is_table, is_code)
+        parent_budget = max(active_child, active_parent - prefix_tokens)
+        for group_index, group in enumerate(
+            _pack_parts(parts, parent_budget, 0, is_table, is_code)
+        ):
+            key = f"{section_index}:{block_index}:{group_index}"
+            parent_chunk = _build_chunk(
+                block, prefix, fence_open, fence_close, meta, group,
+                "parent", key, None, is_table, is_code,
+            )
+            _apply_timeline(parent_chunk, timeline)
+            chunks.append(parent_chunk)
+
+            child_budget = parts_budget
+            for child_group in _pack_parts(
+                group, child_budget, active_overlap, is_table, is_code
             ):
-                key = f"{section_index}:{block_index}:{group_index}"
-                parent_chunk = _build_chunk(
-                    block, prefix, fence_open, fence_close, meta, group,
-                    "parent", key, None, is_table, is_code,
+                child_chunk = _build_chunk(
+                    block, prefix, fence_open, fence_close, meta, child_group,
+                    "child", None, key, is_table, is_code,
                 )
-                _apply_timeline(parent_chunk, timeline)
-                chunks.append(parent_chunk)
-
-                child_budget = parts_budget
-                for child_group in _pack_parts(
-                    group, child_budget, active_overlap, is_table, is_code
-                ):
-                    child_chunk = _build_chunk(
-                        block, prefix, fence_open, fence_close, meta, child_group,
-                        "child", None, key, is_table, is_code,
-                    )
-                    _apply_timeline(child_chunk, timeline)
-                    chunks.append(child_chunk)
+                _apply_timeline(child_chunk, timeline)
+                chunks.append(child_chunk)
 
     return chunks
 

@@ -57,6 +57,21 @@ def test_offsets_point_into_the_section_text():
     assert text[child.start_offset : child.end_offset] == body
 
 
+def test_tiny_heading_block_merges_into_next_nested_section():
+    sections = [
+        Section("# 出发"),
+        Section("# 出发\n\n智能旅行伙伴。"),
+        Section("# 出发\n\n## 详情\n\n圆周是一个聪明的旅行伙伴。"),
+    ]
+    chunks = chunk_sections(sections, child_tokens=320, parent_tokens=1400)
+    children = _children(chunks)
+
+    assert len(children) == 1
+    assert children[0].meta["heading"] == "出发 > 详情"
+    assert "智能旅行伙伴。" in children[0].text
+    assert "圆周是一个聪明的旅行伙伴。" in children[0].text
+
+
 def test_chunking_preserves_page_numbers():
     chunks = chunk_sections(
         [Section("第一页的内容。", page=1), Section("第二页的内容。", page=2)],
