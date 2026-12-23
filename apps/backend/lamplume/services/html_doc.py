@@ -14,7 +14,7 @@ from html.parser import HTMLParser
 
 from .document import ParsedDocument, Section, Table
 from .parser_core import ParseError, split_header
-from .text import normalize
+from .text import CONTROL_RE, map_compat, normalize
 
 _SKIP_TAGS = {
     "script",
@@ -202,6 +202,19 @@ def _dedupe_image_alts(sections: list[Section], title: str = "") -> list[Section
     return result
 
 
+def _normalize_pre(text: str) -> str:
+    """Clean a <pre> block while preserving indentation and internal spacing."""
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    text = CONTROL_RE.sub(" ", text).replace("\u200b", "").replace("\ufeff", "")
+    text = map_compat(text)
+    lines = [line.rstrip() for line in text.split("\n")]
+    while lines and not lines[0].strip():
+        lines.pop(0)
+    while lines and not lines[-1].strip():
+        lines.pop()
+    return "\n".join(lines)
+
+
 def _apply_ocr_updates(sections: list[Section], ocr_texts: list[str]) -> list[Section]:
     """Replace a shortened layout paragraph with the fuller OCR text of its image."""
     if not ocr_texts:
@@ -210,6 +223,9 @@ def _apply_ocr_updates(sections: list[Section], ocr_texts: list[str]) -> list[Se
     result: list[Section] = []
     for section in sections:
         if section.table is not None or not section.text:
+            result.append(section)
+            continue
+        if (section.text or "").lstrip().startswith("```"):
             result.append(section)
             continue
         lines = section.text.split("\n")
@@ -349,6 +365,7 @@ class HTMLDocumentParser(HTMLParser):
         self._list_depth = 0
         self._in_title = False
         self._pre_depth = 0
+        self._pre_text: list[str] = []
         self._main_depth = 0
         self._main_index: int | None = None
         self._next_main = 0
@@ -424,6 +441,12 @@ class HTMLDocumentParser(HTMLParser):
                 self._skip_tag = tag
                 self._skip_depth = 1
                 self._inline_gap = False
+            return
+        if self._pre_depth:
+            if tag == "pre":
+                self._pre_depth += 1
+            elif tag == "br":
+                self._pre_text.append("\n")
             return
         if tag == "title":
             self._in_title = True
@@ -505,8 +528,9 @@ class HTMLDocumentParser(HTMLParser):
             self._text.append(f"{indent}- ")
             return
         if tag == "pre":
+            self._flush_text()
             self._pre_depth += 1
-            self._newline()
+            self._pre_text = []
             return
         if tag in _BLOCK_TAGS:
             self._newline()
@@ -519,6 +543,16 @@ class HTMLDocumentParser(HTMLParser):
                 if self._skip_depth <= 0:
                     self._skip_tag = None
                     self._skip_depth = 0
+            return
+        if self._pre_depth:
+            if tag == "pre":
+                self._pre_depth -= 1
+                if self._pre_depth == 0:
+                    cleaned = _normalize_pre("".join(self._pre_text))
+                    self._pre_text = []
+                    if cleaned:
+                        fence = "~~~~" if "```" in cleaned else "```"
+                        self._emit(Section(text=f"{fence}\n{cleaned}\n{fence}"))
             return
         if tag == "title":
             self._in_title = False
@@ -570,10 +604,6 @@ class HTMLDocumentParser(HTMLParser):
         if tag == "li":
             self._newline()
             return
-        if tag == "pre":
-            self._pre_depth = max(0, self._pre_depth - 1)
-            self._newline()
-            return
         if tag in _INLINE_TAGS:
             self._inline_gap = True
             return
@@ -583,13 +613,15 @@ class HTMLDocumentParser(HTMLParser):
     def handle_data(self, data: str) -> None:
         if self._skip_tag is not None:
             return
+        if self._pre_depth:
+            self._pre_text.append(data)
+            return
         if self._in_title:
             self.title += data
             return
         if not data:
             return
-        if not self._pre_depth:
-            data = _WS.sub(" ", data)
+        data = _WS.sub(" ", data)
         self._append(data)
 
     def close(self) -> None:

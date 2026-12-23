@@ -73,6 +73,41 @@ def test_markdown_horizontal_rules_are_not_front_matter(tmp_path):
     assert "# 标题" in text
 
 
+def test_markdown_code_block_preserves_indentation(tmp_path):
+    path = tmp_path / "code.md"
+    path.write_text(
+        "# 示例\n\n```python\ndef foo():\n    if True:\n        return 1\n```\n",
+        encoding="utf-8",
+    )
+
+    parsed = parse_file(path)
+    code_text = "\n".join(
+        section.text or "" for section in parsed.sections if "def foo" in (section.text or "")
+    )
+    assert "    if True:" in code_text
+    assert "        return 1" in code_text
+
+    chunks = chunk_sections(parsed.sections, child_tokens=120, parent_tokens=300)
+    child_text = "\n".join(chunk.text for chunk in chunks if chunk.level == "child")
+    assert "    if True:" in child_text
+    assert "        return 1" in child_text
+
+
+def test_html_pre_preserves_indentation(tmp_path):
+    path = tmp_path / "code.html"
+    path.write_text(
+        "<html><body><h1>示例</h1>"
+        "<pre><code>def foo():\n    if True:\n        return 1\n</code></pre>"
+        "</body></html>",
+        encoding="utf-8",
+    )
+
+    parsed = parse_file(path)
+    text = "\n".join(section.text or "" for section in parsed.sections if section.text)
+    assert "    if True:" in text
+    assert "        return 1" in text
+
+
 def test_html_skips_chrome_and_keeps_tables(tmp_path):
     path = tmp_path / "page.html"
     path.write_text(

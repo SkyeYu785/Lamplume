@@ -13,7 +13,7 @@ from pathlib import Path
 
 from .document import ParsedDocument, Section, Table
 from .parser_core import ParseError, read_text, split_header
-from .text import join_inline, normalize
+from .text import CONTROL_RE, SPACE_RE, join_inline, map_compat
 
 _ATX_HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
 _SETEXT = re.compile(r"^\s*(=+|-+)\s*$")
@@ -116,8 +116,45 @@ def _front_matter_section(data: dict[str, object]) -> str:
     return "\n".join(lines)
 
 
+_LEADING_WS = re.compile(r"^[ \t\u3000]*")
+
+
+def _clean_markdown_line(line: str) -> str:
+    """Clean a normal Markdown line while keeping leading indentation."""
+    leading = _LEADING_WS.match(line).group(0)
+    rest = line[len(leading) :]
+    rest = CONTROL_RE.sub(" ", rest)
+    rest = map_compat(rest).replace("\u200b", "").replace("\ufeff", "")
+    rest = SPACE_RE.sub(" ", rest).rstrip()
+    return leading + rest
+
+
+def _clean_code_line(line: str) -> str:
+    """Clean a code line without touching its indentation or internal spacing."""
+    line = CONTROL_RE.sub(" ", line).replace("\u200b", "").replace("\ufeff", "")
+    return map_compat(line).rstrip()
+
+
+def _normalize_markdown_lines(text: str) -> list[str]:
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    lines: list[str] = []
+    fence_marker = ""
+    for raw in text.split("\n"):
+        if fence_marker:
+            cleaned = _clean_code_line(raw)
+            lines.append(cleaned)
+            if cleaned.strip().startswith(fence_marker):
+                fence_marker = ""
+            continue
+        fence = _FENCE.match(raw)
+        if fence:
+            fence_marker = fence.group(1)
+        lines.append(_clean_markdown_line(raw))
+    return lines
+
+
 def parse_markdown_text(text: str, *, stem: str = "", engine: str = "text") -> ParsedDocument:
-    lines = normalize(text).split("\n")
+    lines = _normalize_markdown_lines(text)
     front_matter, start = _parse_front_matter(lines)
     sections: list[Section] = []
     blocks: list[str] = []
