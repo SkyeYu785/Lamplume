@@ -2,10 +2,19 @@ export class ApiError extends Error {}
 
 export class AuthRequiredError extends ApiError {}
 
+const CONNECTION_ERROR_MESSAGE = '无法连接本地服务，请确认服务已启动';
+const TIMEOUT_ERROR_MESSAGE = '本地服务响应超时，请确认服务已启动并重试';
+const DEFAULT_TIMEOUT_MS = 30_000;
+const DOWNLOAD_TIMEOUT_MS = 120_000;
+const STREAM_IDLE_TIMEOUT_MS = 120_000;
+const SESSION_TIMEOUT_MS = 5_000;
+
 type ApiOptions = {
   method?: string;
   json?: unknown;
   form?: FormData;
+  signal?: AbortSignal;
+  timeoutMs?: number;
 };
 
 const STORAGE_KEY = 'lamplume.apiKey';
@@ -63,13 +72,96 @@ export function subscribeAuthState(listener: (required: boolean) => void): () =>
   };
 }
 
-async function fetchLocalSessionKey(): Promise<string | null> {
+function isAbortError(error: unknown): boolean {
+  return (
+    (typeof DOMException !== 'undefined' &&
+      error instanceof DOMException &&
+      error.name === 'AbortError') ||
+    (typeof error === 'object' &&
+      error !== null &&
+      (error as { name?: unknown }).name === 'AbortError')
+  );
+}
+
+function normalizeFetchFailure(
+  error: unknown,
+  timedOut: boolean,
+  callerSignal?: AbortSignal,
+): unknown {
+  if (timedOut) return new ApiError(TIMEOUT_ERROR_MESSAGE);
+  if (callerSignal?.aborted) return error;
+  return new ApiError(CONNECTION_ERROR_MESSAGE);
+}
+
+function normalizeBodyFailure(
+  error: unknown,
+  timedOut: boolean,
+  callerSignal?: AbortSignal,
+): unknown {
+  if (timedOut) return new ApiError(TIMEOUT_ERROR_MESSAGE);
+  if (callerSignal?.aborted) return error;
+  if (error instanceof TypeError || isAbortError(error)) {
+    return new ApiError(CONNECTION_ERROR_MESSAGE);
+  }
+  return error;
+}
+
+type FetchContext = {
+  response: Response;
+  timedOut: () => boolean;
+  cleanup: () => void;
+};
+
+async function localFetch(
+  url: string,
+  init: RequestInit,
+  options: { signal?: AbortSignal; timeoutMs?: number } = {},
+): Promise<FetchContext> {
+  const controller = new AbortController();
+  let timedOut = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const onAbort = () => controller.abort(options.signal?.reason);
+  if (options.signal) {
+    if (options.signal.aborted) controller.abort(options.signal.reason);
+    else options.signal.addEventListener('abort', onAbort, { once: true });
+  }
+  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  if (timeoutMs > 0) {
+    timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
+  }
+  const cleanup = () => {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      timer = undefined;
+    }
+    options.signal?.removeEventListener('abort', onAbort);
+  };
   try {
-    const response = await fetch(SESSION_PATH, {
-      method: 'GET',
-      headers: { Accept: 'application/json' },
-      cache: 'no-store',
-    });
+    const response = await fetch(url, { ...init, signal: controller.signal });
+    return { response, timedOut: () => timedOut, cleanup };
+  } catch (error) {
+    cleanup();
+    throw normalizeFetchFailure(error, timedOut, options.signal);
+  }
+}
+
+async function fetchLocalSessionKey(): Promise<string | null> {
+  let cleanup: (() => void) | null = null;
+  try {
+    const ctx = await localFetch(
+      SESSION_PATH,
+      {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+        cache: 'no-store',
+      },
+      { timeoutMs: SESSION_TIMEOUT_MS },
+    );
+    cleanup = ctx.cleanup;
+    const { response } = ctx;
     if (!response.ok) return null;
     const data = (await response.json()) as { api_key?: unknown };
     if (typeof data?.api_key !== 'string' || !data.api_key) return null;
@@ -77,6 +169,8 @@ async function fetchLocalSessionKey(): Promise<string | null> {
     return data.api_key;
   } catch {
     return null;
+  } finally {
+    cleanup?.();
   }
 }
 
@@ -107,35 +201,48 @@ function buildInit(options: ApiOptions, key: string): RequestInit {
 
 async function request<T>(path: string, options: ApiOptions, retried: boolean): Promise<T> {
   const usedKey = readStoredKey();
-  const response = await fetch(`/v1${path}`, buildInit(options, usedKey));
-  if (response.status === 401) {
-    if (!retried) {
-      const refreshed = await refreshFromLocalSession();
-      if (refreshed && refreshed !== usedKey) {
-        return request<T>(path, options, true);
+  const ctx = await localFetch(`/v1${path}`, buildInit(options, usedKey), {
+    signal: options.signal,
+    timeoutMs: options.timeoutMs,
+  });
+  try {
+    const { response } = ctx;
+    if (response.status === 401) {
+      ctx.cleanup();
+      if (!retried) {
+        const refreshed = await refreshFromLocalSession();
+        if (refreshed && refreshed !== usedKey) {
+          return request<T>(path, options, true);
+        }
       }
+      writeStoredKey('');
+      setAuthRequired(true);
+      throw new AuthRequiredError('API Key 缺失或已失效，请输入新的 API Key');
     }
-    writeStoredKey('');
-    setAuthRequired(true);
-    throw new AuthRequiredError('API Key 缺失或已失效，请输入新的 API Key');
-  }
-  if (!response.ok) {
-    let detail = `请求失败（HTTP ${response.status}）`;
+    if (!response.ok) {
+      let detail = `请求失败（HTTP ${response.status}）`;
+      try {
+        const data = await response.json();
+        if (typeof data?.detail === 'string') detail = data.detail;
+        else if (Array.isArray(data?.detail)) {
+          detail = data.detail
+            .map((item: { msg?: string }) => item?.msg ?? JSON.stringify(item))
+            .join('；');
+        }
+      } catch {
+        // keep the default message
+      }
+      throw new ApiError(detail);
+    }
+    if (response.status === 204) return null as T;
     try {
-      const data = await response.json();
-      if (typeof data?.detail === 'string') detail = data.detail;
-      else if (Array.isArray(data?.detail)) {
-        detail = data.detail
-          .map((item: { msg?: string }) => item?.msg ?? JSON.stringify(item))
-          .join('；');
-      }
-    } catch {
-      // keep the default message
+      return (await response.json()) as T;
+    } catch (error) {
+      throw normalizeBodyFailure(error, ctx.timedOut(), options.signal);
     }
-    throw new ApiError(detail);
+  } finally {
+    ctx.cleanup();
   }
-  if (response.status === 204) return null as T;
-  return (await response.json()) as T;
 }
 
 export async function api<T>(path: string, options: ApiOptions = {}): Promise<T> {
@@ -157,44 +264,66 @@ function filenameFromDisposition(value: string | null): string | null {
 }
 
 /** Download a binary endpoint (e.g. knowledge-base export) with API-key handling. */
-export async function apiDownload(path: string): Promise<{ blob: Blob; filename: string | null }> {
+export async function apiDownload(
+  path: string,
+  options: { signal?: AbortSignal; timeoutMs?: number } = {},
+): Promise<{ blob: Blob; filename: string | null }> {
   const build = (key: string): RequestInit => ({
     method: 'GET',
     headers: key ? { Authorization: `Bearer ${key}` } : {},
   });
   const usedKey = readStoredKey();
-  let response = await fetch(`/v1${path}`, build(usedKey));
-  if (response.status === 401) {
-    const refreshed = await refreshFromLocalSession();
-    if (refreshed && refreshed !== usedKey) {
-      response = await fetch(`/v1${path}`, build(refreshed));
-    }
+  const timeoutMs = options.timeoutMs ?? DOWNLOAD_TIMEOUT_MS;
+  let ctx = await localFetch(`/v1${path}`, build(usedKey), {
+    signal: options.signal,
+    timeoutMs,
+  });
+  try {
+    let response = ctx.response;
     if (response.status === 401) {
-      writeStoredKey('');
-      setAuthRequired(true);
-      throw new AuthRequiredError('API Key 缺失或已失效，请输入新的 API Key');
+      ctx.cleanup();
+      const refreshed = await refreshFromLocalSession();
+      if (refreshed && refreshed !== usedKey) {
+        ctx = await localFetch(`/v1${path}`, build(refreshed), {
+          signal: options.signal,
+          timeoutMs,
+        });
+        response = ctx.response;
+      }
+      if (response.status === 401) {
+        writeStoredKey('');
+        setAuthRequired(true);
+        throw new AuthRequiredError('API Key 缺失或已失效，请输入新的 API Key');
+      }
     }
-  }
-  if (!response.ok) {
-    let detail = `请求失败（HTTP ${response.status}）`;
+    if (!response.ok) {
+      let detail = `请求失败（HTTP ${response.status}）`;
+      try {
+        const data = await response.json();
+        if (typeof data?.detail === 'string') detail = data.detail;
+      } catch {
+        // keep the default message
+      }
+      throw new ApiError(detail);
+    }
     try {
-      const data = await response.json();
-      if (typeof data?.detail === 'string') detail = data.detail;
-    } catch {
-      // keep the default message
+      return {
+        blob: await response.blob(),
+        filename: filenameFromDisposition(response.headers.get('content-disposition')),
+      };
+    } catch (error) {
+      throw normalizeBodyFailure(error, ctx.timedOut(), options.signal);
     }
-    throw new ApiError(detail);
+  } finally {
+    ctx.cleanup();
   }
-  return {
-    blob: await response.blob(),
-    filename: filenameFromDisposition(response.headers.get('content-disposition')),
-  };
 }
 
 type StreamOptions = {
   method?: string;
   json?: unknown;
   signal?: AbortSignal;
+  timeoutMs?: number;
 };
 
 /** Open a streaming (SSE) request with the same API-key handling as `api`. */
@@ -205,7 +334,6 @@ export async function apiStream(path: string, options: StreamOptions = {}): Prom
     const init: RequestInit = {
       method: options.method ?? 'GET',
       headers,
-      signal: options.signal,
     };
     if (options.json !== undefined) {
       headers['Content-Type'] = 'application/json';
@@ -214,33 +342,112 @@ export async function apiStream(path: string, options: StreamOptions = {}): Prom
     return init;
   };
 
-  const usedKey = readStoredKey();
-  let response = await fetch(`/v1${path}`, buildInitFor(usedKey));
-  if (response.status === 401) {
-    const refreshed = await refreshFromLocalSession();
-    if (refreshed && refreshed !== usedKey) {
-      response = await fetch(`/v1${path}`, buildInitFor(refreshed));
+  const controller = new AbortController();
+  let timedOut = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let cleaned = false;
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      timer = undefined;
     }
-    if (response.status === 401) {
-      writeStoredKey('');
-      setAuthRequired(true);
-      throw new AuthRequiredError('API Key 缺失或已失效，请输入新的 API Key');
+    options.signal?.removeEventListener('abort', onAbort);
+  };
+  const armTimeout = () => {
+    if (timer !== undefined) clearTimeout(timer);
+    const timeoutMs = options.timeoutMs ?? STREAM_IDLE_TIMEOUT_MS;
+    if (timeoutMs > 0) {
+      timer = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, timeoutMs);
     }
+  };
+  const onAbort = () => controller.abort(options.signal?.reason);
+  if (options.signal) {
+    if (options.signal.aborted) controller.abort(options.signal.reason);
+    else options.signal.addEventListener('abort', onAbort, { once: true });
   }
-  if (!response.ok) {
-    let detail = `请求失败（HTTP ${response.status}）`;
+  armTimeout();
+
+  const open = async (key: string): Promise<Response> => {
     try {
-      const data = await response.json();
-      if (typeof data?.detail === 'string') detail = data.detail;
-      else if (Array.isArray(data?.detail)) {
-        detail = data.detail
-          .map((item: { msg?: string }) => item?.msg ?? JSON.stringify(item))
-          .join('；');
-      }
-    } catch {
-      // keep the default message
+      return await fetch(`/v1${path}`, {
+        ...buildInitFor(key),
+        signal: controller.signal,
+      });
+    } catch (error) {
+      cleanup();
+      throw normalizeFetchFailure(error, timedOut, options.signal);
     }
-    throw new ApiError(detail);
+  };
+
+  try {
+    const usedKey = readStoredKey();
+    let response = await open(usedKey);
+    if (response.status === 401) {
+      const refreshed = await refreshFromLocalSession();
+      if (refreshed && refreshed !== usedKey) {
+        response = await open(refreshed);
+      }
+      if (response.status === 401) {
+        writeStoredKey('');
+        setAuthRequired(true);
+        throw new AuthRequiredError('API Key 缺失或已失效，请输入新的 API Key');
+      }
+    }
+    if (!response.ok) {
+      let detail = `请求失败（HTTP ${response.status}）`;
+      try {
+        const data = await response.json();
+        if (typeof data?.detail === 'string') detail = data.detail;
+        else if (Array.isArray(data?.detail)) {
+          detail = data.detail
+            .map((item: { msg?: string }) => item?.msg ?? JSON.stringify(item))
+            .join('；');
+        }
+      } catch {
+        // keep the default message
+      }
+      throw new ApiError(detail);
+    }
+    if (!response.body) {
+      cleanup();
+      return response;
+    }
+    const reader = response.body.getReader();
+    const stream = new ReadableStream<Uint8Array>({
+      async pull(streamController) {
+        armTimeout();
+        try {
+          const { value, done } = await reader.read();
+          if (done) {
+            cleanup();
+            streamController.close();
+            return;
+          }
+          armTimeout();
+          streamController.enqueue(value);
+        } catch (error) {
+          cleanup();
+          if (timedOut) streamController.error(new ApiError(TIMEOUT_ERROR_MESSAGE));
+          else streamController.error(normalizeBodyFailure(error, false, options.signal));
+        }
+      },
+      cancel(reason) {
+        cleanup();
+        return reader.cancel(reason);
+      },
+    });
+    return new Response(stream, {
+      status: response.status,
+      statusText: response.statusText,
+      headers: response.headers,
+    });
+  } catch (error) {
+    cleanup();
+    throw error;
   }
-  return response;
 }

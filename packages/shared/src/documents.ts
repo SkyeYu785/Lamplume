@@ -51,7 +51,11 @@ export async function uploadDocuments(
       const result = await api<{
         accepted: DocumentOut[];
         rejected: UploadRejected[];
-      }>(`/knowledge-bases/${kbId}/documents`, { method: 'POST', form });
+      }>(`/knowledge-bases/${kbId}/documents`, {
+        method: 'POST',
+        form,
+        timeoutMs: 120_000,
+      });
       accepted.push(...(result.accepted || []));
       rejected.push(...(result.rejected || []));
     } catch (error) {

@@ -1696,6 +1696,7 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
       const result = await api<KnowledgeBaseImportResponse>('/knowledge-bases/import', {
         method: 'POST',
         form,
+        timeoutMs: 300_000,
       });
       toast(
         `已导入知识库「${result.kb.name}」：${result.documents} 篇文档${
