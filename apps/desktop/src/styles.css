@@ -809,6 +809,34 @@ button.small {
   word-break: break-word;
 }
 .loading { flex: 1; display: flex; align-items: center; justify-content: center; color: var(--text-3); }
+.config-error-card {
+  width: min(560px, calc(100% - 48px));
+  padding: 20px;
+  color: var(--text-1);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: var(--shadow-card);
+}
+.config-error-card h2 { margin: 0 0 10px; font-size: 16px; }
+.config-error-card p { margin: 0 0 10px; line-height: 1.55; word-break: break-word; }
+.config-error-card .muted { color: var(--text-3); font-size: var(--fs-sm); }
+.config-error-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+.config-backup-path { margin: 0 0 10px; font-size: var(--fs-sm); word-break: break-all; }
+.config-backup-content {
+  margin: 0;
+  padding: 10px 12px;
+  max-height: 50vh;
+  overflow: auto;
+  font-size: var(--fs-xs);
+  line-height: 1.5;
+  color: var(--text-2);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
 
 /* Scrollbars */
 ::-webkit-scrollbar { width: 6px; height: 6px; }

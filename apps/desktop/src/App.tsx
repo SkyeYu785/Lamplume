@@ -2,7 +2,7 @@ import { ReactNode, useEffect, useId, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
-import { ConfirmDialog, InfoTip, useToast } from './ui';
+import { ConfirmDialog, InfoTip, Modal, useToast } from './ui';
 
 type AppConfig = {
   embedding_base_url: string;
@@ -577,6 +577,8 @@ function App() {
   const [regenPrompt, setRegenPrompt] = useState(false);
   const [regenerating, setRegenerating] = useState(false);
   const [configError, setConfigError] = useState('');
+  const [resettingConfig, setResettingConfig] = useState(false);
+  const [configBackup, setConfigBackup] = useState<{ path: string; content: string } | null>(null);
   const [testing, setTesting] = useState<ProviderKind | ''>('');
   const [verifications, setVerifications] = useState<Partial<Record<ProviderKind, TestResult>>>({});
   const [startAnywayPrompt, setStartAnywayPrompt] = useState(false);
@@ -592,6 +594,9 @@ function App() {
   const logRef = useRef<HTMLPreElement>(null);
   const configRef = useRef<AppConfig | null>(null);
   const saveRevRef = useRef(0);
+  const saveTimerRef = useRef<number | null>(null);
+  const dirtyRef = useRef(false);
+  const saveInFlightRef = useRef<Promise<void> | null>(null);
   const serviceActiveRef = useRef(false);
   const followRef = useRef(true);
   const isMac = /Mac/i.test(navigator.userAgent);
@@ -601,6 +606,58 @@ function App() {
   const showError = (text: string) => toast.error(text);
   const showNotice = (text: string) => toast.notice(text);
   const showSuccess = (text: string) => toast.success(text);
+
+  const markDirty = () => {
+    dirtyRef.current = true;
+    setDirty(true);
+  };
+
+  const runSave = async () => {
+    while (dirtyRef.current) {
+      const snapshot = configRef.current;
+      if (!snapshot) break;
+      const revision = saveRevRef.current;
+      dirtyRef.current = false;
+      setDirty(false);
+      setSaveState('saving');
+      try {
+        await invoke('save_config', { config: snapshot });
+        if (saveRevRef.current === revision) {
+          setSaveState('saved');
+          if (serviceActiveRef.current) setProviderRestartNeeded(true);
+        }
+      } catch (exc) {
+        if (saveRevRef.current === revision) {
+          dirtyRef.current = true;
+          setSaveState('error');
+          showError(`配置保存失败：${String(exc)}`);
+          break;
+        }
+      }
+    }
+  };
+
+  const persistConfig = (): Promise<void> => {
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    if (!saveInFlightRef.current) {
+      saveInFlightRef.current = runSave().finally(() => {
+        saveInFlightRef.current = null;
+      });
+    }
+    return saveInFlightRef.current;
+  };
+
+  const flushConfigSave = async (): Promise<void> => {
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    if (saveInFlightRef.current) await saveInFlightRef.current;
+    if (dirtyRef.current) await persistConfig();
+  };
 
   useEffect(() => {
     const load = async () => {
@@ -663,24 +720,33 @@ function App() {
   useEffect(() => {
     if (!config || !dirty) return;
     setSaveState('saving');
-    const revision = saveRevRef.current;
-    const timer = window.setTimeout(async () => {
-      setDirty(false);
-      const snapshot = configRef.current;
-      if (!snapshot) return;
-      try {
-        await invoke('save_config', { config: snapshot });
-        if (saveRevRef.current === revision) {
-          setSaveState('saved');
-          if (serviceActiveRef.current) setProviderRestartNeeded(true);
-        }
-      } catch (exc) {
-        setSaveState('error');
-        showError(`配置保存失败：${String(exc)}`);
-      }
+    if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = window.setTimeout(() => {
+      saveTimerRef.current = null;
+      void persistConfig();
     }, 500);
-    return () => window.clearTimeout(timer);
+    return () => {
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+    };
   }, [config, dirty]);
+
+  useEffect(() => {
+    const flush = () => {
+      void flushConfigSave();
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') flush();
+    };
+    window.addEventListener('blur', flush);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.removeEventListener('blur', flush);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, []);
 
   useEffect(() => {
     if (status?.state !== 'starting') {
@@ -698,11 +764,18 @@ function App() {
     getCurrentWindow()
       .onCloseRequested((event) => {
         event.preventDefault();
-        if (serviceActiveRef.current) {
-          setClosePrompt(true);
-        } else {
-          void invoke('quit_app').catch((exc) => showError(String(exc)));
-        }
+        void (async () => {
+          await flushConfigSave();
+          if (serviceActiveRef.current) {
+            setClosePrompt(true);
+            return;
+          }
+          try {
+            await invoke('quit_app');
+          } catch (exc) {
+            showError(String(exc));
+          }
+        })();
       })
       .then((fn) => {
         if (disposed) fn();
@@ -737,15 +810,65 @@ function App() {
       });
       void invoke('clear_verification', { kind }).catch(() => {});
       saveRevRef.current += 1;
-      setDirty(true);
+      markDirty();
     }
     if ((VALIDATED_FIELDS as string[]).includes(key)) markTouched(key as ValidatedField);
-    setConfig((current) => (current ? { ...current, [key]: value } : current));
+    const current = configRef.current;
+    if (!current) return;
+    const next = { ...current, [key]: value };
+    configRef.current = next;
+    setConfig(next);
   };
 
   const retrySave = () => {
     saveRevRef.current += 1;
-    setDirty(true);
+    markDirty();
+  };
+
+  const resetConfig = async () => {
+    if (resettingConfig) return;
+    setResettingConfig(true);
+    try {
+      const next = await invoke<AppConfig>('reset_config');
+      let loaded: Partial<Record<ProviderKind, TestResult>> = {};
+      try {
+        loaded = await invoke<Partial<Record<ProviderKind, TestResult>>>('load_verifications', {
+          config: next,
+        });
+      } catch (exc) {
+        showError(`加载验证记录失败：${String(exc)}`);
+      }
+      setVerifications(loaded);
+      setConfigError('');
+      configRef.current = next;
+      setConfig(next);
+      showSuccess('已恢复默认配置');
+    } catch (exc) {
+      showError(`恢复默认配置失败：${String(exc)}`);
+    } finally {
+      setResettingConfig(false);
+    }
+  };
+
+  const openConfigDir = async () => {
+    try {
+      await invoke('open_config_dir');
+    } catch (exc) {
+      showError(String(exc));
+    }
+  };
+
+  const viewConfigBackup = async () => {
+    try {
+      const backup = await invoke<{ path: string; content: string } | null>('read_config_backup');
+      if (!backup) {
+        showNotice('暂无可查看的配置备份');
+        return;
+      }
+      setConfigBackup(backup);
+    } catch (exc) {
+      showError(String(exc));
+    }
   };
 
   const start = async (force = false) => {
@@ -865,10 +988,12 @@ function App() {
     if (!config) return false;
     if (!nextDir || samePath(nextDir, config.data_dir)) return true;
     const nextConfig = { ...config, data_dir: nextDir };
+    configRef.current = nextConfig;
     setConfig(nextConfig);
     try {
       await invoke('save_config', { config: nextConfig });
     } catch (exc) {
+      configRef.current = config;
       setConfig(config);
       showError(String(exc));
       return false;
@@ -935,11 +1060,11 @@ function App() {
     }
   };
 
-  const copyDetail = async (detail: string) => {
+  const copyDetail = async (detail: string, successText = '已复制错误详情') => {
     if (!detail) return;
     try {
       await navigator.clipboard.writeText(detail);
-      showSuccess('已复制错误详情');
+      showSuccess(successText);
     } catch {
       showError('复制失败，请手动选择错误文本复制');
     }
@@ -1030,15 +1155,23 @@ function App() {
   };
 
   const requestClose = () => {
-    if (serviceActiveRef.current) {
-      setClosePrompt(true);
-      return;
-    }
-    void invoke('quit_app').catch((exc) => showError(String(exc)));
+    void (async () => {
+      await flushConfigSave();
+      if (serviceActiveRef.current) {
+        setClosePrompt(true);
+        return;
+      }
+      try {
+        await invoke('quit_app');
+      } catch (exc) {
+        showError(String(exc));
+      }
+    })();
   };
 
   const minimizeToTray = async () => {
     setClosePrompt(false);
+    await flushConfigSave();
     try {
       await getCurrentWindow().hide();
     } catch (exc) {
@@ -1050,6 +1183,7 @@ function App() {
     if (closing) return;
     setClosing(true);
     try {
+      await flushConfigSave();
       await invoke('quit_app');
     } catch (exc) {
       showError(String(exc));
@@ -1066,10 +1200,12 @@ function App() {
   const toggleAllowLan = async (value: boolean) => {
     if (!config) return;
     const nextConfig = { ...config, allow_lan: value };
+    configRef.current = nextConfig;
     setConfig(nextConfig);
     try {
       await invoke('save_config', { config: nextConfig });
     } catch (exc) {
+      configRef.current = config;
       setConfig(config);
       showError(String(exc));
       return;
@@ -1082,8 +1218,59 @@ function App() {
       <div className="shell">
         <Titlebar isMac={isMac} onClose={requestClose} />
         <main className="loading">
-          {configError ? <p className="error">加载配置失败：{configError}</p> : '加载桌面配置中…'}
+          {configError ? (
+            <div className="config-error-card">
+              <h2>加载配置失败</h2>
+              <p className="error">{configError}</p>
+              <p className="muted">
+                可以恢复默认配置（会先备份当前配置文件），或打开配置目录手动检查修复。
+              </p>
+              <div className="config-error-actions">
+                <button
+                  type="button"
+                  className="action-btn primary"
+                  disabled={resettingConfig}
+                  onClick={() => void resetConfig()}
+                >
+                  {resettingConfig ? '恢复中…' : '恢复默认配置'}
+                </button>
+                <button type="button" className="ghost" onClick={() => void openConfigDir()}>
+                  打开配置目录
+                </button>
+                <button type="button" className="ghost" onClick={() => void viewConfigBackup()}>
+                  查看备份
+                </button>
+              </div>
+            </div>
+          ) : (
+            '加载桌面配置中…'
+          )}
         </main>
+        {configBackup && (
+          <Modal
+            title="配置备份"
+            onClose={() => setConfigBackup(null)}
+            footer={
+              <>
+                <button
+                  type="button"
+                  className="ghost"
+                  onClick={() => void copyDetail(configBackup.content, '已复制备份内容')}
+                >
+                  复制内容
+                </button>
+                <button type="button" className="primary" onClick={() => setConfigBackup(null)}>
+                  关闭
+                </button>
+              </>
+            }
+          >
+            <p className="muted config-backup-path">
+              备份路径：<code>{configBackup.path}</code>
+            </p>
+            <pre className="config-backup-content">{configBackup.content}</pre>
+          </Modal>
+        )}
       </div>
     );
   }

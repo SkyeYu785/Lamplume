@@ -6,8 +6,9 @@ mod secrets;
 mod service;
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
+use serde::Serialize;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, RunEvent, State};
@@ -21,6 +22,25 @@ fn config_path(app: &AppHandle) -> Result<PathBuf, String> {
         .app_config_dir()
         .map(|dir| dir.join("config.json"))
         .map_err(|exc| format!("无法确定配置目录：{exc}"))
+}
+
+fn config_backup_path(app: &AppHandle) -> Result<PathBuf, String> {
+    app.path()
+        .app_config_dir()
+        .map(|dir| dir.join("config.json.bak"))
+        .map_err(|exc| format!("无法确定配置目录：{exc}"))
+}
+
+fn backup_config_file(app: &AppHandle, source: &Path) -> Result<Option<PathBuf>, String> {
+    if !source.is_file() {
+        return Ok(None);
+    }
+    let backup = config_backup_path(app)?;
+    if let Some(parent) = backup.parent() {
+        fs::create_dir_all(parent).map_err(|exc| format!("无法创建配置目录：{exc}"))?;
+    }
+    fs::copy(source, &backup).map_err(|exc| format!("备份配置文件失败：{exc}"))?;
+    Ok(Some(backup))
 }
 
 fn default_data_dir_path(app: &AppHandle) -> Result<PathBuf, String> {
@@ -55,8 +75,20 @@ fn persist_config(app: &AppHandle, config: &AppConfig) -> Result<(), String> {
 fn load_config(app: AppHandle) -> Result<AppConfig, String> {
     let path = config_path(&app)?;
     let mut config = match fs::read_to_string(&path) {
-        Ok(raw) => serde_json::from_str::<AppConfig>(&raw)
-            .map_err(|exc| format!("配置文件格式错误（{}）：{exc}", path.display()))?,
+        Ok(raw) => match serde_json::from_str::<AppConfig>(&raw) {
+            Ok(config) => config,
+            Err(exc) => {
+                let backup_note = match backup_config_file(&app, &path) {
+                    Ok(Some(backup)) => format!("；原配置已备份到 {}", backup.display()),
+                    Ok(None) => String::new(),
+                    Err(backup_exc) => format!("；备份原配置失败：{backup_exc}"),
+                };
+                return Err(format!(
+                    "配置文件格式错误（{}）：{exc}{backup_note}",
+                    path.display()
+                ));
+            }
+        },
         Err(exc) if exc.kind() == std::io::ErrorKind::NotFound => AppConfig::default(),
         Err(exc) => return Err(format!("无法读取配置：{exc}")),
     };
@@ -109,6 +141,45 @@ fn default_data_dir(app: AppHandle) -> Result<String, String> {
 #[tauri::command]
 fn save_config(app: AppHandle, config: AppConfig) -> Result<(), String> {
     persist_config(&app, &config)
+}
+
+#[tauri::command]
+fn reset_config(app: AppHandle) -> Result<AppConfig, String> {
+    let path = config_path(&app)?;
+    if path.is_file() {
+        backup_config_file(&app, &path)?;
+    }
+    write_config_file(&app, &AppConfig::default())?;
+    load_config(app)
+}
+
+#[tauri::command]
+fn open_config_dir(app: AppHandle) -> Result<(), String> {
+    let dir = app
+        .path()
+        .app_config_dir()
+        .map_err(|exc| format!("无法确定配置目录：{exc}"))?;
+    fs::create_dir_all(&dir).map_err(|exc| format!("无法创建配置目录：{exc}"))?;
+    open_in_file_manager(&dir)
+}
+
+#[derive(Serialize)]
+struct ConfigBackup {
+    path: String,
+    content: String,
+}
+
+#[tauri::command]
+fn read_config_backup(app: AppHandle) -> Result<Option<ConfigBackup>, String> {
+    let path = config_backup_path(&app)?;
+    match fs::read_to_string(&path) {
+        Ok(content) => Ok(Some(ConfigBackup {
+            path: path.display().to_string(),
+            content,
+        })),
+        Err(exc) if exc.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(exc) => Err(format!("无法读取配置备份：{exc}")),
+    }
 }
 
 fn verification_path(app: &AppHandle) -> Result<PathBuf, String> {
@@ -308,7 +379,7 @@ fn open_in_file_manager(path: &std::path::Path) -> Result<(), String> {
             .arg(path)
             .spawn()
             .map(|_| ())
-            .map_err(|exc| format!("无法打开数据目录：{exc}"))
+            .map_err(|exc| format!("无法打开目录：{exc}"))
     }
     #[cfg(not(windows))]
     {
@@ -317,7 +388,7 @@ fn open_in_file_manager(path: &std::path::Path) -> Result<(), String> {
             .arg(path)
             .spawn()
             .map(|_| ())
-            .map_err(|exc| format!("无法打开数据目录：{exc}"))
+            .map_err(|exc| format!("无法打开目录：{exc}"))
     }
 }
 
@@ -348,6 +419,9 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             load_config,
             save_config,
+            reset_config,
+            open_config_dir,
+            read_config_backup,
             load_verifications,
             save_verification,
             clear_verification,
