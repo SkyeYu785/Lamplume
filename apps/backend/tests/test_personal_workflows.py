@@ -106,6 +106,19 @@ def test_chunk_detail_edit_and_exclude(client, kb):
     assert restored.json()["excluded"] is False
 
 
+def test_missing_chunk_returns_structured_error_code(client):
+    fetched = client.get("/v1/chunks/missing-chunk")
+    assert fetched.status_code == 404
+    assert fetched.json()["detail"] == {
+        "code": "chunk_not_found",
+        "message": "分块不存在",
+    }
+
+    patched = client.patch("/v1/chunks/missing-chunk", json={"excluded": True})
+    assert patched.status_code == 404
+    assert patched.json()["detail"]["code"] == "chunk_not_found"
+
+
 def test_recover_interrupted_documents(client, kb):
     doc_id = upload(client, kb["id"], "E-201.md", SAMPLE)["accepted"][0]["id"]
     db.execute(

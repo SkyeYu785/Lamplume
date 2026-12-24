@@ -1,6 +1,27 @@
-export class ApiError extends Error {}
+export class ApiError extends Error {
+  status: number;
+  code: string | null;
 
-export class AuthRequiredError extends ApiError {}
+  constructor(
+    message: string,
+    options: { status?: number; code?: string | null } = {},
+  ) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = options.status ?? 0;
+    this.code = options.code ?? null;
+  }
+}
+
+export class AuthRequiredError extends ApiError {
+  constructor(
+    message: string,
+    options: { status?: number; code?: string | null } = {},
+  ) {
+    super(message, { status: 401, ...options });
+    this.name = 'AuthRequiredError';
+  }
+}
 
 const CONNECTION_ERROR_MESSAGE = '无法连接本地服务，请确认服务已启动';
 const TIMEOUT_ERROR_MESSAGE = '本地服务响应超时，请确认服务已启动并重试';
@@ -183,6 +204,31 @@ async function refreshFromLocalSession(): Promise<string | null> {
   return refreshPromise;
 }
 
+function errorFromResponse(data: unknown, status: number, fallback: string): ApiError {
+  let detail = fallback;
+  let code: string | null = null;
+  if (data && typeof data === 'object') {
+    const body = data as { detail?: unknown; code?: unknown; message?: unknown };
+    if (typeof body.code === 'string') code = body.code;
+    const raw = body.detail;
+    if (typeof raw === 'string') {
+      detail = raw;
+    } else if (Array.isArray(raw)) {
+      detail = raw
+        .map((item: { msg?: string }) => item?.msg ?? JSON.stringify(item))
+        .join('；');
+    } else if (raw && typeof raw === 'object') {
+      const obj = raw as { code?: unknown; message?: unknown; detail?: unknown; msg?: unknown };
+      if (typeof obj.code === 'string') code = obj.code;
+      const message = obj.message ?? obj.detail ?? obj.msg;
+      if (typeof message === 'string' && message) detail = message;
+    } else if (typeof body.message === 'string' && body.message) {
+      detail = body.message;
+    }
+  }
+  return new ApiError(detail, { status, code });
+}
+
 function buildInit(options: ApiOptions, key: string): RequestInit {
   const headers: Record<string, string> = {};
   if (key) headers.Authorization = `Bearer ${key}`;
@@ -220,19 +266,13 @@ async function request<T>(path: string, options: ApiOptions, retried: boolean): 
       throw new AuthRequiredError('API Key 缺失或已失效，请输入新的 API Key');
     }
     if (!response.ok) {
-      let detail = `请求失败（HTTP ${response.status}）`;
+      let data: unknown = null;
       try {
-        const data = await response.json();
-        if (typeof data?.detail === 'string') detail = data.detail;
-        else if (Array.isArray(data?.detail)) {
-          detail = data.detail
-            .map((item: { msg?: string }) => item?.msg ?? JSON.stringify(item))
-            .join('；');
-        }
+        data = await response.json();
       } catch {
         // keep the default message
       }
-      throw new ApiError(detail);
+      throw errorFromResponse(data, response.status, `请求失败（HTTP ${response.status}）`);
     }
     if (response.status === 204) return null as T;
     try {
@@ -297,14 +337,13 @@ export async function apiDownload(
       }
     }
     if (!response.ok) {
-      let detail = `请求失败（HTTP ${response.status}）`;
+      let data: unknown = null;
       try {
-        const data = await response.json();
-        if (typeof data?.detail === 'string') detail = data.detail;
+        data = await response.json();
       } catch {
         // keep the default message
       }
-      throw new ApiError(detail);
+      throw errorFromResponse(data, response.status, `请求失败（HTTP ${response.status}）`);
     }
     try {
       return {
@@ -399,19 +438,13 @@ export async function apiStream(path: string, options: StreamOptions = {}): Prom
       }
     }
     if (!response.ok) {
-      let detail = `请求失败（HTTP ${response.status}）`;
+      let data: unknown = null;
       try {
-        const data = await response.json();
-        if (typeof data?.detail === 'string') detail = data.detail;
-        else if (Array.isArray(data?.detail)) {
-          detail = data.detail
-            .map((item: { msg?: string }) => item?.msg ?? JSON.stringify(item))
-            .join('；');
-        }
+        data = await response.json();
       } catch {
         // keep the default message
       }
-      throw new ApiError(detail);
+      throw errorFromResponse(data, response.status, `请求失败（HTTP ${response.status}）`);
     }
     if (!response.body) {
       cleanup();

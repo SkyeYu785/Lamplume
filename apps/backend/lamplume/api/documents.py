@@ -207,7 +207,10 @@ def _chunk_detail(chunk_id: str) -> dict:
         (chunk_id,),
     )
     if row is None:
-        raise HTTPException(status_code=404, detail="分块不存在")
+        raise HTTPException(
+            status_code=404,
+            detail={"code": "chunk_not_found", "message": "分块不存在"},
+        )
     context = None
     if row.get("parent_id"):
         parent = db.query_one(
@@ -243,7 +246,10 @@ def get_chunk(chunk_id: str) -> dict:
 def update_chunk(chunk_id: str, body: ChunkUpdate) -> dict:
     row = db.query_one("SELECT * FROM chunks WHERE id = ?", (chunk_id,))
     if row is None:
-        raise HTTPException(status_code=404, detail="分块不存在")
+        raise HTTPException(
+            status_code=404,
+            detail={"code": "chunk_not_found", "message": "分块不存在"},
+        )
 
     new_text = row["text"]
     if body.text is not None:

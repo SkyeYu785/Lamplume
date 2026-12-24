@@ -1459,7 +1459,7 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
       void openChunks(doc, pageOffset, detail.id, detail);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      if (message.includes('不存在')) {
+      if (error instanceof ApiError && error.code === 'chunk_not_found') {
         toast('来源已更新，原引用分块已变化，请重新提问或打开文档查看最新内容', 'warn');
       } else {
         toast(message, 'err');
