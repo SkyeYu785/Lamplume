@@ -574,6 +574,28 @@ button.small {
 .detail.ready { color: var(--success); }
 .detail.starting { color: var(--warn); }
 
+.failure-log {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 7px 9px;
+  font-size: var(--fs-xs);
+  line-height: 1.45;
+  color: var(--danger-text);
+  background: var(--danger-bg);
+  border: 1px solid var(--danger-border);
+  border-radius: 8px;
+}
+.failure-log-label { flex: none; font-weight: 600; }
+.failure-log-text {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  font-size: var(--fs-xs);
+}
+.failure-log button { flex: none; }
+
 .endpoint-empty {
   display: flex;
   align-items: center;

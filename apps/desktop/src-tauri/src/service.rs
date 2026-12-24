@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 use std::fs::{self, OpenOptions};
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -48,6 +48,7 @@ pub struct ServiceManager {
     status: Mutex<Status>,
     control_token: Mutex<String>,
     logs: Mutex<VecDeque<String>>,
+    log_file: Mutex<Option<PathBuf>>,
     generation: AtomicU64,
 }
 
@@ -66,8 +67,28 @@ impl ServiceManager {
             }),
             control_token: Mutex::new(String::new()),
             logs: Mutex::new(VecDeque::new()),
+            log_file: Mutex::new(None),
             generation: AtomicU64::new(0),
         }
+    }
+
+    /// Attach a persistent log file and restore its most recent lines.
+    pub fn set_log_file(&self, path: PathBuf) {
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let loaded = read_log_tail(&path, MAX_LOGS);
+        if !loaded.is_empty() {
+            let _ = fs::write(&path, format!("{}\n", loaded.join("\n")));
+        }
+        {
+            let mut logs = self.logs.lock().unwrap();
+            logs.clear();
+            for line in loaded {
+                logs.push_back(line);
+            }
+        }
+        *self.log_file.lock().unwrap() = Some(path);
     }
 
     pub fn snapshot(&self) -> ServiceSnapshot {
@@ -97,6 +118,9 @@ impl ServiceManager {
     }
 
     fn push_log(&self, line: String) {
+        if let Some(path) = self.log_file.lock().unwrap().clone() {
+            append_log_file(&path, &line);
+        }
         let mut logs = self.logs.lock().unwrap();
         if logs.len() >= MAX_LOGS {
             logs.pop_front();
@@ -106,6 +130,24 @@ impl ServiceManager {
 
     pub fn clear_logs(&self) {
         self.logs.lock().unwrap().clear();
+        if let Some(path) = self.log_file.lock().unwrap().clone() {
+            let _ = OpenOptions::new()
+                .write(true)
+                .truncate(true)
+                .create(true)
+                .open(path);
+        }
+    }
+
+    /// Record a failed start attempt so the launch card and log file expose why.
+    pub fn record_failure(&self, detail: &str) {
+        self.push_log(format!("[error] {detail}"));
+        let mut status = self.status.lock().unwrap();
+        if !matches!(status.state.as_str(), "starting" | "ready" | "not_ready") {
+            status.state = "failed".into();
+            status.port = 0;
+            status.detail = detail.to_string();
+        }
     }
 
     pub fn stop(&self) {
@@ -146,10 +188,7 @@ impl ServiceManager {
         self.push_log(format!("--- 启动服务：{} ---", python.display()));
         let port = match resolve_port(config.allow_lan, config.port) {
             Ok(port) => port,
-            Err(exc) => {
-                self.push_log(format!("[error] {exc}"));
-                return Err(exc);
-            }
+            Err(exc) => return Err(exc),
         };
         let host = listen_host(config.allow_lan);
         let lan_base = if config.allow_lan {
@@ -198,9 +237,10 @@ impl ServiceManager {
             command.process_group(0);
         }
 
-        let mut child = command
-            .spawn()
-            .map_err(|exc| format!("无法启动内置 Python 运行时：{exc}"))?;
+        let mut child = match command.spawn() {
+            Ok(child) => child,
+            Err(exc) => return Err(format!("无法启动内置 Python 运行时：{exc}")),
+        };
         let pid = child.id();
 
         let job = match JobHandle::new() {
@@ -355,6 +395,46 @@ fn apply_provider_env(command: &mut Command, config: &AppConfig) {
         .env("LAMPLUME_LLM_API_KEY", config.llm_api_key.trim());
 }
 
+fn append_log_file(path: &Path, line: &str) {
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(file, "{line}");
+    }
+}
+
+fn read_log_tail(path: &Path, max_lines: usize) -> Vec<String> {
+    let Ok(raw) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let lines: Vec<String> = raw.lines().map(str::to_string).collect();
+    let skip = lines.len().saturating_sub(max_lines);
+    lines[skip..].to_vec()
+}
+
+fn describe_not_ready(code: u16, body: &str) -> String {
+    if let Ok(payload) = serde_json::from_str::<serde_json::Value>(body) {
+        if let Some(checks) = payload.get("checks").and_then(|value| value.as_object()) {
+            let labels: Vec<&str> = [
+                ("database", "数据库"),
+                ("vector_store", "向量库"),
+                ("embedding", "Embedding"),
+            ]
+            .iter()
+            .filter_map(|(key, label)| match checks.get(*key).and_then(|value| value.as_bool()) {
+                Some(false) => Some(*label),
+                _ => None,
+            })
+            .collect();
+            if !labels.is_empty() {
+                return format!("服务尚未就绪（HTTP {code}）：{} 未就绪", labels.join("/"));
+            }
+        }
+    }
+    format!("服务尚未就绪（HTTP {code}）：{body}")
+}
+
 fn spawn_reader<R: Read + Send + 'static>(app: AppHandle, reader: Option<R>, label: &'static str) {
     let Some(reader) = reader else { return };
     thread::spawn(move || {
@@ -390,7 +470,7 @@ fn monitor(app: AppHandle, generation: u64, port: u16) {
         };
         if let Some(reason) = exited {
             if state.generation.load(Ordering::SeqCst) == generation {
-                state.push_log(format!("[launcher] 服务进程退出：{reason}"));
+                state.push_log(format!("[error] 服务进程退出：{reason}"));
                 state.set_status("failed", port, format!("服务进程已退出（{reason}）"));
             }
             return;
@@ -409,7 +489,9 @@ fn monitor(app: AppHandle, generation: u64, port: u16) {
                 }
             }
             if started.elapsed() > Duration::from_secs(75) {
-                state.set_status("failed", port, "启动超时：75 秒内未收到 /health/live 响应".into());
+                let detail = "启动超时：75 秒内未收到 /health/live 响应".to_string();
+                state.push_log(format!("[error] {detail}"));
+                state.set_status("failed", port, detail);
                 return;
             }
         } else if !ready {
@@ -423,7 +505,7 @@ fn monitor(app: AppHandle, generation: u64, port: u16) {
                     ));
                 }
                 Ok((code, body)) => {
-                    let detail = format!("服务尚未就绪（HTTP {code}）：{body}");
+                    let detail = describe_not_ready(code, &body);
                     if detail != last_detail {
                         last_detail = detail.clone();
                         state.set_status("not_ready", port, detail);
@@ -432,7 +514,9 @@ fn monitor(app: AppHandle, generation: u64, port: u16) {
                 Err(_) => {}
             }
             if started.elapsed() > Duration::from_secs(120) {
-                state.set_status("failed", port, "服务未在 120 秒内就绪".into());
+                let detail = "服务未在 120 秒内就绪".to_string();
+                state.push_log(format!("[error] {detail}"));
+                state.set_status("failed", port, detail);
                 return;
             }
         }
@@ -646,7 +730,7 @@ fn resolve_port_with(
 
 #[cfg(test)]
 mod tests {
-    use super::{listen_host, resolve_port, resolve_port_with};
+    use super::{describe_not_ready, listen_host, resolve_port, resolve_port_with};
     use std::net::TcpListener;
     use std::thread;
     use std::time::Duration;
@@ -688,5 +772,22 @@ mod tests {
             port
         );
         handle.join().unwrap();
+    }
+
+    #[test]
+    fn describe_not_ready_translates_failed_checks() {
+        let body = r#"{"status":"not_ready","checks":{"database":true,"vector_store":false,"embedding":false}}"#;
+        assert_eq!(
+            describe_not_ready(503, body),
+            "服务尚未就绪（HTTP 503）：向量库/Embedding 未就绪"
+        );
+    }
+
+    #[test]
+    fn describe_not_ready_falls_back_to_raw_body() {
+        assert_eq!(
+            describe_not_ready(503, "plain text"),
+            "服务尚未就绪（HTTP 503）：plain text"
+        );
     }
 }

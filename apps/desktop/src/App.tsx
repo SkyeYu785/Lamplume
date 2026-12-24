@@ -81,6 +81,22 @@ function filterLogs(lines: string[], query: string) {
   return lines.filter((line) => line.toLowerCase().includes(needle));
 }
 
+function lastFailureLog(lines: string[]) {
+  const entries = lines.map((line) => line.trim()).filter(Boolean);
+  if (!entries.length) return '';
+  // Python tracebacks/details are emitted on stderr as "[err]" lines.
+  for (let index = entries.length - 1; index >= 0; index -= 1) {
+    if (/^\[err\]/i.test(entries[index])) return entries[index];
+  }
+  for (let index = entries.length - 1; index >= 0; index -= 1) {
+    if (/^\[error\]/i.test(entries[index])) return entries[index];
+  }
+  for (let index = entries.length - 1; index >= 0; index -= 1) {
+    if (/error|exception|traceback|failed|失败|错误/i.test(entries[index])) return entries[index];
+  }
+  return entries[entries.length - 1];
+}
+
 function maskApiKeyParts(key: string) {
   if (key.length < 8) return { prefix: '', suffix: '' };
   const prefix = /^([a-z]+_)/i.exec(key)?.[1] ?? '';
@@ -615,13 +631,20 @@ function App() {
       .then(setDefaultDataDir)
       .catch((exc) => showError(String(exc)));
     let cancelled = false;
+    let consecutiveFailures = 0;
     const poll = () => {
       invoke<ServiceSnapshot>('get_status')
         .then((next) => {
-          if (!cancelled) setStatus(next);
+          if (cancelled) return;
+          consecutiveFailures = 0;
+          setStatus(next);
         })
         .catch((exc) => {
-          if (!cancelled) showError(String(exc));
+          if (cancelled) return;
+          consecutiveFailures += 1;
+          if (consecutiveFailures === 3) {
+            showError(`无法读取服务状态：${String(exc)}`);
+          }
         });
     };
     poll();
@@ -1085,6 +1108,7 @@ function App() {
     Boolean(status?.data_dir) &&
     !samePath(status?.data_dir ?? '', config.data_dir);
   const logs = status?.logs ?? [];
+  const failureLog = lastFailureLog(logs);
   const searchingLogs = Boolean(logQuery.trim());
   const visibleLogs = filterLogs(logs, logQuery);
   const kbUrl = status?.api_base ? `${status.api_base}/` : '';
@@ -1197,6 +1221,19 @@ function App() {
                       </button>
                     )}
                   </div>
+                  {state === 'failed' && failureLog && (
+                    <div className="failure-log" role="alert">
+                      <span className="failure-log-label">最后错误</span>
+                      <code className="failure-log-text">{failureLog}</code>
+                      <button
+                        type="button"
+                        className="ghost small"
+                        onClick={() => void copyDetail(failureLog)}
+                      >
+                        复制
+                      </button>
+                    </div>
+                  )}
                 </div>
                 <div className="actions">
                   {!running && state !== 'starting' && state !== 'failed' && (
@@ -1818,7 +1855,7 @@ function App() {
               <div className="page-head row">
                 <div>
                   <h1>服务日志</h1>
-                  <p className="muted">stdout / stderr 实时输出，最多保留 800 行</p>
+                  <p className="muted">stdout / stderr 实时输出，最多保留 800 行并持久化到本地日志文件</p>
                 </div>
                 <span className="muted">
                   {searchingLogs ? `${visibleLogs.length} / ${logs.length} 行` : `${logs.length} 行`}

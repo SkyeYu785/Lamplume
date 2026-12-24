@@ -221,10 +221,16 @@ fn start_service(
     state: State<'_, ServiceManager>,
     config: AppConfig,
 ) -> Result<ServiceSnapshot, String> {
-    config.validate()?;
-    persist_config(&app, &config)?;
-    let api_key = ensure_api_key()?;
-    state.start(&app, &config, &api_key)
+    let result = (|| -> Result<ServiceSnapshot, String> {
+        config.validate()?;
+        persist_config(&app, &config)?;
+        let api_key = ensure_api_key()?;
+        state.start(&app, &config, &api_key)
+    })();
+    if let Err(exc) = &result {
+        state.record_failure(exc);
+    }
+    result
 }
 
 #[tauri::command]
@@ -358,6 +364,13 @@ pub fn run() {
             default_data_dir
         ])
         .setup(|app| {
+            let log_file = app
+                .path()
+                .app_local_data_dir()
+                .map(|dir| dir.join("logs").join("service.log"));
+            if let Ok(path) = log_file {
+                app.state::<ServiceManager>().set_log_file(path);
+            }
             let show_item = MenuItem::with_id(app, "show", "显示主窗口", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "停止服务并退出", true, None::<&str>)?;
             let tray_menu = Menu::with_items(app, &[&show_item, &quit_item])?;
