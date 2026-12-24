@@ -1237,14 +1237,24 @@ export default function EvalPage({ config, health }: { config: Config; health: H
             .then((run) => {
               if (!cancelled) setSelectedRun(run);
             })
-            .catch(() => undefined);
+            .catch((error: Error) => {
+              if (cancelled) return;
+              // Keep the list summary visible so the detail pane is not blank,
+              // but make the failed detail request explicit to the user.
+              setSelectedRun(retrievalTarget);
+              toast(`加载检索评测详情失败：${error.message}`, 'err');
+            });
         }
         if (answerTarget) {
           api<AnswerRun>(`/eval/answer-runs/${answerTarget.id}`)
             .then((run) => {
               if (!cancelled) setSelectedAnswerRun(run);
             })
-            .catch(() => undefined);
+            .catch((error: Error) => {
+              if (cancelled) return;
+              setSelectedAnswerRun(answerTarget);
+              toast(`加载答案评测详情失败：${error.message}`, 'err');
+            });
         }
       })
       .catch((error: Error) => {
