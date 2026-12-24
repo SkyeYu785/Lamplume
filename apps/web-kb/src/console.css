@@ -134,6 +134,18 @@
   text-overflow: ellipsis;
 }
 
+.conv-stream-tag {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-size: 10.5px;
+  font-weight: 560;
+  vertical-align: 1px;
+}
+
 .chat-pane {
   display: flex;
   flex-direction: column;

@@ -20,6 +20,20 @@ type ChatStreamEvent =
   | { type: 'error'; status?: number; message?: string }
   | ChatFinalEvent;
 
+type ActiveStream = {
+  id: string;
+  conversationId: string | null;
+  isNew: boolean;
+  newChatSession: number;
+  regenId: string | null;
+  pendingUser: string;
+  pendingTitle: string;
+  streamText: string;
+  streamStage: string;
+  startedAt: number;
+  controller: AbortController;
+};
+
 async function* readEvents(response: Response): AsyncGenerator<ChatStreamEvent> {
   if (!response.body) throw new Error('浏览器不支持流式响应');
   const reader = response.body.getReader();
@@ -182,20 +196,37 @@ export default function ChatPanel({
   const [messages, setMessages] = useState<Message[]>([]);
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [draft, setDraft] = useState('');
-  const [sending, setSending] = useState(false);
-  const [regenId, setRegenId] = useState<string | null>(null);
-  const [pendingUser, setPendingUser] = useState('');
-  const [pendingTitle, setPendingTitle] = useState('');
-  const [streamText, setStreamText] = useState('');
-  const [streamStage, setStreamStage] = useState('');
-  const [elapsedMs, setElapsedMs] = useState(0);
+  const [activeStreams, setActiveStreams] = useState<ActiveStream[]>([]);
+  const [newChatSession, setNewChatSession] = useState(0);
+  const [clock, setClock] = useState(() => Date.now());
   const [renameTarget, setRenameTarget] = useState<Conversation | null>(null);
   const [showJump, setShowJump] = useState(false);
-  const abortRef = useRef<AbortController | null>(null);
-  const startedAtRef = useRef(0);
+  const activeStreamsRef = useRef<ActiveStream[]>([]);
+  const newChatSessionRef = useRef(0);
+  const selectedIdRef = useRef(selectedId);
+  const streamSeqRef = useRef(0);
   const messagesRef = useRef<HTMLDivElement>(null);
   const stickRef = useRef(true);
   const canChat = config.answer && hasDocuments;
+
+  activeStreamsRef.current = activeStreams;
+  selectedIdRef.current = selectedId;
+
+  const visibleStream =
+    activeStreams.find((stream) => {
+      if (stream.isNew) {
+        if (selectedId === null) return stream.newChatSession === newChatSession;
+        return stream.conversationId === selectedId;
+      }
+      return stream.conversationId === selectedId;
+    }) ?? null;
+  const sending = Boolean(visibleStream);
+  const regenId = visibleStream?.regenId ?? null;
+  const pendingUser = visibleStream?.pendingUser ?? '';
+  const pendingTitle = visibleStream?.pendingTitle ?? '';
+  const streamText = visibleStream?.streamText ?? '';
+  const streamStage = visibleStream?.streamStage ?? '';
+  const elapsedMs = visibleStream ? Math.max(0, clock - visibleStream.startedAt) : 0;
 
   const stickToBottom = (behavior: ScrollBehavior = 'auto') => {
     const el = messagesRef.current;
@@ -215,20 +246,15 @@ export default function ChatPanel({
   };
 
   useEffect(() => {
-    if (!sending) {
-      setElapsedMs(0);
-      return;
-    }
-    const timer = window.setInterval(
-      () => setElapsedMs(Date.now() - startedAtRef.current),
-      250,
-    );
+    if (!visibleStream) return;
+    setClock(Date.now());
+    const timer = window.setInterval(() => setClock(Date.now()), 250);
     return () => window.clearInterval(timer);
-  }, [sending]);
+  }, [visibleStream?.id]);
 
   useEffect(
     () => () => {
-      abortRef.current?.abort();
+      activeStreamsRef.current.forEach((stream) => stream.controller.abort());
     },
     [],
   );
@@ -317,21 +343,44 @@ export default function ChatPanel({
   const visibleMessages = regenId ? messages.filter((message) => message.id !== regenId) : messages;
 
   const stop = () => {
-    abortRef.current?.abort();
+    visibleStream?.controller.abort();
   };
+
+  const updateStream = (id: string, patch: Partial<ActiveStream>) => {
+    setActiveStreams((current) =>
+      current.map((stream) => (stream.id === id ? { ...stream, ...patch } : stream)),
+    );
+  };
+
+  const removeStream = (id: string) => {
+    setActiveStreams((current) => current.filter((stream) => stream.id !== id));
+  };
+
+  const isAbortError = (error: unknown) =>
+    (error instanceof DOMException && error.name === 'AbortError') ||
+    (typeof error === 'object' &&
+      error !== null &&
+      (error as { name?: unknown }).name === 'AbortError');
 
   const consumeStream = async (
     response: Response,
+    streamId: string,
     onFinal: (result: SendMessageResponse) => void,
   ) => {
     let finalEvent: ChatFinalEvent | null = null;
     for await (const event of readEvents(response)) {
       if (event.type === 'status') {
-        setStreamStage(event.stage);
+        updateStream(streamId, { streamStage: event.stage });
       } else if (event.type === 'delta') {
-        setStreamText((current) => current + event.text);
+        setActiveStreams((current) =>
+          current.map((stream) =>
+            stream.id === streamId
+              ? { ...stream, streamText: stream.streamText + event.text }
+              : stream,
+          ),
+        );
       } else if (event.type === 'reset') {
-        setStreamText('');
+        updateStream(streamId, { streamText: '' });
       } else if (event.type === 'error') {
         throw new Error(event.message || '回答生成失败');
       } else if (event.type === 'final') {
@@ -346,21 +395,32 @@ export default function ChatPanel({
     const content = draft.trim();
     if (!content || sending || !canChat) return;
     const isNewConversation = !selectedId;
-    setSending(true);
+    const targetConversationId = selectedId;
+    const session = newChatSessionRef.current;
+    const streamId = `stream-${++streamSeqRef.current}`;
+    const controller = new AbortController();
+    const startedAt = Date.now();
+    const activeStream: ActiveStream = {
+      id: streamId,
+      conversationId: targetConversationId,
+      isNew: isNewConversation,
+      newChatSession: session,
+      regenId: null,
+      pendingUser: content,
+      pendingTitle: isNewConversation ? content.slice(0, 60) : '',
+      streamText: '',
+      streamStage: isNewConversation ? 'retrieving' : 'rewriting',
+      startedAt,
+      controller,
+    };
+    setClock(startedAt);
+    setActiveStreams((current) => [...current, activeStream]);
     stickRef.current = true;
     setShowJump(false);
-    setPendingUser(content);
-    setPendingTitle(isNewConversation ? content.slice(0, 60) : '');
-    setStreamText('');
-    setStreamStage(isNewConversation ? 'retrieving' : 'rewriting');
     setDraft('');
-    startedAtRef.current = Date.now();
-    setElapsedMs(0);
-    const controller = new AbortController();
-    abortRef.current = controller;
     let createdId: string | null = null;
     try {
-      let conversationId = selectedId;
+      let conversationId = targetConversationId;
       if (!conversationId) {
         const created = await api<Conversation>('/conversations', {
           method: 'POST',
@@ -369,6 +429,7 @@ export default function ChatPanel({
         });
         conversationId = created.id;
         createdId = created.id;
+        updateStream(streamId, { conversationId: created.id });
         setConversations((current) => [
           { ...created, title: content.slice(0, 60), message_count: 0 },
           ...current.filter((item) => item.id !== created.id),
@@ -379,103 +440,121 @@ export default function ChatPanel({
         json: { content },
         signal: controller.signal,
       });
-      await consumeStream(response, (result) => {
+      await consumeStream(response, streamId, (result) => {
         setConversations((current) => [
           result.conversation,
           ...current.filter((item) => item.id !== result.conversation.id),
         ]);
-        onConversationChange(conversationId);
-        setMessages((current) =>
-          isNewConversation
-            ? [result.user_message, result.assistant_message]
-            : [...current, result.user_message, result.assistant_message],
-        );
+        if (
+          isNewConversation &&
+          selectedIdRef.current === null &&
+          newChatSessionRef.current === session
+        ) {
+          onConversationChange(conversationId);
+          setMessages([result.user_message, result.assistant_message]);
+        } else if (selectedIdRef.current === conversationId) {
+          setMessages((current) => {
+            const existing = new Set(current.map((message) => message.id));
+            const additions = [result.user_message, result.assistant_message].filter(
+              (message) => !existing.has(message.id),
+            );
+            return [...current, ...additions];
+          });
+        }
         createdId = null;
-        setDraft('');
       });
     } catch (error) {
-      if (
-        (error instanceof DOMException && error.name === 'AbortError') ||
-        (typeof error === 'object' &&
-          error !== null &&
-          (error as { name?: unknown }).name === 'AbortError')
-      ) {
-        toast('已停止，本轮内容未保存', 'warn');
-      } else {
-        toast(error instanceof Error ? error.message : String(error), 'err');
+      const aborted = isAbortError(error);
+      const abortedByDelete = controller.signal.reason === 'delete';
+      if (!abortedByDelete) {
+        if (aborted) {
+          toast('已停止，本轮内容未保存', 'warn');
+        } else {
+          toast(error instanceof Error ? error.message : String(error), 'err');
+        }
       }
-      if (createdId) {
+      if (createdId && !abortedByDelete) {
         try {
           await api(`/conversations/${createdId}`, { method: 'DELETE' });
         } catch {
           // best effort cleanup of an empty conversation
         }
         setConversations((current) => current.filter((item) => item.id !== createdId));
-        if (selectedId === createdId) onConversationChange(null);
+        if (selectedIdRef.current === createdId) onConversationChange(null);
       }
-      setDraft(content);
+      if (!abortedByDelete) {
+        const targetId = createdId ?? targetConversationId;
+        const viewingTarget =
+          selectedIdRef.current === null
+            ? isNewConversation && newChatSessionRef.current === session
+            : selectedIdRef.current === targetId;
+        if (viewingTarget) {
+          setDraft((current) => (current.trim() ? current : content));
+        }
+      }
     } finally {
-      abortRef.current = null;
-      setSending(false);
-      setPendingUser('');
-      setPendingTitle('');
-      setStreamText('');
-      setStreamStage('');
-      setElapsedMs(0);
+      removeStream(streamId);
     }
   };
 
   const regenerate = async (messageId: string) => {
     if (!selectedId || sending || !canChat || messageId !== canRegenerateId) return;
-    setSending(true);
+    const targetConversationId = selectedId;
+    const streamId = `stream-${++streamSeqRef.current}`;
+    const controller = new AbortController();
+    const startedAt = Date.now();
+    setClock(startedAt);
+    setActiveStreams((current) => [
+      ...current,
+      {
+        id: streamId,
+        conversationId: targetConversationId,
+        isNew: false,
+        newChatSession: newChatSessionRef.current,
+        regenId: messageId,
+        pendingUser: '',
+        pendingTitle: '',
+        streamText: '',
+        streamStage: 'retrieving',
+        startedAt,
+        controller,
+      },
+    ]);
     stickRef.current = true;
     setShowJump(false);
-    setRegenId(messageId);
-    setPendingUser('');
-    setPendingTitle('');
-    setStreamText('');
-    setStreamStage('retrieving');
-    startedAtRef.current = Date.now();
-    setElapsedMs(0);
-    const controller = new AbortController();
-    abortRef.current = controller;
     try {
-      const response = await apiStream(`/conversations/${selectedId}/regenerate/stream`, {
-        method: 'POST',
-        json: {},
-        signal: controller.signal,
-      });
-      await consumeStream(response, (result) => {
+      const response = await apiStream(
+        `/conversations/${targetConversationId}/regenerate/stream`,
+        {
+          method: 'POST',
+          json: {},
+          signal: controller.signal,
+        },
+      );
+      await consumeStream(response, streamId, (result) => {
         setConversations((current) => [
           result.conversation,
           ...current.filter((item) => item.id !== result.conversation.id),
         ]);
-        setMessages((current) =>
-          current.map((item) =>
-            item.id === result.assistant_message.id ? result.assistant_message : item,
-          ),
-        );
+        if (selectedIdRef.current === targetConversationId) {
+          setMessages((current) =>
+            current.map((item) =>
+              item.id === result.assistant_message.id ? result.assistant_message : item,
+            ),
+          );
+        }
       });
     } catch (error) {
-      if (
-        (error instanceof DOMException && error.name === 'AbortError') ||
-        (typeof error === 'object' &&
-          error !== null &&
-          (error as { name?: unknown }).name === 'AbortError')
-      ) {
-        toast('已停止，本轮内容未保存', 'warn');
-      } else {
-        toast(error instanceof Error ? error.message : String(error), 'err');
+      const abortedByDelete = controller.signal.reason === 'delete';
+      if (!abortedByDelete) {
+        if (isAbortError(error)) {
+          toast('已停止，本轮内容未保存', 'warn');
+        } else {
+          toast(error instanceof Error ? error.message : String(error), 'err');
+        }
       }
     } finally {
-      abortRef.current = null;
-      setSending(false);
-      setRegenId(null);
-      setPendingUser('');
-      setPendingTitle('');
-      setStreamText('');
-      setStreamStage('');
-      setElapsedMs(0);
+      removeStream(streamId);
     }
   };
 
@@ -499,10 +578,22 @@ export default function ChatPanel({
       message: `确定删除「${conversation.title || '未命名对话'}」及其全部消息吗？`,
     });
     if (!ok) return;
+    const streams = activeStreamsRef.current.filter(
+      (stream) => stream.conversationId === conversation.id,
+    );
+    streams.forEach((stream) => stream.controller.abort('delete'));
+    if (streams.length) {
+      setActiveStreams((current) =>
+        current.filter((stream) => stream.conversationId !== conversation.id),
+      );
+    }
     try {
       await api(`/conversations/${conversation.id}`, { method: 'DELETE' });
       setConversations((current) => current.filter((item) => item.id !== conversation.id));
       if (selectedId === conversation.id) {
+        const next = newChatSessionRef.current + 1;
+        newChatSessionRef.current = next;
+        setNewChatSession(next);
         onConversationChange(null);
         setMessages([]);
       }
@@ -513,7 +604,9 @@ export default function ChatPanel({
   };
 
   const startNew = () => {
-    if (sending) return;
+    const next = newChatSessionRef.current + 1;
+    newChatSessionRef.current = next;
+    setNewChatSession(next);
     onConversationChange(null);
     setMessages([]);
     setDraft('');
@@ -537,7 +630,16 @@ export default function ChatPanel({
       <aside className="conversation-pane">
         <div className="section-head">
           <h3>会话</h3>
-          <button type="button" className="btn sm" onClick={startNew} disabled={sending}>
+          <button
+            type="button"
+            className="btn sm"
+            onClick={startNew}
+            title={
+              activeStreams.length
+                ? '开始新对话，正在生成的回答会在后台继续'
+                : '开始新对话'
+            }
+          >
             + 新对话
           </button>
         </div>
@@ -558,7 +660,11 @@ export default function ChatPanel({
           ) : !filteredConversations.length ? (
             <p className="faint conversation-empty">没有匹配的会话</p>
           ) : (
-            filteredConversations.map((conversation) => (
+            filteredConversations.map((conversation) => {
+              const rowStreaming = activeStreams.some(
+                (stream) => stream.conversationId === conversation.id,
+              );
+              return (
               <div
                 key={conversation.id}
                 className={`conv-row ${conversation.id === selectedId ? 'active' : ''}`}
@@ -566,11 +672,16 @@ export default function ChatPanel({
                 <button
                   type="button"
                   className="conv-main"
-                  disabled={sending}
+                  title={
+                    rowStreaming
+                      ? '回答生成中，点击可查看进度，不会中断生成'
+                      : undefined
+                  }
                   onClick={() => onConversationChange(conversation.id)}
                 >
                   <span className="conv-title">{conversation.title || '新对话'}</span>
                   <span className="conv-meta">
+                    {rowStreaming ? <span className="conv-stream-tag">生成中</span> : null}
                     {conversation.message_count} 条消息 · {fmtTime(conversation.updated_at)}
                   </span>
                 </button>
@@ -581,7 +692,6 @@ export default function ChatPanel({
                     aria-label="会话操作"
                     aria-haspopup="menu"
                     aria-expanded={menuId === conversation.id}
-                    disabled={sending}
                     onClick={() =>
                       setMenuId((current) => (current === conversation.id ? null : conversation.id))
                     }
@@ -617,7 +727,8 @@ export default function ChatPanel({
                   ) : null}
                 </div>
               </div>
-            ))
+              );
+            })
           )}
         </div>
       </aside>
