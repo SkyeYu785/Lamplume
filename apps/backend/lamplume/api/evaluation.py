@@ -19,6 +19,7 @@ from ..models import (
     DatasetOut,
     RunCreate,
     RunOut,
+    RunUpdate,
 )
 from ..services import answer_eval, evaluation
 from .serializers import case_payload, dataset_payload, get_kb_or_404
@@ -59,6 +60,8 @@ def _run_payload(row: dict, include_results: bool = False) -> dict:
         "status": row["status"],
         "config": db.loads(row["config"], {}),
         "metrics": db.loads(row["metrics"], {}),
+        "tags": db.loads(row.get("tags"), []),
+        "note": row.get("note") or "",
         "error": row.get("error"),
         "created_at": row["created_at"],
         "finished_at": row.get("finished_at"),
@@ -95,6 +98,8 @@ def _answer_run_payload(row: dict, include_results: bool = False) -> dict:
         "status": row["status"],
         "config": db.loads(row["config"], {}),
         "metrics": db.loads(row["metrics"], {}),
+        "tags": db.loads(row.get("tags"), []),
+        "note": row.get("note") or "",
         "error": row.get("error"),
         "created_at": row["created_at"],
         "finished_at": row.get("finished_at"),
@@ -391,6 +396,37 @@ def delete_run(run_id: str) -> None:
     db.execute("DELETE FROM eval_runs WHERE id = ?", (run_id,))
 
 
+def _normalize_tags(values: list[str]) -> list[str]:
+    tags: list[str] = []
+    seen: set[str] = set()
+    for raw in values:
+        tag = str(raw or "").strip()[:40]
+        if not tag:
+            continue
+        key = tag.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        tags.append(tag)
+        if len(tags) >= 20:
+            break
+    return tags
+
+
+@router.patch("/runs/{run_id}", response_model=RunOut)
+def update_run(run_id: str, payload: RunUpdate) -> dict:
+    row = db.query_one("SELECT * FROM eval_runs WHERE id = ?", (run_id,))
+    if row is None:
+        raise HTTPException(status_code=404, detail="评测记录不存在")
+    tags = db.loads(row.get("tags"), []) if payload.tags is None else _normalize_tags(payload.tags)
+    note = (row.get("note") or "") if payload.note is None else payload.note.strip()
+    db.execute(
+        "UPDATE eval_runs SET tags = ?, note = ? WHERE id = ?",
+        (json.dumps(tags, ensure_ascii=False), note, run_id),
+    )
+    return _run_payload(db.query_one(_RUN_SQL + " WHERE r.id = ?", (run_id,)), include_results=True)
+
+
 # --------------------------------------------------------------------------- #
 # answer-level evaluation runs (LLM judge, stateless with respect to chat)
 # --------------------------------------------------------------------------- #
@@ -471,3 +507,20 @@ def delete_answer_run(run_id: str) -> None:
     if row["status"] in ("pending", "running"):
         raise HTTPException(status_code=409, detail="评测仍在运行，请先取消")
     db.execute("DELETE FROM answer_eval_runs WHERE id = ?", (run_id,))
+
+
+@router.patch("/answer-runs/{run_id}", response_model=AnswerRunOut)
+def update_answer_run(run_id: str, payload: RunUpdate) -> dict:
+    row = db.query_one("SELECT * FROM answer_eval_runs WHERE id = ?", (run_id,))
+    if row is None:
+        raise HTTPException(status_code=404, detail="答案评测记录不存在")
+    tags = db.loads(row.get("tags"), []) if payload.tags is None else _normalize_tags(payload.tags)
+    note = (row.get("note") or "") if payload.note is None else payload.note.strip()
+    db.execute(
+        "UPDATE answer_eval_runs SET tags = ?, note = ? WHERE id = ?",
+        (json.dumps(tags, ensure_ascii=False), note, run_id),
+    )
+    return _answer_run_payload(
+        db.query_one("SELECT * FROM answer_eval_runs WHERE id = ?", (run_id,)),
+        include_results=True,
+    )

@@ -218,3 +218,25 @@ def test_kb_chunk_options_and_case_update(client, kb):
     )
     assert cleared.status_code == 400
     assert client.patch("/v1/eval/cases/missing", json={"question": "x"}).status_code == 404
+
+def test_run_metadata_update(client, kb):
+    upload(client, kb["id"], "E-201.md", SAMPLE)
+    dataset = _dataset(client, kb["id"])
+    _case(client, dataset["id"], {"question": "最大工作压力是多少", "keywords": ["0.8MPa"]})
+
+    first = client.post(f"/v1/eval/datasets/{dataset['id']}/runs", json={"top_k": 3}).json()
+
+    patched = client.patch(
+        f"/v1/eval/runs/{first['id']}",
+        json={"tags": ["基线", "baseline", "基线", "  "], "note": "调整 top_k 之前"},
+    )
+    assert patched.status_code == 200, patched.text
+    payload = patched.json()
+    assert payload["tags"] == ["基线", "baseline"]
+    assert payload["note"] == "调整 top_k 之前"
+
+    listing = client.get("/v1/eval/runs", params={"dataset_id": dataset["id"]}).json()
+    listed = next(item for item in listing if item["id"] == first["id"])
+    assert listed["tags"] == ["基线", "baseline"]
+    assert listed["note"] == "调整 top_k 之前"
+    assert client.patch("/v1/eval/runs/missing", json={"tags": []}).status_code == 404

@@ -207,3 +207,35 @@ def test_answer_eval_cascade_delete_and_limit(client, kb, monkeypatch):
         assert client.delete(f"/v1/eval/datasets/{dataset['id']}").status_code == 204
         assert client.get(f"/v1/eval/answer-runs/{run['id']}").status_code == 404
         assert db.query_one("SELECT COUNT(*) AS n FROM answer_eval_runs")["n"] == 0
+
+def test_answer_run_metadata_update(client, kb, monkeypatch):
+    dataset = _dataset_with_cases(client, kb)
+    fake = FakeJudge()
+    monkeypatch.setattr("lamplume.services.answer_eval.get_llm", lambda: fake)
+    monkeypatch.setattr("lamplume.services.answer.get_llm", lambda: fake)
+
+    with llm_configured():
+        created = client.post(
+            f"/v1/eval/datasets/{dataset['id']}/answer-runs",
+            json={"limit": None, "top_k": 5, "mode": "hybrid"},
+        )
+        assert created.status_code == 202, created.text
+        run_id = created.json()["id"]
+
+        patched = client.patch(
+            f"/v1/eval/answer-runs/{run_id}",
+            json={"tags": ["答案基线"], "note": "首轮答案评测"},
+        )
+        assert patched.status_code == 200, patched.text
+        payload = patched.json()
+        assert payload["tags"] == ["答案基线"]
+        assert payload["note"] == "首轮答案评测"
+        assert payload["results"] is not None
+
+        listing = client.get(
+            "/v1/eval/answer-runs", params={"dataset_id": dataset["id"]}
+        ).json()
+        assert listing[0]["tags"] == ["答案基线"]
+        assert listing[0]["note"] == "首轮答案评测"
+        assert listing[0]["results"] is None
+        assert client.patch("/v1/eval/answer-runs/missing", json={"tags": []}).status_code == 404

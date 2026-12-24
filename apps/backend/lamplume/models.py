@@ -343,6 +343,11 @@ class CaseResult(BaseModel):
     hits: list[dict[str, Any]] = Field(default_factory=list)
 
 
+class RunUpdate(BaseModel):
+    tags: list[str] | None = None
+    note: str | None = Field(default=None, max_length=2000)
+
+
 class RunOut(BaseModel):
     id: str
     dataset_id: str
@@ -350,6 +355,8 @@ class RunOut(BaseModel):
     status: Literal["pending", "running", "done", "failed", "cancelled"]
     config: dict[str, Any] = Field(default_factory=dict)
     metrics: dict[str, float] = Field(default_factory=dict)
+    tags: list[str] = Field(default_factory=list)
+    note: str = ""
     error: str | None = None
     created_at: str
     finished_at: str | None = None
@@ -373,6 +380,8 @@ class AnswerRunOut(BaseModel):
     status: Literal["pending", "running", "done", "failed", "cancelled"]
     config: dict[str, Any] = Field(default_factory=dict)
     metrics: dict[str, float] = Field(default_factory=dict)
+    tags: list[str] = Field(default_factory=list)
+    note: str = ""
     error: str | None = None
     created_at: str
     finished_at: str | None = None

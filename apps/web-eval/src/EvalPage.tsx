@@ -52,6 +52,66 @@ function isRunActive(status: string): boolean {
   return status === 'pending' || status === 'running';
 }
 
+const STATUS_FILTER_OPTIONS = [
+  { value: 'all', label: '全部状态' },
+  { value: 'pending', label: '排队中' },
+  { value: 'running', label: '运行中' },
+  { value: 'done', label: '已完成' },
+  { value: 'failed', label: '失败' },
+  { value: 'cancelled', label: '已取消' },
+];
+
+type RunLike = EvalRun | AnswerRun;
+
+function runDuration(start: string | null | undefined, end: string | null | undefined): string {
+  if (!start || !end) return '';
+  const started = new Date(start).getTime();
+  const finished = new Date(end).getTime();
+  if (Number.isNaN(started) || Number.isNaN(finished) || finished < started) return '';
+  const seconds = Math.round((finished - started) / 100) / 10;
+  if (seconds < 60) return `${seconds.toFixed(seconds < 10 ? 1 : 0)}s`;
+  const minutes = Math.floor(seconds / 60);
+  const rest = Math.round(seconds % 60);
+  return rest ? `${minutes}m ${rest}s` : `${minutes}m`;
+}
+
+function matchesRunFilter(run: RunLike, statusFilter: string, query: string): boolean {
+  if (statusFilter !== 'all' && run.status !== statusFilter) return false;
+  const trimmed = query.trim().toLowerCase();
+  if (!trimmed) return true;
+  const haystack = [
+    run.id,
+    run.config?.mode ?? '',
+    String(run.config?.top_k ?? ''),
+    ...(run.tags || []),
+    run.note || '',
+  ]
+    .join('\n')
+    .toLowerCase();
+  return haystack.includes(trimmed);
+}
+
+function runListMeta(run: RunLike, kind: 'retrieval' | 'answer'): string {
+  const metrics = run.metrics || {};
+  const total = run.total_count || run.case_count || 0;
+  if (isRunActive(run.status)) {
+    return total > 0
+      ? `进行中 ${Math.min(run.done_count ?? 0, total)} / ${total} 条`
+      : '正在准备用例…';
+  }
+  const sampleCount = run.case_count || run.total_count || 0;
+  const parts = [`样本 ${sampleCount} 条`];
+  if (kind === 'retrieval') {
+    parts.push(run.config && (run.config as { rerank?: boolean }).rerank === false ? 'Rerank 关' : 'Rerank 开');
+  }
+  if (typeof metrics.latency_p95 === 'number') {
+    parts.push(`P95 ${Math.round(metrics.latency_p95)} ms`);
+  }
+  const duration = runDuration(run.created_at, run.finished_at);
+  if (duration) parts.push(`耗时 ${duration}`);
+  return parts.join(' · ');
+}
+
 function useRunPolling<T extends { id: string; status: string }>(
   run: T | null,
   pathPrefix: string,
@@ -757,6 +817,108 @@ function CaseResult({ item }: { item: EvalResult }) {
   );
 }
 
+function RunMetaDisplay({ run }: { run: RunLike }) {
+  const tags = run.tags || [];
+  const note = run.note || '';
+  if (!tags.length && !note) return null;
+  return (
+    <span className="run-meta-display">
+      {tags.map((tag) => (
+        <span key={tag} className="pill">
+          {tag}
+        </span>
+      ))}
+      {note ? (
+        <span className="run-note-display" title={note}>
+          备注：{note}
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
+function RunMetaModal({
+  kind,
+  run,
+  onClose,
+  onSaved,
+}: {
+  kind: 'retrieval' | 'answer';
+  run: RunLike;
+  onClose: () => void;
+  onSaved: (updated: EvalRun | AnswerRun) => void;
+}) {
+  const toast = useToast();
+  const [tags, setTags] = useState((run.tags || []).join(', '));
+  const [note, setNote] = useState(run.note || '');
+  const [saving, setSaving] = useState(false);
+
+  const save = async () => {
+    const tagList = tags
+      .split(/[,，;；\n]/)
+      .map((item) => item.trim())
+      .filter(Boolean);
+    setSaving(true);
+    try {
+      const updated = await api<EvalRun | AnswerRun>(
+        kind === 'retrieval' ? `/eval/runs/${run.id}` : `/eval/answer-runs/${run.id}`,
+        { method: 'PATCH', json: { tags: tagList, note: note.trim() } },
+      );
+      onSaved(updated);
+      onClose();
+      toast('评测记录已更新', 'ok');
+    } catch (error) {
+      toast(error instanceof Error ? error.message : String(error), 'err');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Modal
+      title="编辑标签与备注"
+      onClose={onClose}
+      footer={
+        <>
+          <button type="button" className="btn" onClick={onClose}>
+            取消
+          </button>
+          <button
+            type="button"
+            className="btn primary"
+            disabled={saving}
+            onClick={() => void save()}
+          >
+            {saving ? '保存中…' : '保存'}
+          </button>
+        </>
+      }
+    >
+      <div className="field">
+        <label htmlFor="run-tags">标签（可选，用逗号分隔）</label>
+        <input
+          id="run-tags"
+          type="text"
+          placeholder="例如：baseline, 回归, 线上"
+          value={tags}
+          onChange={(event) => setTags(event.target.value)}
+          autoFocus
+        />
+      </div>
+      <div className="field" style={{ marginBottom: 0 }}>
+        <label htmlFor="run-note">备注（可选）</label>
+        <textarea
+          id="run-note"
+          placeholder="记录这次运行的参数调整、数据变化或结论"
+          maxLength={2000}
+          value={note}
+          onChange={(event) => setNote(event.target.value)}
+        />
+      </div>
+    </Modal>
+  );
+}
+
 function RunDetail({
   run,
   pollError,
@@ -766,6 +928,7 @@ function RunDetail({
   cancelling,
   onDelete,
   deleting,
+  onEditMeta,
 }: {
   run: EvalRun | null;
   pollError: string;
@@ -775,6 +938,7 @@ function RunDetail({
   cancelling: boolean;
   onDelete: () => void;
   deleting: boolean;
+  onEditMeta: () => void;
 }) {
   if (!run) {
     return (
@@ -806,10 +970,16 @@ function RunDetail({
             <StatusPill status="cancelled" />
             <span className="muted">评测已取消</span>
           </div>
-          <button type="button" className="btn sm" disabled={deleting} onClick={onDelete}>
-            {deleting ? '删除中…' : '删除记录'}
-          </button>
+          <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+            <button type="button" className="btn sm" onClick={onEditMeta}>
+              标签/备注
+            </button>
+            <button type="button" className="btn sm" disabled={deleting} onClick={onDelete}>
+              {deleting ? '删除中…' : '删除记录'}
+            </button>
+          </div>
         </div>
+        <RunMetaDisplay run={run} />
         <p className="faint" style={{ marginTop: 8, fontSize: 12.5 }}>
           已处理 {run.done_count ?? 0} / {run.total_count || run.case_count || 0} 条用例，未生成完整指标。
         </p>
@@ -824,10 +994,16 @@ function RunDetail({
             <StatusPill status="failed" />
             <span className="muted">评测失败</span>
           </div>
-          <button type="button" className="btn sm" disabled={deleting} onClick={onDelete}>
-            {deleting ? '删除中…' : '删除记录'}
-          </button>
+          <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+            <button type="button" className="btn sm" onClick={onEditMeta}>
+              标签/备注
+            </button>
+            <button type="button" className="btn sm" disabled={deleting} onClick={onDelete}>
+              {deleting ? '删除中…' : '删除记录'}
+            </button>
+          </div>
         </div>
+        <RunMetaDisplay run={run} />
         <p className="err-text" style={{ marginTop: 8, fontSize: 12.5 }}>
           {run.error || '未知错误'}
         </p>
@@ -861,15 +1037,19 @@ function RunDetail({
       <div className="card section">
         <div className="section-head">
           <h3>评测结果</h3>
-          <div className="row" style={{ gap: 10 }}>
+          <div className="row" style={{ gap: 10, flexWrap: 'wrap' }}>
             <span className="muted">
               {run.config?.mode ?? 'hybrid'} · Top {k} · {metrics.cases ?? 0} 条有效用例{labelNote}
             </span>
+            <button type="button" className="link-btn" onClick={onEditMeta}>
+              标签/备注
+            </button>
             <button type="button" className="link-btn danger" disabled={deleting} onClick={onDelete}>
               {deleting ? '删除中…' : '删除记录'}
             </button>
           </div>
         </div>
+        <RunMetaDisplay run={run} />
         <div className="metric-grid">
           <MetricCard
             label={`Hit@${k}`}
@@ -954,6 +1134,7 @@ function AnswerRunDetail({
   cancelling,
   onDelete,
   deleting,
+  onEditMeta,
 }: {
   run: AnswerRun | null;
   pollError: string;
@@ -963,6 +1144,7 @@ function AnswerRunDetail({
   cancelling: boolean;
   onDelete: () => void;
   deleting: boolean;
+  onEditMeta: () => void;
 }) {
   if (!run) {
     return (
@@ -995,10 +1177,16 @@ function AnswerRunDetail({
             <StatusPill status="cancelled" />
             <span className="muted">答案评测已取消</span>
           </div>
-          <button type="button" className="btn sm" disabled={deleting} onClick={onDelete}>
-            {deleting ? '删除中…' : '删除记录'}
-          </button>
+          <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+            <button type="button" className="btn sm" onClick={onEditMeta}>
+              标签/备注
+            </button>
+            <button type="button" className="btn sm" disabled={deleting} onClick={onDelete}>
+              {deleting ? '删除中…' : '删除记录'}
+            </button>
+          </div>
         </div>
+        <RunMetaDisplay run={run} />
         <p className="faint" style={{ marginTop: 8, fontSize: 12.5 }}>
           已处理 {run.done_count ?? 0} / {run.total_count || run.config?.limit || 0} 条用例，未生成完整指标。
         </p>
@@ -1013,10 +1201,16 @@ function AnswerRunDetail({
             <StatusPill status="failed" />
             <span className="muted">答案评测失败</span>
           </div>
-          <button type="button" className="btn sm" disabled={deleting} onClick={onDelete}>
-            {deleting ? '删除中…' : '删除记录'}
-          </button>
+          <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+            <button type="button" className="btn sm" onClick={onEditMeta}>
+              标签/备注
+            </button>
+            <button type="button" className="btn sm" disabled={deleting} onClick={onDelete}>
+              {deleting ? '删除中…' : '删除记录'}
+            </button>
+          </div>
         </div>
+        <RunMetaDisplay run={run} />
         <p className="err-text" style={{ marginTop: 8, fontSize: 12.5 }}>
           {run.error || '未知错误'}
         </p>
@@ -1038,13 +1232,17 @@ function AnswerRunDetail({
       <div className="card section">
         <div className="section-head">
           <h3>答案评测结果</h3>
-          <div className="row" style={{ gap: 10 }}>
+          <div className="row" style={{ gap: 10, flexWrap: 'wrap' }}>
             <span className="muted">{scope}</span>
+            <button type="button" className="link-btn" onClick={onEditMeta}>
+              标签/备注
+            </button>
             <button type="button" className="link-btn danger" disabled={deleting} onClick={onDelete}>
               {deleting ? '删除中…' : '删除记录'}
             </button>
           </div>
         </div>
+        <RunMetaDisplay run={run} />
         <div className="metric-grid">
           <MetricCard
             label="答案正确率"
@@ -1190,6 +1388,13 @@ export default function EvalPage({ config, health }: { config: Config; health: H
   const [datasetModal, setDatasetModal] = useState(false);
   const [caseModal, setCaseModal] = useState(false);
   const [editingCase, setEditingCase] = useState<EvalCase | null>(null);
+  const [metaModal, setMetaModal] = useState<{ kind: 'retrieval' | 'answer'; run: RunLike } | null>(
+    null,
+  );
+  const [runQuery, setRunQuery] = useState('');
+  const [runStatus, setRunStatus] = useState('all');
+  const [answerRunQuery, setAnswerRunQuery] = useState('');
+  const [answerRunStatus, setAnswerRunStatus] = useState('all');
   const [runTopK, setRunTopK] = useState('5');
   const [runMode, setRunMode] = useState<RetrievalMode>('hybrid');
   const [runRerank, setRunRerank] = useState(true);
@@ -1366,7 +1571,12 @@ export default function EvalPage({ config, health }: { config: Config; health: H
     setSelectedAnswerRun(null);
     setCaseQuery('');
     setCaseFilter('all');
+    setRunQuery('');
+    setRunStatus('all');
+    setAnswerRunQuery('');
+    setAnswerRunStatus('all');
     setEditingCase(null);
+    setMetaModal(null);
     setRetrievalCompare(null);
     setAnswerCompare(null);
     if (!datasetId) return;
@@ -1649,7 +1859,7 @@ export default function EvalPage({ config, health }: { config: Config; health: H
     return {
       id: run.id,
       title: `${fmtTime(run.created_at)} · ${run.config?.mode ?? 'hybrid'} · Top ${run.config?.top_k ?? 5}`,
-      meta: `${run.case_count ?? 0} 条用例${run.config?.compare_rerank ? ' · 对比 Rerank' : ''}`,
+      meta: `${runListMeta(run, 'retrieval')}${run.config?.compare_rerank ? ' · 对比 Rerank' : ''}`,
       score: typeof metrics.hit_rate === 'number' ? `Hit ${fmtPct(metrics.hit_rate)}` : undefined,
       status: run.status,
     };
@@ -1661,7 +1871,7 @@ export default function EvalPage({ config, health }: { config: Config; health: H
     return {
       id: run.id,
       title: `${fmtTime(run.created_at)} · ${run.config?.mode ?? 'hybrid'} · Top ${run.config?.top_k ?? 5}`,
-      meta: `${run.case_count ?? 0} 条用例${run.config?.limit ? ` · 前 ${run.config.limit} 条` : ''}`,
+      meta: `${runListMeta(run, 'answer')}${run.config?.limit ? ` · 前 ${run.config.limit} 条` : ''}`,
       score:
         typeof metrics.answer_correctness === 'number' && answerable > 0
           ? `正确率 ${fmtPct(metrics.answer_correctness)}`
@@ -1718,6 +1928,15 @@ export default function EvalPage({ config, health }: { config: Config; health: H
       }
     });
   }, [cases, caseQuery, caseFilter]);
+
+  const visibleRuns = useMemo(
+    () => runs.filter((run) => matchesRunFilter(run, runStatus, runQuery)),
+    [runs, runStatus, runQuery],
+  );
+  const visibleAnswerRuns = useMemo(
+    () => answerRuns.filter((run) => matchesRunFilter(run, answerRunStatus, answerRunQuery)),
+    [answerRuns, answerRunStatus, answerRunQuery],
+  );
 
   const datasetPicker = projectDatasets.length ? (
     <div className="eval-context">
@@ -2207,7 +2426,11 @@ export default function EvalPage({ config, health }: { config: Config; health: H
                       <div className="section-subhead">
                         <span>历史记录</span>
                         <span className="row" style={{ gap: 8 }}>
-                          <span className="faint">{runs.length} 次</span>
+                          <span className="faint">
+                            {visibleRuns.length === runs.length
+                              ? `${runs.length} 次`
+                              : `${visibleRuns.length} / ${runs.length} 次`}
+                          </span>
                           {comparableRuns.length >= 2 ? (
                             <button
                               type="button"
@@ -2220,25 +2443,48 @@ export default function EvalPage({ config, health }: { config: Config; health: H
                           ) : null}
                         </span>
                       </div>
+                      <div className="history-filters">
+                        <input
+                          type="search"
+                          value={runQuery}
+                          onChange={(event) => setRunQuery(event.target.value)}
+                          placeholder="搜索标签、备注或运行 ID"
+                          aria-label="搜索检索评测记录"
+                        />
+                        <Select
+                          value={runStatus}
+                          onChange={setRunStatus}
+                          options={STATUS_FILTER_OPTIONS}
+                          title="按状态筛选"
+                        />
+                      </div>
                       <div className="run-list">
                         {!runs.length ? (
                           <p className="faint" style={{ fontSize: 12.5 }}>
                             还没有评测记录
                           </p>
+                        ) : !visibleRuns.length ? (
+                          <p className="faint" style={{ fontSize: 12.5 }}>
+                            没有匹配的记录。
+                            <button
+                              type="button"
+                              className="link-btn"
+                              style={{ marginLeft: 8 }}
+                              onClick={() => {
+                                setRunQuery('');
+                                setRunStatus('all');
+                              }}
+                            >
+                              清除筛选
+                            </button>
+                          </p>
                         ) : (
-                          runs.map((run) => {
+                          visibleRuns.map((run) => {
                             const metrics = run.metrics || {};
                             const score =
                               typeof metrics.hit_rate === 'number'
                                 ? `Hit ${fmtPct(metrics.hit_rate)}`
                                 : '';
-                            const active = isRunActive(run.status);
-                            const total = run.total_count || run.case_count || 0;
-                            const sub = active
-                              ? total > 0
-                                ? `进行中 ${Math.min(run.done_count ?? 0, total)} / ${total} 条`
-                                : '正在准备用例…'
-                              : `${run.case_count ?? 0} 条用例`;
                             return (
                               <button
                                 type="button"
@@ -2251,7 +2497,8 @@ export default function EvalPage({ config, health }: { config: Config; health: H
                                     {fmtTime(run.created_at)} · {run.config?.mode ?? 'hybrid'} · Top{' '}
                                     {run.config?.top_k ?? 5}
                                   </span>
-                                  <span className="run-sub">{sub}</span>
+                                  <span className="run-sub">{runListMeta(run, 'retrieval')}</span>
+                                  <RunMetaDisplay run={run} />
                                 </span>
                                 {score ? <span className="run-score">{score}</span> : null}
                                 <StatusPill status={run.status} />
@@ -2267,8 +2514,7 @@ export default function EvalPage({ config, health }: { config: Config; health: H
                         <>
                           <CompareBanner
                             text={`正在对比两次检索评测：${fmtTime(retrievalCompare[0].created_at)} 与 ${fmtTime(retrievalCompare[1].created_at)}`}
-                            onExit={() => setRetrievalCompare(null)}
-                          />
+                            onExit={() => setRetrievalCompare(null)} />
                           <RunCompare a={retrievalCompare[0]} b={retrievalCompare[1]} />
                         </>
                       ) : (
@@ -2285,6 +2531,11 @@ export default function EvalPage({ config, health }: { config: Config; health: H
                             if (selectedRun) void deleteRun('retrieval', selectedRun.id);
                           }}
                           deleting={!!selectedRun && deletingId === selectedRun.id}
+                          onEditMeta={() => {
+                            if (selectedRun) {
+                              setMetaModal({ kind: 'retrieval', run: selectedRun });
+                            }
+                          }}
                         />
                       )}
                     </div>
@@ -2341,7 +2592,11 @@ export default function EvalPage({ config, health }: { config: Config; health: H
                       <div className="section-subhead">
                         <span>历史记录</span>
                         <span className="row" style={{ gap: 8 }}>
-                          <span className="faint">{answerRuns.length} 次</span>
+                          <span className="faint">
+                            {visibleAnswerRuns.length === answerRuns.length
+                              ? `${answerRuns.length} 次`
+                              : `${visibleAnswerRuns.length} / ${answerRuns.length} 次`}
+                          </span>
                           {comparableAnswerRuns.length >= 2 ? (
                             <button
                               type="button"
@@ -2354,26 +2609,49 @@ export default function EvalPage({ config, health }: { config: Config; health: H
                           ) : null}
                         </span>
                       </div>
+                      <div className="history-filters">
+                        <input
+                          type="search"
+                          value={answerRunQuery}
+                          onChange={(event) => setAnswerRunQuery(event.target.value)}
+                          placeholder="搜索标签、备注或运行 ID"
+                          aria-label="搜索答案评测记录"
+                        />
+                        <Select
+                          value={answerRunStatus}
+                          onChange={setAnswerRunStatus}
+                          options={STATUS_FILTER_OPTIONS}
+                          title="按状态筛选"
+                        />
+                      </div>
                       <div className="run-list">
                         {!answerRuns.length ? (
                           <p className="faint" style={{ fontSize: 12.5 }}>
                             还没有答案评测记录
                           </p>
+                        ) : !visibleAnswerRuns.length ? (
+                          <p className="faint" style={{ fontSize: 12.5 }}>
+                            没有匹配的记录。
+                            <button
+                              type="button"
+                              className="link-btn"
+                              style={{ marginLeft: 8 }}
+                              onClick={() => {
+                                setAnswerRunQuery('');
+                                setAnswerRunStatus('all');
+                              }}
+                            >
+                              清除筛选
+                            </button>
+                          </p>
                         ) : (
-                          answerRuns.map((run) => {
+                          visibleAnswerRuns.map((run) => {
                             const metrics = run.metrics || {};
                             const answerable = Number(metrics.answerable_cases ?? 0);
                             const score =
                               typeof metrics.answer_correctness === 'number' && answerable > 0
                                 ? `正确率 ${fmtPct(metrics.answer_correctness)}`
                                 : '';
-                            const active = isRunActive(run.status);
-                            const total = run.total_count || run.case_count || 0;
-                            const sub = active
-                              ? total > 0
-                                ? `进行中 ${Math.min(run.done_count ?? 0, total)} / ${total} 条`
-                                : '正在准备用例…'
-                              : `${run.case_count ?? 0} 条用例`;
                             return (
                               <button
                                 type="button"
@@ -2387,7 +2665,8 @@ export default function EvalPage({ config, health }: { config: Config; health: H
                                     {run.config?.top_k ?? 5}
                                     {run.config?.limit ? ` · 前 ${run.config.limit} 条` : ''}
                                   </span>
-                                  <span className="run-sub">{sub}</span>
+                                  <span className="run-sub">{runListMeta(run, 'answer')}</span>
+                                  <RunMetaDisplay run={run} />
                                 </span>
                                 {score ? <span className="run-score">{score}</span> : null}
                                 <StatusPill status={run.status} />
@@ -2403,8 +2682,7 @@ export default function EvalPage({ config, health }: { config: Config; health: H
                         <>
                           <CompareBanner
                             text={`正在对比两次答案评测：${fmtTime(answerCompare[0].created_at)} 与 ${fmtTime(answerCompare[1].created_at)}`}
-                            onExit={() => setAnswerCompare(null)}
-                          />
+                            onExit={() => setAnswerCompare(null)} />
                           <AnswerRunCompare a={answerCompare[0]} b={answerCompare[1]} />
                         </>
                       ) : (
@@ -2427,6 +2705,11 @@ export default function EvalPage({ config, health }: { config: Config; health: H
                             }
                           }}
                           deleting={!!selectedAnswerRun && deletingId === selectedAnswerRun.id}
+                          onEditMeta={() => {
+                            if (selectedAnswerRun) {
+                              setMetaModal({ kind: 'answer', run: selectedAnswerRun });
+                            }
+                          }}
                         />
                       )}
                     </div>
@@ -2473,6 +2756,50 @@ export default function EvalPage({ config, health }: { config: Config; health: H
                 : [...current, saved],
             );
             void refreshDatasets();
+          }}
+        />
+      ) : null}
+      {metaModal ? (
+        <RunMetaModal
+          kind={metaModal.kind}
+          run={metaModal.run}
+          onClose={() => setMetaModal(null)}
+          onSaved={(updated) => {
+            if (metaModal.kind === 'retrieval') {
+              const next = updated as EvalRun;
+              setRuns((current) =>
+                current.map((item) =>
+                  item.id === next.id ? { ...item, ...next, results: null } : item,
+                ),
+              );
+              setSelectedRun((current) => (current?.id === next.id ? next : current));
+              setRetrievalCompare((current) =>
+                current
+                  ? [
+                      current[0].id === next.id ? next : current[0],
+                      current[1].id === next.id ? next : current[1],
+                    ]
+                  : current,
+              );
+            } else {
+              const next = updated as AnswerRun;
+              setAnswerRuns((current) =>
+                current.map((item) =>
+                  item.id === next.id
+                    ? { ...item, ...next, results: null, refusals: null }
+                    : item,
+                ),
+              );
+              setSelectedAnswerRun((current) => (current?.id === next.id ? next : current));
+              setAnswerCompare((current) =>
+                current
+                  ? [
+                      current[0].id === next.id ? next : current[0],
+                      current[1].id === next.id ? next : current[1],
+                    ]
+                  : current,
+              );
+            }
           }}
         />
       ) : null}

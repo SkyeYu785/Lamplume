@@ -397,6 +397,8 @@ export type EvalRun = {
   status: EvalRunStatus;
   config: RunConfig;
   metrics: Record<string, number>;
+  tags: string[];
+  note: string;
   error: string | null;
   created_at: string;
   finished_at: string | null;
@@ -443,6 +445,8 @@ export type AnswerRun = {
   status: EvalRunStatus;
   config: AnswerRunConfig;
   metrics: Record<string, number>;
+  tags: string[];
+  note: string;
   error: string | null;
   created_at: string;
   finished_at: string | null;
