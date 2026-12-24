@@ -81,6 +81,25 @@ function filterLogs(lines: string[], query: string) {
   return lines.filter((line) => line.toLowerCase().includes(needle));
 }
 
+function maskApiKeyParts(key: string) {
+  if (key.length < 8) return { prefix: '', suffix: '' };
+  const prefix = /^([a-z]+_)/i.exec(key)?.[1] ?? '';
+  return { prefix, suffix: key.slice(-4) };
+}
+
+function MaskedApiKey({ value }: { value: string }) {
+  const { prefix, suffix } = maskApiKeyParts(value);
+  return (
+    <>
+      {prefix}
+      <span className="secret-masked-dots" aria-hidden="true">
+        ••••••••
+      </span>
+      {suffix}
+    </>
+  );
+}
+
 function validateConfig(config: AppConfig): Partial<Record<ValidatedField, string>> {
   const errors: Partial<Record<ValidatedField, string>> = {};
   if (!config.embedding_base_url.trim()) {
@@ -888,7 +907,8 @@ function App() {
       await navigator.clipboard.writeText(apiKey);
       showSuccess('已复制 API Key');
     } catch {
-      showError('复制失败，请手动选择 API Key 文本复制');
+      setApiKeyRevealed(true);
+      showError('复制失败，已显示 API Key，请手动选择文本复制');
     }
   };
 
@@ -1398,13 +1418,29 @@ function App() {
                   <div className="field api-key-field">
                     <div className="api-key-row">
                       <div className="secret-field">
-                        <input
-                          type={apiKeyRevealed ? 'text' : 'password'}
-                          value={apiKey}
-                          readOnly
-                          aria-label="API Key"
-                          spellCheck={false}
-                        />
+                        {apiKeyRevealed ? (
+                          <input
+                            type="text"
+                            value={apiKey}
+                            readOnly
+                            aria-label="API Key"
+                            spellCheck={false}
+                          />
+                        ) : (
+                          <div
+                            className="secret-masked"
+                            role="textbox"
+                            aria-readonly="true"
+                            aria-label={`API Key 已隐藏${
+                              apiKey.length >= 8 ? `，末尾 ${apiKey.slice(-4)}` : ''
+                            }`}
+                            title="已隐藏，点击右侧按钮显示完整 API Key"
+                          >
+                            <span>
+                              <MaskedApiKey value={apiKey} />
+                            </span>
+                          </div>
+                        )}
                         <button
                           type="button"
                           className="secret-toggle"

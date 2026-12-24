@@ -639,6 +639,23 @@ button.small {
 .field > .field-error { display: block; margin: 3px 0 0; color: var(--danger-text); font-size: var(--fs-xs); line-height: 1.35; }
 .secret-field { position: relative; display: flex; flex: 1; min-width: 0; }
 .secret-field input { width: 100%; padding-right: 32px; }
+.api-key-row .secret-field input { font-family: "SFMono-Regular", Consolas, monospace; }
+.secret-masked {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: var(--control-h);
+  padding: 0 32px 0 8px;
+  font-family: "SFMono-Regular", Consolas, monospace;
+  font-size: var(--fs-sm);
+  color: var(--text-2);
+  background: var(--surface-2);
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+  user-select: none;
+}
+.secret-masked span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.secret-masked .secret-masked-dots { color: var(--text-3); letter-spacing: 0.5px; }
 .secret-toggle {
   position: absolute;
   top: 50%;
