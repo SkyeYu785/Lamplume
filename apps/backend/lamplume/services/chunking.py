@@ -597,8 +597,11 @@ def chunk_sections(
         meta: dict[str, Any] = {"section": section_index}
         if block.heading:
             meta["heading"] = block.heading
-        if is_table and block.table is not None and block.table.title:
-            meta["table"] = block.table.title
+        if is_table and block.table is not None:
+            if block.table.title:
+                meta["table"] = block.table.title
+            meta["table_headers"] = list(block.table.headers)
+            meta["table_id"] = f"{section_index}:{block_index}"
         if is_code:
             meta["code"] = (block.language.split()[0] if block.language else "text") or "text"
 
@@ -651,6 +654,12 @@ def _build_chunk(
         if rows:
             chunk_meta["row_start"] = rows[0]
             chunk_meta["row_end"] = rows[-1]
+            if level == "child" and block.table is not None:
+                chunk_meta["table_rows"] = [
+                    list(block.table.rows[row - 1])
+                    for row in rows
+                    if 1 <= row <= len(block.table.rows)
+                ]
     return Chunk(
         text=prefix + body,
         page=block.page,

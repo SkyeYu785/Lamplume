@@ -221,6 +221,7 @@ function ChunkPreviewModal({
   const [savingId, setSavingId] = useState<string | null>(null);
   const focusRef = useRef<HTMLDivElement>(null);
   const [openingFile, setOpeningFile] = useState(false);
+  const [showFullTable, setShowFullTable] = useState(false);
 
   const openOriginalFile = async () => {
     setOpeningFile(true);
@@ -280,6 +281,7 @@ function ChunkPreviewModal({
 
   useEffect(() => {
     setJump(String(currentPage));
+    setShowFullTable(false);
   }, [currentPage, doc.id]);
 
   useEffect(() => {
@@ -380,6 +382,12 @@ function ChunkPreviewModal({
           const itemMeta = item.meta || {};
           const rowStart = typeof itemMeta.row_start === 'number' ? itemMeta.row_start : null;
           const rowEnd = typeof itemMeta.row_end === 'number' ? itemMeta.row_end : null;
+          const tableHeaders = Array.isArray(itemMeta.table_headers)
+            ? itemMeta.table_headers.map((cell) => String(cell ?? ''))
+            : [];
+          const tableRows = Array.isArray(itemMeta.table_rows)
+            ? (itemMeta.table_rows as unknown[][]).map((row) => row.map((cell) => String(cell ?? '')))
+            : [];
           return (
             <div
               className={`hit ${item.id === focusId ? 'hit-focus' : ''} ${
@@ -458,6 +466,27 @@ function ChunkPreviewModal({
                     aria-label="编辑分块内容"
                   />
                 </div>
+              ) : tableHeaders.length && tableRows.length ? (
+                <div className="table-wrap hit-table-wrap">
+                  <table className="table hit-table">
+                    <thead>
+                      <tr>
+                        {tableHeaders.map((cell, index) => (
+                          <th key={index}>{cell || `列${index + 1}`}</th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {tableRows.map((row, rowIndex) => (
+                        <tr key={rowIndex}>
+                          {tableHeaders.map((_, cellIndex) => (
+                            <td key={cellIndex}>{row[cellIndex] ?? ''}</td>
+                          ))}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               ) : (
                 <div className="hit-text">
                   <LinkText text={item.text} />
@@ -465,10 +494,25 @@ function ChunkPreviewModal({
               )}
               {item.id === focusId && focusDetail?.context ? (
                 <div className="hit-context">
-                  <div className="faint">所在上下文</div>
-                  <div className="hit-text">
-                    <LinkText text={focusDetail.context} />
+                  <div className="row" style={{ justifyContent: 'space-between' }}>
+                    <span className="faint">所在上下文</span>
+                    {itemMeta.table ? (
+                      <button
+                        type="button"
+                        className="link-btn"
+                        onClick={() => setShowFullTable((value) => !value)}
+                      >
+                        {showFullTable ? '收起完整表格' : '查看完整表格'}
+                      </button>
+                    ) : null}
                   </div>
+                  {showFullTable ? (
+                    <pre className="hit-context-pre">{focusDetail.context}</pre>
+                  ) : (
+                    <div className="hit-text">
+                      <LinkText text={focusDetail.context} />
+                    </div>
+                  )}
                 </div>
               ) : null}
             </div>
