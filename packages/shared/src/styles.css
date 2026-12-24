@@ -718,6 +718,94 @@ a {
   }
 }
 
+/* Shared upload queue panel (progress, cancel, expandable failure details) */
+.upload-status {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--panel-2);
+  font-size: 12.5px;
+}
+
+.upload-status.active {
+  border-color: color-mix(in srgb, var(--accent) 35%, transparent);
+}
+
+.upload-status.cancelled {
+  border-color: color-mix(in srgb, var(--warn) 35%, transparent);
+}
+
+.upload-status-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.upload-status-title {
+  font-weight: 600;
+}
+
+.upload-progress {
+  height: 6px;
+  margin-top: 8px;
+  border-radius: 999px;
+  background: var(--border);
+  overflow: hidden;
+}
+
+.upload-progress > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+  transition: width 0.25s ease;
+}
+
+.upload-status-meta {
+  margin-top: 6px;
+  font-size: 12px;
+}
+
+.upload-issues {
+  margin-top: 8px;
+}
+
+.upload-issues summary {
+  width: fit-content;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.upload-issues ul {
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+  max-height: 180px;
+  overflow: auto;
+  border-top: 1px dashed var(--border);
+}
+
+.upload-issues li {
+  display: flex;
+  gap: 8px;
+  padding: 5px 0;
+  border-bottom: 1px dashed var(--border);
+}
+
+.upload-issue-name {
+  flex: 0 1 40%;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.upload-issue-reason {
+  flex: 1;
+  color: var(--err);
+  overflow-wrap: anywhere;
+}
+
 /* -------------------------------------------------------------------- table */
 .table-wrap {
   overflow-x: auto;

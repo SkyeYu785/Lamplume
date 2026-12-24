@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '@shared/api';
-import { uploadDocuments } from '@shared/documents';
+import { UploadStatusPanel, useUploadQueue } from '@shared/upload';
 import type { ChunkPage, Config, DocumentOut, Health, KnowledgeBase } from '@shared/types';
 import {
   LinkText,
@@ -191,7 +191,8 @@ export default function DocumentPanel({
   const { confirm, dialog } = useConfirm();
   const [docs, setDocs] = useState<DocumentOut[]>([]);
   const [docsLoading, setDocsLoading] = useState(false);
-  const [uploading, setUploading] = useState(false);
+  const uploadQueue = useUploadQueue();
+  const uploading = uploadQueue.state.active;
   const [dragging, setDragging] = useState(false);
   const [pollBoost, setPollBoost] = useState(0);
   const [chunkModal, setChunkModal] = useState<{
@@ -282,34 +283,24 @@ export default function DocumentPanel({
     const list = [...(files || [])];
     if (!list.length) return;
     const targetKbId = kb.id;
-    setUploading(true);
     try {
-      const { accepted, rejected, failed } = await uploadDocuments(targetKbId, list);
-      if (kbIdRef.current !== targetKbId) return;
-      if (rejected.length) {
-        const reasons = rejected
-          .slice(0, 5)
-          .map((item) => `${item.name}（${item.reason}）`)
-          .join('；');
-        toast(
-          `已跳过 ${rejected.length} 个文件：${reasons}${rejected.length > 5 ? ' 等' : ''}`,
-          'warn',
+      const result = await uploadQueue.start(targetKbId, list);
+      if (!result || kbIdRef.current !== targetKbId) return;
+      if (result.cancelled) {
+        toast(`已取消上传，已完成 ${result.accepted.length} 个文件`, 'warn');
+      } else if (result.rejected.length || result.failed.length) {
+        const failedCount = result.failed.reduce(
+          (count, batch) => count + batch.names.length,
+          0,
         );
-      }
-      if (failed.length) {
-        const names = failed.flatMap((item) => item.names);
-        const preview = names.slice(0, 3).join('、');
         toast(
-          `${names.length} 个文件上传失败${
-            failed.length > 1 ? `（${failed.length} 个批次）` : ''
-          }：${preview}${names.length > 3 ? ' 等' : ''}（${failed[0].error}）`,
-          'err',
+          `上传完成：成功 ${result.accepted.length}，跳过 ${result.rejected.length}，失败 ${failedCount}；展开上传面板查看全部原因`,
+          failedCount ? 'err' : 'warn',
         );
+      } else if (result.accepted.length) {
+        toast(`已接收 ${result.accepted.length} 个文件，正在解析并生成评测集`, 'ok');
       }
-      if (accepted.length) {
-        toast(`已接收 ${accepted.length} 个文件，正在解析并生成评测集`, 'ok');
-      }
-      if (accepted.length || rejected.length) {
+      if (result.accepted.length || result.rejected.length) {
         await loadDocs();
         if (kbIdRef.current !== targetKbId) return;
         setPollBoost((value) => value + 1);
@@ -319,8 +310,6 @@ export default function DocumentPanel({
       if (kbIdRef.current === targetKbId) {
         toast(error instanceof Error ? error.message : String(error), 'err');
       }
-    } finally {
-      setUploading(false);
     }
   };
 
@@ -473,7 +462,15 @@ export default function DocumentPanel({
         />
         <div className="dz-icon">⇪</div>
         <div className="dz-copy">
-          <div className="dz-title">{uploading ? '正在上传…' : '拖拽文档到此处，或点击选择'}</div>
+          <div className="dz-title">
+            {uploading
+              ? `正在上传 ${
+                  uploadQueue.state.total
+                    ? `${uploadQueue.state.uploaded} / ${uploadQueue.state.total}`
+                    : '…'
+                }`
+              : '拖拽文档到此处，或点击选择'}
+          </div>
           <div className="dz-hint">
             {formatHint(health)}
             {health?.ocr?.available ? ' · OCR 已启用' : ''} · 单文件 ≤{' '}
@@ -482,6 +479,12 @@ export default function DocumentPanel({
         </div>
         <span className="btn sm dz-action">{uploading ? '上传中…' : '选择文件'}</span>
       </div>
+
+      <UploadStatusPanel
+        state={uploadQueue.state}
+        onCancel={uploadQueue.cancel}
+        onDismiss={uploadQueue.dismiss}
+      />
 
       {!config.answer ? (
         <div className="notice">

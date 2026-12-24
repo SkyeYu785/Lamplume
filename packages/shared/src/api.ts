@@ -72,7 +72,7 @@ export function subscribeAuthState(listener: (required: boolean) => void): () =>
   };
 }
 
-function isAbortError(error: unknown): boolean {
+export function isAbortError(error: unknown): boolean {
   return (
     (typeof DOMException !== 'undefined' &&
       error instanceof DOMException &&

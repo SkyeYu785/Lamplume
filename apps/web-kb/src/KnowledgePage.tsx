@@ -8,8 +8,8 @@ import {
   type MouseEvent as ReactMouseEvent,
 } from 'react';
 import { createPortal } from 'react-dom';
-import { api, apiDownload } from '@shared/api';
-import { uploadDocuments } from '@shared/documents';
+import { ApiError, api, apiDownload } from '@shared/api';
+import { UploadStatusPanel, useUploadQueue } from '@shared/upload';
 import ChatPanel from './ChatPanel';
 import SearchPanel from './SearchPanel';
 import type {
@@ -1048,7 +1048,8 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
   const [convId, setConvId] = useState<string | null>(() => initialHash.conv ?? null);
   const [chatMounted, setChatMounted] = useState(() => initialHash.tab === 'chat');
   const [actionsOpen, setActionsOpen] = useState(false);
-  const [uploading, setUploading] = useState(false);
+  const uploadQueue = useUploadQueue();
+  const uploading = uploadQueue.state.active;
   const [dragging, setDragging] = useState(false);
   const [kbModal, setKbModal] = useState<KbFormState | null>(null);
   const [chunkModal, setChunkModal] = useState<{
@@ -1360,40 +1361,30 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
     if (!kb) return;
     const list = [...(files || [])];
     if (!list.length) return;
-    setUploading(true);
+    const targetKbId = kb.id;
     try {
-      const { accepted, rejected, failed } = await uploadDocuments(kb.id, list);
-      if (rejected.length) {
-        const reasons = rejected
-          .slice(0, 5)
-          .map((item) => `${item.name}（${item.reason}）`)
-          .join('；');
-        toast(
-          `已跳过 ${rejected.length} 个文件：${reasons}${rejected.length > 5 ? ' 等' : ''}`,
-          'warn',
+      const result = await uploadQueue.start(targetKbId, list);
+      if (!result || kbIdRef.current !== targetKbId) return;
+      if (result.cancelled) {
+        toast(`已取消上传，已完成 ${result.accepted.length} 个文件`, 'warn');
+      } else if (result.rejected.length || result.failed.length) {
+        const failedCount = result.failed.reduce(
+          (count, batch) => count + batch.names.length,
+          0,
         );
-      }
-      if (failed.length) {
-        const names = failed.flatMap((item) => item.names);
-        const preview = names.slice(0, 3).join('、');
         toast(
-          `${names.length} 个文件上传失败${
-            failed.length > 1 ? `（${failed.length} 个批次）` : ''
-          }：${preview}${names.length > 3 ? ' 等' : ''}（${failed[0].error}）`,
-          'err',
+          `上传完成：成功 ${result.accepted.length}，跳过 ${result.rejected.length}，失败 ${failedCount}；展开上传面板查看全部原因`,
+          failedCount ? 'err' : 'warn',
         );
+      } else if (result.accepted.length) {
+        toast(`已接收 ${result.accepted.length} 个文件，正在后台解析`, 'ok');
       }
-      if (accepted.length) {
-        toast(`已接收 ${accepted.length} 个文件，正在后台解析`, 'ok');
-      }
-      if (accepted.length || rejected.length) {
+      if (result.accepted.length || result.rejected.length) {
         await loadDocs();
         await refreshKbs();
       }
     } catch (error) {
       toast(error instanceof Error ? error.message : String(error), 'err');
-    } finally {
-      setUploading(false);
     }
   };
 
@@ -2104,6 +2095,12 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                     </div>
                     <span className="btn sm dz-action">{uploading ? '上传中…' : '选择文件'}</span>
                   </div>
+
+                  <UploadStatusPanel
+                    state={uploadQueue.state}
+                    onCancel={uploadQueue.cancel}
+                    onDismiss={uploadQueue.dismiss}
+                  />
 
                   <input
                     ref={fileInputRef}
