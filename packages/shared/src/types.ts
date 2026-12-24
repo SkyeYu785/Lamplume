@@ -399,6 +399,7 @@ export type AnswerRunConfig = {
 };
 
 export type AnswerRunResult = {
+  case_id?: string;
   question: string;
   answer: string;
   expected: string;
@@ -412,6 +413,7 @@ export type AnswerRunResult = {
 };
 
 export type AnswerRunRefusal = {
+  case_id?: string;
   question: string;
   refused: boolean;
   refusal_correct: number;

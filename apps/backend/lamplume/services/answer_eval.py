@@ -139,6 +139,7 @@ def evaluate_dataset(
         if expect_no_answer:
             no_answer.append(
                 {
+                    "case_id": case["id"],
                     "question": case["question"],
                     "refused": bool(result["refused"]),
                     "refusal_correct": 1 if result["refused"] else 0,
@@ -165,6 +166,7 @@ def evaluate_dataset(
 
             answerable.append(
                 {
+                    "case_id": case["id"],
                     "question": case["question"],
                     "answer": result["answer"][:300],
                     "expected": (case.get("expected_answer") or "")[:200],

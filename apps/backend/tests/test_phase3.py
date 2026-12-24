@@ -104,9 +104,14 @@ def test_answer_eval_api_flow(client, kb, monkeypatch):
         assert metrics["latency_p50"] >= 0
         assert metrics["latency_p95"] >= 0
 
+        case_ids = {
+            item["question"]: item["id"]
+            for item in client.get(f"/v1/eval/datasets/{dataset['id']}/cases").json()
+        }
         results = payload["results"]
         assert len(results) == 1
         result = results[0]
+        assert result["case_id"] == case_ids[result["question"]]
         assert result["question"] == "E-201 最大工作压力是多少？"
         assert result["expected"] == "0.8MPa"
         assert "0.8MPa" in result["answer"]
@@ -120,6 +125,7 @@ def test_answer_eval_api_flow(client, kb, monkeypatch):
 
         refusals = payload["refusals"]
         assert len(refusals) == 1
+        assert refusals[0]["case_id"] == case_ids[refusals[0]["question"]]
         assert refusals[0]["question"] == "公司 CEO 是谁？"
         assert refusals[0]["refused"] is True
         assert refusals[0]["refusal_correct"] == 1

@@ -349,6 +349,7 @@ export function RunCompare({ a, b }: { a: EvalRun; b: EvalRun }) {
 }
 
 type AnswerCase = {
+  key: string;
   question: string;
   correct?: number;
   faithful?: number;
@@ -358,10 +359,17 @@ type AnswerCase = {
   latency?: number;
 };
 
+function answerCaseKey(item: { case_id?: string | null; question: string }): string {
+  const caseId = item.case_id?.trim();
+  return caseId ? `case:${caseId}` : `question:${item.question}`;
+}
+
 function answerCaseMap(run: AnswerRun): Map<string, AnswerCase> {
   const map = new Map<string, AnswerCase>();
   (run.results ?? []).forEach((item) => {
-    map.set(item.question, {
+    const key = answerCaseKey(item);
+    map.set(key, {
+      key,
       question: item.question,
       correct: item.correct,
       faithful: item.faithful,
@@ -371,7 +379,9 @@ function answerCaseMap(run: AnswerRun): Map<string, AnswerCase> {
     });
   });
   (run.refusals ?? []).forEach((item) => {
-    map.set(item.question, {
+    const key = answerCaseKey(item);
+    map.set(key, {
+      key,
       question: item.question,
       refusal: item.refusal_correct,
       refused: item.refused,
@@ -425,13 +435,18 @@ export function AnswerRunCompare({ a, b }: { a: AnswerRun; b: AnswerRun }) {
   const [onlyDiff, setOnlyDiff] = useState(true);
   const mapA = answerCaseMap(a);
   const mapB = answerCaseMap(b);
-  const questions = [...new Set([...mapA.keys(), ...mapB.keys()])];
-  const entries = questions.map((question) => ({
-    question,
-    a: mapA.get(question),
-    b: mapB.get(question),
-    changed: answerChanged(mapA.get(question), mapB.get(question)),
-  }));
+  const keys = [...new Set([...mapA.keys(), ...mapB.keys()])];
+  const entries = keys.map((key) => {
+    const caseA = mapA.get(key);
+    const caseB = mapB.get(key);
+    return {
+      key,
+      question: caseA?.question ?? caseB?.question ?? '',
+      a: caseA,
+      b: caseB,
+      changed: answerChanged(caseA, caseB),
+    };
+  });
   const visible = onlyDiff ? entries.filter((entry) => entry.changed) : entries;
 
   return (
@@ -483,7 +498,7 @@ export function AnswerRunCompare({ a, b }: { a: AnswerRun; b: AnswerRun }) {
           ) : (
             visible.map((entry) => (
               <div
-                key={entry.question}
+                key={entry.key}
                 className={`compare-case ${entry.changed ? 'changed' : ''}`}
               >
                 <div className="compare-case-q">{entry.question}</div>
