@@ -6,6 +6,7 @@ import hashlib
 import mimetypes
 import uuid
 from pathlib import Path
+from typing import Literal
 
 from fastapi import APIRouter, BackgroundTasks, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
@@ -18,10 +19,13 @@ from ..models import (
     ChunkPage,
     ChunkUpdate,
     DocumentOut,
+    DocumentPage,
+    DocumentStatusSnapshot,
     UploadResponse,
 )
 from ..services import eval_generation, ingestion, retrieval
 from ..services.embedding import get_embedder
+from ..services.parser_core import PARSER_VERSION
 from ..services.parsing import SUPPORTED_EXTENSIONS, detect_extension_from_bytes
 from ..services.tokens import count_tokens
 from ..services.vector_store import VectorRecord, get_vector_store
@@ -30,6 +34,106 @@ from .serializers import document_payload, get_kb_or_404
 router = APIRouter(tags=["documents"])
 
 MAX_FILES_PER_REQUEST = 20
+
+DocStatusFilter = Literal["all", "ready", "busy", "failed", "cancelled"]
+DocSourceFilter = Literal["all", "upload", "folder", "web"]
+DocSort = Literal["updated_desc", "name_asc", "size_desc", "status"]
+
+_BUSY_SQL = (
+    "(status IN ('pending', 'processing')"
+    " OR (status = 'indexed' AND COALESCE(error, '') = ''))"
+)
+_FAILED_SQL = (
+    "(status = 'failed'"
+    " OR (status = 'indexed' AND COALESCE(error, '') != ''))"
+)
+_WEB_SQL = (
+    "LOWER(COALESCE(source_path, '')) LIKE 'http://%'"
+    " OR LOWER(COALESCE(source_path, '')) LIKE 'https://%'"
+)
+
+
+def _like_pattern(value: str) -> str:
+    escaped = value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
+def _document_filter(
+    kb_id: str,
+    q: str,
+    status: DocStatusFilter,
+    ext: str,
+    source: DocSourceFilter,
+) -> tuple[str, list[object]]:
+    clauses = ["kb_id = ?"]
+    params: list[object] = [kb_id]
+    query = q.strip().lower()
+    if query:
+        like = _like_pattern(query)
+        clauses.append(
+            "(LOWER(name) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(error, '')) LIKE ? ESCAPE '\\')"
+        )
+        params.extend([like, like])
+    if status == "ready":
+        clauses.append("status = 'ready'")
+    elif status == "busy":
+        clauses.append(_BUSY_SQL)
+    elif status == "failed":
+        clauses.append(_FAILED_SQL)
+    elif status == "cancelled":
+        clauses.append("status = 'cancelled'")
+    ext_value = ext.strip().lower()
+    if ext_value and ext_value != "all":
+        clauses.append("LOWER(COALESCE(ext, '')) = ?")
+        params.append(ext_value)
+    if source == "folder":
+        clauses.append("COALESCE(source_id, '') != ''")
+    elif source == "web":
+        clauses.append(f"COALESCE(source_id, '') = '' AND ({_WEB_SQL})")
+    elif source == "upload":
+        clauses.append(f"COALESCE(source_id, '') = '' AND NOT ({_WEB_SQL})")
+    return " AND ".join(clauses), params
+
+
+def _document_order(sort: DocSort) -> str:
+    return {
+        "updated_desc": "updated_at DESC, created_at DESC, id ASC",
+        "name_asc": "name COLLATE NOCASE ASC, name ASC, id ASC",
+        "size_desc": "size DESC, name COLLATE NOCASE ASC, id ASC",
+        "status": "status ASC, name COLLATE NOCASE ASC, id ASC",
+    }[sort]
+
+
+def _document_facets(kb_id: str) -> dict:
+    row = db.query_one(
+        f"""
+        SELECT COUNT(*) AS total,
+               COALESCE(SUM(CASE WHEN status = 'ready' THEN 1 ELSE 0 END), 0) AS ready,
+               COALESCE(SUM(CASE WHEN {_BUSY_SQL} THEN 1 ELSE 0 END), 0) AS busy,
+               COALESCE(SUM(CASE WHEN {_FAILED_SQL} THEN 1 ELSE 0 END), 0) AS failed,
+               COALESCE(SUM(CASE WHEN status = 'cancelled' THEN 1 ELSE 0 END), 0) AS cancelled,
+               COALESCE(SUM(CASE WHEN status IN ('ready', 'indexed')
+                    AND COALESCE(parser_version, '') != ? THEN 1 ELSE 0 END), 0) AS outdated,
+               COALESCE(SUM(size), 0) AS total_size
+        FROM documents WHERE kb_id = ?
+        """,
+        (PARSER_VERSION, kb_id),
+    ) or {}
+    exts = db.query_all(
+        "SELECT DISTINCT LOWER(ext) AS ext FROM documents"
+        " WHERE kb_id = ? AND COALESCE(ext, '') != '' ORDER BY ext",
+        (kb_id,),
+    )
+    return {
+        "total": int(row.get("total") or 0),
+        "ready": int(row.get("ready") or 0),
+        "busy": int(row.get("busy") or 0),
+        "failed": int(row.get("failed") or 0),
+        "cancelled": int(row.get("cancelled") or 0),
+        "outdated": int(row.get("outdated") or 0),
+        "total_size": int(row.get("total_size") or 0),
+        "exts": [item["ext"] for item in exts if item.get("ext")],
+    }
 
 
 def _sanitize(name: str) -> str:
@@ -44,6 +148,110 @@ def list_documents(kb_id: str) -> list[dict]:
         "SELECT * FROM documents WHERE kb_id = ? ORDER BY created_at DESC", (kb_id,)
     )
     return [document_payload(row) for row in rows]
+
+
+@router.get("/knowledge-bases/{kb_id}/documents/page", response_model=DocumentPage)
+def page_documents(
+    kb_id: str,
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=200),
+    q: str = Query(default=""),
+    status: DocStatusFilter = Query(default="all"),
+    ext: str = Query(default="all"),
+    source: DocSourceFilter = Query(default="all"),
+    sort: DocSort = Query(default="updated_desc"),
+) -> dict:
+    get_kb_or_404(kb_id)
+    where, params = _document_filter(kb_id, q, status, ext, source)
+    total_row = db.query_one(f"SELECT COUNT(*) AS n FROM documents WHERE {where}", params)
+    total = int(total_row["n"]) if total_row else 0
+    page_count = max(1, (total + page_size - 1) // page_size)
+    actual_page = min(page, page_count)
+    offset = (actual_page - 1) * page_size
+    rows = db.query_all(
+        f"SELECT * FROM documents WHERE {where} ORDER BY {_document_order(sort)}"
+        " LIMIT ? OFFSET ?",
+        [*params, page_size, offset],
+    )
+    return {
+        "total": total,
+        "page": actual_page,
+        "page_size": page_size,
+        "items": [document_payload(row) for row in rows],
+        "facets": _document_facets(kb_id),
+    }
+
+
+@router.get("/knowledge-bases/{kb_id}/documents/ids")
+def list_document_ids(
+    kb_id: str,
+    q: str = Query(default=""),
+    status: DocStatusFilter = Query(default="all"),
+    ext: str = Query(default="all"),
+    source: DocSourceFilter = Query(default="all"),
+    sort: DocSort = Query(default="updated_desc"),
+) -> dict:
+    get_kb_or_404(kb_id)
+    where, params = _document_filter(kb_id, q, status, ext, source)
+    rows = db.query_all(
+        f"SELECT id FROM documents WHERE {where} ORDER BY {_document_order(sort)}",
+        params,
+    )
+    return {"ids": [row["id"] for row in rows]}
+
+
+@router.get("/knowledge-bases/{kb_id}/documents/status", response_model=DocumentStatusSnapshot)
+def document_statuses(
+    kb_id: str,
+    ids: list[str] = Query(default=[]),
+) -> dict:
+    get_kb_or_404(kb_id)
+    unique_ids = list(dict.fromkeys(item for item in ids if item))[:200]
+    items: list[dict] = []
+    if unique_ids:
+        placeholders = ",".join("?" for _ in unique_ids)
+        rows = db.query_all(
+            "SELECT id, status, error, chunk_count, progress, stage, parser_version, updated_at"
+            f" FROM documents WHERE kb_id = ? AND id IN ({placeholders})",
+            [kb_id, *unique_ids],
+        )
+        items = [
+            {
+                "id": row["id"],
+                "status": row["status"],
+                "error": row.get("error"),
+                "chunk_count": int(row.get("chunk_count") or 0),
+                "progress": int(row.get("progress") or 0),
+                "stage": row.get("stage") or "",
+                "parser_version": row.get("parser_version") or "",
+                "parser_outdated": bool(
+                    row.get("status") in ("ready", "indexed")
+                    and (row.get("parser_version") or "") != PARSER_VERSION
+                ),
+                "updated_at": row["updated_at"],
+            }
+            for row in rows
+        ]
+    return {"items": items, "facets": _document_facets(kb_id)}
+
+
+@router.post("/knowledge-bases/{kb_id}/documents/reindex-outdated")
+def reindex_outdated_documents(kb_id: str, background: BackgroundTasks) -> dict:
+    get_kb_or_404(kb_id)
+    rows = db.query_all(
+        "SELECT id FROM documents WHERE kb_id = ? AND status IN ('ready', 'indexed')"
+        " AND COALESCE(parser_version, '') != ?",
+        (kb_id, PARSER_VERSION),
+    )
+    timestamp = db.now()
+    for row in rows:
+        db.execute(
+            "UPDATE documents SET status = 'pending', error = NULL, progress = 0,"
+            " stage = '排队中', updated_at = ? WHERE id = ?",
+            (timestamp, row["id"]),
+        )
+        background.add_task(ingestion.process_document, row["id"])
+    return {"queued": len(rows)}
 
 
 @router.post("/knowledge-bases/{kb_id}/documents", response_model=UploadResponse, status_code=202)
@@ -81,7 +289,8 @@ async def upload_documents(
         digest = hashlib.sha256(data).hexdigest()
         duplicate = db.query_one(
             "SELECT id, name FROM documents"
-            " WHERE kb_id = ? AND content_hash = ? AND status != 'failed' LIMIT 1",
+            " WHERE kb_id = ? AND content_hash = ?"
+            " AND status NOT IN ('failed', 'cancelled') LIMIT 1",
             (kb_id, digest),
         )
         if duplicate is not None:

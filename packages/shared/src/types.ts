@@ -75,7 +75,13 @@ export type DocumentQuality = {
   tokens?: number;
 };
 
-export type DocStatus = 'pending' | 'processing' | 'indexed' | 'ready' | 'failed';
+export type DocStatus =
+  | 'pending'
+  | 'processing'
+  | 'indexed'
+  | 'ready'
+  | 'failed'
+  | 'cancelled';
 
 export type DocumentOut = {
   id: string;
@@ -98,6 +104,42 @@ export type DocumentOut = {
   source_path?: string;
   created_at: string;
   updated_at: string;
+};
+
+export type DocumentFacets = {
+  total: number;
+  ready: number;
+  busy: number;
+  failed: number;
+  cancelled: number;
+  outdated: number;
+  total_size: number;
+  exts: string[];
+};
+
+export type DocumentPage = {
+  total: number;
+  page: number;
+  page_size: number;
+  items: DocumentOut[];
+  facets: DocumentFacets;
+};
+
+export type DocumentStatusPatch = {
+  id: string;
+  status: DocStatus;
+  error: string | null;
+  chunk_count: number;
+  progress: number;
+  stage: string;
+  parser_version: string;
+  parser_outdated: boolean;
+  updated_at: string;
+};
+
+export type DocumentStatusSnapshot = {
+  items: DocumentStatusPatch[];
+  facets: DocumentFacets;
 };
 
 export type ChunkItem = {

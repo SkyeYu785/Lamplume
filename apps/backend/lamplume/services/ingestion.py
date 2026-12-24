@@ -4,6 +4,7 @@ Document lifecycle:
 
     pending -> processing -> indexed -> ready
                          \\-> failed
+                         \\-> cancelled
 
 ``indexed`` means the chunks and embedding metadata are safely stored in
 SQLite.  The vector store is then synchronised; only after that succeeds does
@@ -109,18 +110,18 @@ def cancel_document(doc_id: str) -> bool:
     event = _CANCEL_EVENTS.get(doc_id)
     if event is not None:
         event.set()
-    db.execute(
-        "UPDATE documents SET status = 'failed', error = '已取消处理', progress = 0,"
-        " stage = '', updated_at = ? WHERE id = ?",
+    updated = db.execute(
+        "UPDATE documents SET status = 'cancelled', error = NULL, progress = 0,"
+        " stage = '', updated_at = ? WHERE id = ? AND status IN ('pending', 'processing')",
         (db.now(), doc_id),
     )
-    return True
+    return bool(updated)
 
 
 def process_document(doc_id: str) -> None:
     """Parse, chunk and embed one document. Safe to call from a worker thread."""
     document = db.query_one("SELECT * FROM documents WHERE id = ?", (doc_id,))
-    if document is None:
+    if document is None or document["status"] == "cancelled":
         return
 
     kb_id = document["kb_id"]
@@ -131,11 +132,14 @@ def process_document(doc_id: str) -> None:
     def check_cancelled() -> None:
         if cancel_event.is_set():
             raise ParseError("已取消处理")
-    db.execute(
+    updated = db.execute(
         "UPDATE documents SET status = 'processing', error = NULL, progress = 0,"
-        " stage = '解析中', updated_at = ? WHERE id = ?",
+        " stage = '解析中', updated_at = ? WHERE id = ? AND status != 'cancelled'",
         (db.now(), doc_id),
     )
+    if not updated:
+        _CANCEL_EVENTS.pop(doc_id, None)
+        return
 
     try:
         path = Path(document["path"])
@@ -300,12 +304,20 @@ def process_document(doc_id: str) -> None:
             logger.warning("eval generation failed for %s", document["name"], exc_info=True)
 
     except Exception as exc:  # noqa: BLE001 - surfaced to the UI through documents.error
-        logger.warning("failed to index %s: %s", document["name"], exc)
-        db.execute(
-            "UPDATE documents SET status = 'failed', error = ?, progress = 0,"
-            " stage = '', updated_at = ? WHERE id = ?",
-            (str(exc)[:1000], db.now(), doc_id),
-        )
+        if cancel_event.is_set():
+            logger.info("cancelled indexing %s", document["name"])
+            db.execute(
+                "UPDATE documents SET status = 'cancelled', error = NULL, progress = 0,"
+                " stage = '', updated_at = ? WHERE id = ?",
+                (db.now(), doc_id),
+            )
+        else:
+            logger.warning("failed to index %s: %s", document["name"], exc)
+            db.execute(
+                "UPDATE documents SET status = 'failed', error = ?, progress = 0,"
+                " stage = '', updated_at = ? WHERE id = ?",
+                (str(exc)[:1000], db.now(), doc_id),
+            )
     finally:
         _CANCEL_EVENTS.pop(doc_id, None)
 

@@ -71,6 +71,9 @@ function DocProgress({ doc, hasLlm }: { doc: DocumentOut; hasLlm: boolean }) {
   } else if (doc.status === 'failed') {
     detail = doc.error || '解析或向量入库失败';
     detailTone = 'err';
+  } else if (doc.status === 'cancelled') {
+    detail = '处理已取消，可重新解析';
+    detailTone = 'warn';
   } else if (doc.status === 'indexed') {
     if (doc.error) {
       detail = doc.error;

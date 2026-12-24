@@ -493,6 +493,11 @@
   background: color-mix(in srgb, var(--accent-soft) 75%, transparent);
 }
 
+.doc-table .row-action-tip {
+  display: inline-flex;
+  align-items: center;
+}
+
 .doc-table .row-more {
   display: inline-grid;
   place-items: center;

@@ -1,14 +1,16 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type FormEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
 } from 'react';
 import { createPortal } from 'react-dom';
-import { ApiError, api, apiDownload } from '@shared/api';
+import { ApiError, api, apiDownload, isAbortError } from '@shared/api';
 import { UploadStatusPanel, useUploadQueue } from '@shared/upload';
 import { useFileDrop } from '@shared/drop';
 import ChatPanel from './ChatPanel';
@@ -19,7 +21,10 @@ import type {
   Citation,
   Config,
   DirectoryListing,
+  DocumentFacets,
   DocumentOut,
+  DocumentPage,
+  DocumentStatusSnapshot,
   FolderSource,
   FolderSyncJob,
   Health,
@@ -47,17 +52,9 @@ import {
   qualitySummary,
 } from '@shared/parse';
 
-type DocStatusFilter = 'all' | 'ready' | 'busy' | 'failed';
+type DocStatusFilter = 'all' | 'ready' | 'busy' | 'failed' | 'cancelled';
 type DocSourceFilter = 'all' | 'upload' | 'folder' | 'web';
 type DocSort = 'updated_desc' | 'name_asc' | 'size_desc' | 'status';
-
-function docSourceKind(doc: DocumentOut): Exclude<DocSourceFilter, 'all'> {
-  if (doc.source_id) return 'folder';
-  if (/^https?:\/\//i.test(doc.source_path || '')) return 'web';
-  return 'upload';
-}
-
-
 
 // ``indexed`` means parsing succeeded but vector sync is still pending (`error`
 // is set when that sync failed and needs a retry).
@@ -71,6 +68,48 @@ function isDocBusy(doc: DocumentOut): boolean {
 
 function isDocFailed(doc: DocumentOut): boolean {
   return doc.status === 'failed' || (doc.status === 'indexed' && Boolean(doc.error));
+}
+
+function isDocCancellable(doc: DocumentOut): boolean {
+  return doc.status === 'pending' || doc.status === 'processing';
+}
+
+function chunkDisabledReason(doc: DocumentOut): string {
+  if (doc.status === 'pending' || doc.status === 'processing') {
+    return '文档仍在解析中，完成后可查看分块';
+  }
+  if (doc.status === 'indexed') {
+    return doc.error ? '向量索引同步失败，请先重新解析' : '向量索引同步中，完成后可查看分块';
+  }
+  if (doc.status === 'failed') return '文档解析失败，请先重新解析';
+  if (doc.status === 'cancelled') return '文档已取消处理，请重新解析后再查看分块';
+  return '文档尚未就绪，暂时无法查看分块';
+}
+
+const EMPTY_DOC_FACETS: DocumentFacets = {
+  total: 0,
+  ready: 0,
+  busy: 0,
+  failed: 0,
+  cancelled: 0,
+  outdated: 0,
+  total_size: 0,
+  exts: [],
+};
+
+function buildDocFilterParams(state: {
+  query: string;
+  status: DocStatusFilter;
+  ext: string;
+  source: DocSourceFilter;
+}): URLSearchParams {
+  const params = new URLSearchParams();
+  const query = state.query.trim();
+  if (query) params.set('q', query);
+  if (state.status !== 'all') params.set('status', state.status);
+  if (state.ext !== 'all') params.set('ext', state.ext);
+  if (state.source !== 'all') params.set('source', state.source);
+  return params;
 }
 
 const DOC_PAGE_SIZES = [20, 50, 100];
@@ -1303,6 +1342,152 @@ function docWarnings(doc: DocumentOut): string[] {
   return items;
 }
 
+type MenuAnchor = { top: number; right: number; bottom: number; left: number };
+
+function DocRowMenu({
+  doc,
+  anchor,
+  batchBusy,
+  rebuilding,
+  onClose,
+  onDetails,
+  onReindex,
+  onDelete,
+}: {
+  doc: DocumentOut;
+  anchor: MenuAnchor;
+  batchBusy: boolean;
+  rebuilding: boolean;
+  onClose: (restoreFocus?: boolean) => void;
+  onDetails: () => void;
+  onReindex: () => void;
+  onDelete: () => void;
+}) {
+  const menuRef = useRef<HTMLDivElement>(null);
+  const [position, setPosition] = useState<{ top: number; left: number } | null>(null);
+  const busy = isDocBusy(doc);
+  const reindexDisabled = busy || batchBusy || rebuilding;
+  const deleteDisabled = batchBusy || rebuilding;
+
+  useLayoutEffect(() => {
+    const menu = menuRef.current;
+    if (!menu) return;
+    const rect = menu.getBoundingClientRect();
+    const gap = 6;
+    const margin = 8;
+    const viewportWidth = window.innerWidth;
+    const viewportHeight = window.innerHeight;
+    const spaceBelow = viewportHeight - anchor.bottom;
+    const spaceAbove = anchor.top;
+    let top = anchor.bottom + gap;
+    if (top + rect.height > viewportHeight - margin && spaceAbove >= rect.height + gap) {
+      top = anchor.top - rect.height - gap;
+    }
+    top = Math.max(margin, Math.min(top, viewportHeight - rect.height - margin));
+    const left = Math.max(
+      margin,
+      Math.min(anchor.right - rect.width, viewportWidth - rect.width - margin),
+    );
+    setPosition({ top, left });
+  }, [anchor, reindexDisabled, deleteDisabled]);
+
+  useEffect(() => {
+    const menu = menuRef.current;
+    if (!menu) return;
+    const first = menu.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)');
+    first?.focus({ preventScroll: true });
+  }, []);
+
+  const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    const menu = menuRef.current;
+    if (!menu) return;
+    const items = Array.from(
+      menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)'),
+    );
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      onClose(true);
+      return;
+    }
+    if (event.key === 'Tab') {
+      event.preventDefault();
+      onClose(true);
+      return;
+    }
+    if (!items.length) return;
+    const current = items.indexOf(document.activeElement as HTMLButtonElement);
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      items[current < 0 ? 0 : (current + 1) % items.length]?.focus({ preventScroll: true });
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      items[current < 0 ? items.length - 1 : (current - 1 + items.length) % items.length]?.focus({
+        preventScroll: true,
+      });
+    } else if (event.key === 'Home') {
+      event.preventDefault();
+      items[0]?.focus({ preventScroll: true });
+    } else if (event.key === 'End') {
+      event.preventDefault();
+      items[items.length - 1]?.focus({ preventScroll: true });
+    }
+  };
+
+  return createPortal(
+    <div
+      ref={menuRef}
+      className="more-menu doc-row-menu"
+      role="menu"
+      aria-label={`文档操作：${doc.name}`}
+      style={{
+        position: 'fixed',
+        top: position?.top ?? 0,
+        left: position?.left ?? 0,
+        right: 'auto',
+        visibility: position ? 'visible' : 'hidden',
+      }}
+      onKeyDown={onKeyDown}
+    >
+      <button type="button" role="menuitem" className="more-item" onClick={onDetails}>
+        解析详情
+      </button>
+      <button
+        type="button"
+        role="menuitem"
+        className="more-item"
+        disabled={reindexDisabled}
+        title={
+          rebuilding
+            ? '向量索引重建进行中，暂不能重新解析文档'
+            : busy
+              ? '文档正在处理中，完成或取消后再重新解析'
+              : '重新读取原文件、重新分块并重算向量；分块 ID 会变化，基于旧分块的引用将失效'
+        }
+        onClick={onReindex}
+      >
+        重新解析
+      </button>
+      <div className="more-sep" />
+      <button
+        type="button"
+        role="menuitem"
+        className="more-item danger"
+        disabled={deleteDisabled}
+        title={
+          rebuilding
+            ? '向量索引重建进行中，暂不能删除文档'
+            : '删除文档及其分块与向量数据'
+        }
+        onClick={onDelete}
+      >
+        删除
+      </button>
+    </div>,
+    document.body,
+  );
+}
+
 export default function KnowledgePage({ config, health }: { config: Config; health: Health | null }) {
   const toast = useToast();
   const { confirm, dialog } = useConfirm();
@@ -1311,7 +1496,12 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [docs, setDocs] = useState<DocumentOut[]>([]);
+  const [docFacets, setDocFacets] = useState<DocumentFacets>(EMPTY_DOC_FACETS);
+  const [docTotal, setDocTotal] = useState(0);
   const [docsLoading, setDocsLoading] = useState(false);
+  const [docsRefreshing, setDocsRefreshing] = useState(false);
+  const [docsReadyKbId, setDocsReadyKbId] = useState<string | null>(null);
+  const [cancellingIds, setCancellingIds] = useState<Set<string>>(() => new Set());
   const [initialHash] = useState(readHash);
   const [tab, setTab] = useState<KbTab>(() => initialHash.tab ?? 'docs');
   const [convId, setConvId] = useState<string | null>(() => initialHash.conv ?? null);
@@ -1336,6 +1526,7 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
   const [importingKb, setImportingKb] = useState(false);
   const importInputRef = useRef<HTMLInputElement>(null);
   const [docQuery, setDocQuery] = useState('');
+  const [debouncedDocQuery, setDebouncedDocQuery] = useState('');
   const [docStatus, setDocStatus] = useState<DocStatusFilter>('all');
   const [docExt, setDocExt] = useState('all');
   const [docSource, setDocSource] = useState<DocSourceFilter>('all');
@@ -1355,8 +1546,8 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
   const [kbQuery, setKbQuery] = useState('');
   const [docMenu, setDocMenu] = useState<{
     doc: DocumentOut;
-    top: number;
-    right: number;
+    anchor: MenuAnchor;
+    trigger: HTMLButtonElement;
   } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
@@ -1366,6 +1557,31 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
   const rebuildGenerationRef = useRef(0);
   const kbIdRef = useRef<string | null>(kbId);
   kbIdRef.current = kbId;
+  const docsRef = useRef<DocumentOut[]>(docs);
+  docsRef.current = docs;
+  const facetsRef = useRef<DocumentFacets>(docFacets);
+  facetsRef.current = docFacets;
+  const docsRequestIdRef = useRef(0);
+  const docsAbortRef = useRef<AbortController | null>(null);
+  const cancellingIdsRef = useRef<Set<string>>(new Set());
+  const loadDocsRef = useRef<
+    ((options?: { silent?: boolean }) => Promise<DocumentPage | null>) | null
+  >(null);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedDocQuery(docQuery.trim());
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [docQuery]);
+
+  useEffect(
+    () => () => {
+      docsRequestIdRef.current += 1;
+      docsAbortRef.current?.abort();
+    },
+    [],
+  );
 
   const stopRebuildPolling = useCallback(() => {
     rebuildGenerationRef.current += 1;
@@ -1389,13 +1605,10 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
 
   const refreshAfterRebuild = useCallback(async (targetKbId: string) => {
     try {
-      const [items, list] = await Promise.all([
-        api<DocumentOut[]>(`/knowledge-bases/${targetKbId}/documents`),
-        api<KnowledgeBase[]>('/knowledge-bases'),
-      ]);
+      const list = await api<KnowledgeBase[]>('/knowledge-bases');
       if (kbIdRef.current !== targetKbId) return;
-      setDocs(items);
       setKbs(list);
+      await loadDocsRef.current?.({ silent: true });
     } catch {
       // Best effort: the list can also be refreshed by the document poller.
     }
@@ -1508,21 +1721,71 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
     };
   }, []);
 
-  const loadDocs = useCallback(async (): Promise<DocumentOut[] | null> => {
-    if (!kbId) return null;
-    try {
-      const items = await api<DocumentOut[]>(`/knowledge-bases/${kbId}/documents`);
-      setDocs(items);
-      return items;
-    } catch (error) {
-      toast(error instanceof Error ? error.message : String(error), 'err');
-      return null;
-    }
-  }, [kbId, toast]);
+  const loadDocs = useCallback(
+    async (options: { silent?: boolean } = {}): Promise<DocumentPage | null> => {
+      if (!kbId) return null;
+      const requestId = ++docsRequestIdRef.current;
+      docsAbortRef.current?.abort();
+      const controller = new AbortController();
+      docsAbortRef.current = controller;
+      const params = buildDocFilterParams({
+        query: debouncedDocQuery,
+        status: docStatus,
+        ext: docExt,
+        source: docSource,
+      });
+      params.set('page', String(docPage));
+      params.set('page_size', String(docPageSize));
+      params.set('sort', docSort);
+      try {
+        const response = await api<DocumentPage>(
+          `/knowledge-bases/${kbId}/documents/page?${params.toString()}`,
+          { signal: controller.signal },
+        );
+        if (requestId !== docsRequestIdRef.current) return null;
+        docsRef.current = response.items;
+        facetsRef.current = response.facets;
+        setDocs(response.items);
+        setDocTotal(response.total);
+        setDocFacets(response.facets);
+        if (response.page !== docPage) setDocPage(response.page);
+        return response;
+      } catch (error) {
+        if (isAbortError(error) || requestId !== docsRequestIdRef.current) return null;
+        if (!options.silent) {
+          toast(error instanceof Error ? error.message : String(error), 'err');
+        }
+        return null;
+      } finally {
+        if (docsAbortRef.current === controller) docsAbortRef.current = null;
+      }
+    },
+    [
+      kbId,
+      debouncedDocQuery,
+      docStatus,
+      docExt,
+      docSource,
+      docSort,
+      docPage,
+      docPageSize,
+      toast,
+    ],
+  );
+  loadDocsRef.current = loadDocs;
 
   useEffect(() => {
     setDocs([]);
+    setDocFacets(EMPTY_DOC_FACETS);
+    setDocTotal(0);
+    setDocsReadyKbId(null);
+    cancellingIdsRef.current = new Set();
+    setCancellingIds(new Set());
+    setDocsRefreshing(false);
+    docsAbortRef.current?.abort();
+    docsRequestIdRef.current += 1;
     setDocQuery('');
+    setDebouncedDocQuery('');
     setDocStatus('all');
     setDocExt('all');
     setDocSource('all');
@@ -1540,17 +1803,7 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
     setUrlOpen(false);
     if (!kbId) return;
     let cancelled = false;
-    setDocsLoading(true);
-    api<DocumentOut[]>(`/knowledge-bases/${kbId}/documents`)
-      .then((items) => {
-        if (!cancelled) setDocs(items);
-      })
-      .catch((error: Error) => {
-        if (!cancelled) toast(error.message, 'err');
-      })
-      .finally(() => {
-        if (!cancelled) setDocsLoading(false);
-      });
+    setDocsReadyKbId(kbId);
     api<VectorRebuildJob>(`/knowledge-bases/${kbId}/rebuild-vectors`)
       .then((job) => {
         if (cancelled) return;
@@ -1566,84 +1819,136 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
   }, [kbId, startRebuildPolling, stopRebuildPolling, toast, uploadQueue.cancel]);
 
   useEffect(() => {
-    setSelectedDocIds((current) => {
-      if (!current.size) return current;
-      const existing = new Set(docs.map((doc) => doc.id));
-      let changed = false;
-      const next = new Set<string>();
-      current.forEach((id) => {
-        if (existing.has(id)) next.add(id);
-        else changed = true;
-      });
-      return changed ? next : current;
+    if (!kbId || docsReadyKbId !== kbId) return;
+    let active = true;
+    setDocsLoading(true);
+    void loadDocs().finally(() => {
+      if (active) setDocsLoading(false);
     });
-  }, [docs]);
+    return () => {
+      active = false;
+    };
+  }, [
+    kbId,
+    docsReadyKbId,
+    debouncedDocQuery,
+    docStatus,
+    docExt,
+    docSource,
+    docSort,
+    docPage,
+    docPageSize,
+    loadDocs,
+  ]);
 
-  const hasBusyDocs = useMemo(() => docs.some(isDocBusy), [docs]);
+  const hasBusyDocs = docFacets.busy > 0;
 
   useEffect(() => {
     if (!hasBusyDocs || !kbId) return;
-    const timer = window.setInterval(async () => {
-      try {
-        const items = await api<DocumentOut[]>(`/knowledge-bases/${kbId}/documents`);
-        setDocs(items);
-        if (!items.some(isDocBusy)) void refreshKbs();
-      } catch {
-        // transient polling error: keep the document list as-is
+    let cancelled = false;
+    let timer: number | null = null;
+    const controller = new AbortController();
+    const schedule = (delay: number) => {
+      timer = window.setTimeout(() => void tick(), delay);
+    };
+    const tick = async () => {
+      if (cancelled) return;
+      if (document.visibilityState === 'hidden') {
+        schedule(1500);
+        return;
       }
-    }, 1500);
-    return () => window.clearInterval(timer);
+      const targetKbId = kbId;
+      const params = new URLSearchParams();
+      docsRef.current.forEach((doc) => params.append('ids', doc.id));
+      const suffix = params.toString() ? `?${params.toString()}` : '';
+      try {
+        const snapshot = await api<DocumentStatusSnapshot>(
+          `/knowledge-bases/${targetKbId}/documents/status${suffix}`,
+          { signal: controller.signal },
+        );
+        if (cancelled || kbIdRef.current !== targetKbId) return;
+        const patches = new Map(snapshot.items.map((item) => [item.id, item]));
+        const currentDocs = docsRef.current;
+        let statusChanged = false;
+        let changed = false;
+        const nextDocs = currentDocs.map((doc) => {
+          const patch = patches.get(doc.id);
+          if (!patch) return doc;
+          if (patch.status !== doc.status || isDocFailed(doc) !== (
+            patch.status === 'failed' || (patch.status === 'indexed' && Boolean(patch.error))
+          )) {
+            statusChanged = true;
+          }
+          if (
+            doc.status === patch.status &&
+            (doc.error ?? null) === (patch.error ?? null) &&
+            doc.chunk_count === patch.chunk_count &&
+            (doc.progress ?? 0) === patch.progress &&
+            (doc.stage ?? '') === patch.stage &&
+            (doc.parser_version ?? '') === patch.parser_version &&
+            Boolean(doc.parser_outdated) === patch.parser_outdated &&
+            doc.updated_at === patch.updated_at
+          ) {
+            return doc;
+          }
+          changed = true;
+          return { ...doc, ...patch };
+        });
+        if (changed) {
+          docsRef.current = nextDocs;
+          setDocs(nextDocs);
+        }
+        const previous = facetsRef.current;
+        const membershipChanged =
+          previous.total !== snapshot.facets.total ||
+          previous.ready !== snapshot.facets.ready ||
+          previous.busy !== snapshot.facets.busy ||
+          previous.failed !== snapshot.facets.failed ||
+          previous.cancelled !== snapshot.facets.cancelled ||
+          previous.outdated !== snapshot.facets.outdated;
+        const facetsChanged =
+          membershipChanged ||
+          previous.total_size !== snapshot.facets.total_size ||
+          previous.exts.join('\u0000') !== snapshot.facets.exts.join('\u0000');
+        if (facetsChanged) {
+          facetsRef.current = snapshot.facets;
+          setDocFacets(snapshot.facets);
+        }
+        if (membershipChanged || statusChanged) {
+          await loadDocsRef.current?.({ silent: true });
+        }
+        if (!snapshot.facets.busy) void refreshKbs();
+      } catch (error) {
+        if (!cancelled && !isAbortError(error)) {
+          // transient polling error: keep the document list as-is
+        }
+      } finally {
+        if (!cancelled) schedule(1500);
+      }
+    };
+    schedule(1500);
+    return () => {
+      cancelled = true;
+      controller.abort();
+      if (timer !== null) window.clearTimeout(timer);
+    };
   }, [hasBusyDocs, kbId, refreshKbs]);
 
   const kb = kbs.find((item) => item.id === kbId) ?? null;
-  const kbHasDocs = kb ? docs.length > 0 || kb.document_count > 0 : false;
-  const busyDocsCount = useMemo(() => docs.filter(isDocBusy).length, [docs]);
-  const readyDocsCount = docs.filter((doc) => doc.status === 'ready').length;
-  const failedDocsCount = docs.filter(isDocFailed).length;
-  const outdatedDocs = useMemo(() => docs.filter((doc) => doc.parser_outdated), [docs]);
+  const kbHasDocs = kb ? docFacets.total > 0 || kb.document_count > 0 : false;
+  const busyDocsCount = docFacets.busy;
+  const readyDocsCount = docFacets.ready;
+  const failedDocsCount = docFacets.failed;
+  const cancelledDocsCount = docFacets.cancelled;
+  const outdatedDocsCount = docFacets.outdated;
+  const docExts = docFacets.exts;
+  const totalDocSize = docFacets.total_size;
 
-  const docExts = useMemo(
-    () =>
-      [...new Set(docs.map((doc) => (doc.ext || '').toLowerCase()).filter(Boolean))].sort(),
-    [docs],
-  );
-
-  const filteredDocs = useMemo(() => {
-    const query = docQuery.trim().toLowerCase();
-    const filtered = docs.filter((doc) => {
-      if (docStatus === 'ready' && doc.status !== 'ready') return false;
-      if (docStatus === 'failed' && !isDocFailed(doc)) return false;
-      if (docStatus === 'busy' && !isDocBusy(doc)) return false;
-      if (docExt !== 'all' && (doc.ext || '').toLowerCase() !== docExt) return false;
-      if (docSource !== 'all' && docSourceKind(doc) !== docSource) return false;
-      if (!query) return true;
-      return (
-        doc.name.toLowerCase().includes(query) ||
-        (doc.error || '').toLowerCase().includes(query)
-      );
-    });
-    const sorted = [...filtered];
-    sorted.sort((left, right) => {
-      if (docSort === 'name_asc') return left.name.localeCompare(right.name, 'zh-CN');
-      if (docSort === 'size_desc') return right.size - left.size;
-      if (docSort === 'status') {
-        return left.status.localeCompare(right.status) || left.name.localeCompare(right.name, 'zh-CN');
-      }
-      return (right.updated_at || '').localeCompare(left.updated_at || '');
-    });
-    return sorted;
-  }, [docs, docQuery, docStatus, docExt, docSource, docSort]);
-
-  const totalDocSize = useMemo(() => docs.reduce((sum, doc) => sum + (doc.size || 0), 0), [docs]);
-
-  const docPageCount = Math.max(1, Math.ceil(filteredDocs.length / docPageSize));
+  const docPageCount = Math.max(1, Math.ceil(docTotal / docPageSize));
   const currentDocPage = Math.min(docPage, docPageCount);
   const docPageStart = (currentDocPage - 1) * docPageSize;
-  const pagedDocs = useMemo(
-    () => filteredDocs.slice(docPageStart, docPageStart + docPageSize),
-    [filteredDocs, docPageStart, docPageSize],
-  );
-  const hasDocPager = filteredDocs.length > docPageSize;
+  const pagedDocs = docs;
+  const hasDocPager = docTotal > docPageSize;
 
   useEffect(() => {
     if (docPage > docPageCount) setDocPage(docPageCount);
@@ -1669,8 +1974,7 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
   const allVisibleSelected =
     pagedDocs.length > 0 && pagedDocs.every((doc) => selectedDocIds.has(doc.id));
   const someVisibleSelected = pagedDocs.some((doc) => selectedDocIds.has(doc.id));
-  const allFilteredSelected =
-    filteredDocs.length > 0 && filteredDocs.every((doc) => selectedDocIds.has(doc.id));
+  const allFilteredSelected = docTotal > 0 && selectedDocIds.size >= docTotal;
 
   useEffect(() => {
     if (tab === 'chat') setChatMounted(true);
@@ -1712,25 +2016,35 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
 
   useEffect(() => {
     if (!docMenu) return;
-    const close = () => setDocMenu(null);
+    const trigger = docMenu.trigger;
+    const close = (restoreFocus = false) => {
+      setDocMenu(null);
+      if (restoreFocus && trigger.isConnected) {
+        window.requestAnimationFrame(() => trigger.focus());
+      }
+    };
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as Element | null;
       if (!target?.closest?.('.doc-row-menu') && !target?.closest?.('.row-more')) {
-        setDocMenu(null);
+        close();
       }
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setDocMenu(null);
+      if (event.key === 'Escape' && !event.defaultPrevented) {
+        event.preventDefault();
+        close(true);
+      }
     };
+    const onScrollOrResize = () => close();
     document.addEventListener('pointerdown', onPointerDown, true);
     document.addEventListener('keydown', onKeyDown);
-    window.addEventListener('scroll', close, true);
-    window.addEventListener('resize', close);
+    window.addEventListener('scroll', onScrollOrResize, true);
+    window.addEventListener('resize', onScrollOrResize);
     return () => {
       document.removeEventListener('pointerdown', onPointerDown, true);
       document.removeEventListener('keydown', onKeyDown);
-      window.removeEventListener('scroll', close, true);
-      window.removeEventListener('resize', close);
+      window.removeEventListener('scroll', onScrollOrResize, true);
+      window.removeEventListener('resize', onScrollOrResize);
     };
   }, [docMenu]);
 
@@ -1853,9 +2167,16 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
   const openChunkById = async (chunkId: string, docIdHint?: string) => {
     try {
       const detail = await api<ChunkDetail>(`/chunks/${chunkId}`);
-      const doc =
+      let doc =
         docs.find((item) => item.id === detail.doc_id) ||
         docs.find((item) => item.id === docIdHint);
+      if (!doc) {
+        try {
+          doc = await api<DocumentOut>(`/documents/${detail.doc_id}`);
+        } catch {
+          doc = undefined;
+        }
+      }
       if (!doc) {
         toast('引用对应的文档已不存在，可能已被删除，请重新提问', 'warn');
         return;
@@ -1899,21 +2220,45 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
     });
   };
 
-  const selectAllFiltered = () => {
-    setSelectedDocIds((current) => {
-      const next = new Set(current);
-      filteredDocs.forEach((doc) => next.add(doc.id));
-      return next;
-    });
+  const selectAllFiltered = async () => {
+    if (!kbId) return;
+    try {
+      const params = buildDocFilterParams({
+        query: debouncedDocQuery,
+        status: docStatus,
+        ext: docExt,
+        source: docSource,
+      });
+      params.set('sort', docSort);
+      const result = await api<{ ids: string[] }>(
+        `/knowledge-bases/${kbId}/documents/ids?${params.toString()}`,
+      );
+      setSelectedDocIds((current) => new Set([...current, ...result.ids]));
+    } catch (error) {
+      toast(error instanceof Error ? error.message : String(error), 'err');
+    }
   };
 
   const clearDocFilters = () => {
     setDocQuery('');
+    setDebouncedDocQuery('');
     setDocStatus('all');
     setDocExt('all');
     setDocSource('all');
     setDocSort('updated_desc');
     setDocPage(1);
+    setSelectedDocIds(new Set());
+  };
+
+  const refreshDocs = async () => {
+    if (docsRefreshing) return;
+    setDocsRefreshing(true);
+    try {
+      await loadDocs();
+      await refreshKbs();
+    } finally {
+      setDocsRefreshing(false);
+    }
   };
 
   const goToDocPage = (page: number) => {
@@ -1950,25 +2295,25 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
   };
 
   const reindexOutdated = async () => {
-    if (!outdatedDocs.length || batchBusy || rebuilding) return;
-    const ids = outdatedDocs.map((doc) => doc.id);
+    if (!outdatedDocsCount || !kbId || batchBusy || rebuilding) return;
     const ok = await confirm({
       title: '重新解析旧版文档',
-      message: `确定重新解析这 ${ids.length} 篇由旧版解析器处理的文档吗？会重新读取原文件、重新分块并重算向量；分块 ID 会变化，基于旧分块的引用将失效。`,
+      message: `确定重新解析这 ${outdatedDocsCount} 篇由旧版解析器处理的文档吗？会重新读取原文件、重新分块并重算向量；分块 ID 会变化，基于旧分块的引用将失效。`,
       confirmText: '全部重新解析',
       danger: false,
     });
     if (!ok) return;
     setBatchBusy(true);
     try {
-      const failedIndexes = await runWithConcurrency(ids, BATCH_CONCURRENCY, async (id) => {
-        await api(`/documents/${id}/reindex`, { method: 'POST' });
-      });
-      const failed = failedIndexes.length;
-      if (failed) toast(`${ids.length - failed} 篇已开始重新解析，${failed} 篇提交失败`, 'warn');
-      else toast(`已开始重新解析 ${ids.length} 篇文档`, 'ok');
+      const result = await api<{ queued: number }>(
+        `/knowledge-bases/${kbId}/documents/reindex-outdated`,
+        { method: 'POST' },
+      );
+      toast(`已开始重新解析 ${result.queued} 篇文档`, 'ok');
       await loadDocs();
       await refreshKbs();
+    } catch (error) {
+      toast(error instanceof Error ? error.message : String(error), 'err');
     } finally {
       setBatchBusy(false);
     }
@@ -2027,12 +2372,22 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
   };
 
   const cancelDocument = async (doc: DocumentOut) => {
+    if (cancellingIdsRef.current.has(doc.id)) return;
+    cancellingIdsRef.current.add(doc.id);
+    setCancellingIds((current) => new Set(current).add(doc.id));
     try {
       await api(`/documents/${doc.id}/cancel`, { method: 'POST' });
       toast('已取消处理', 'ok');
       await loadDocs();
     } catch (error) {
       toast(error instanceof Error ? error.message : String(error), 'err');
+    } finally {
+      cancellingIdsRef.current.delete(doc.id);
+      setCancellingIds((current) => {
+        const next = new Set(current);
+        next.delete(doc.id);
+        return next;
+      });
     }
   };
 
@@ -2048,6 +2403,12 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
     if (!ok) return;
     try {
       await api(`/documents/${doc.id}`, { method: 'DELETE' });
+      setSelectedDocIds((current) => {
+        if (!current.has(doc.id)) return current;
+        const next = new Set(current);
+        next.delete(doc.id);
+        return next;
+      });
       await loadDocs();
       await refreshKbs();
       toast('文档已删除', 'ok');
@@ -2128,7 +2489,7 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
       toast('有文档正在处理中，请等待处理完成后再重建向量索引', 'warn');
       return;
     }
-    const readyCount = docs.filter((doc) => doc.status === 'ready').length;
+    const readyCount = docFacets.ready;
     const ok = await confirm({
       title: '重建向量索引',
       message: `将使用当前 embedding 模型（${config.embedding.model || kb.embedding_model}）为「${kb.name}」重新计算全部向量。如果与知识库原向量模型不同，重建后知识库会切换到当前模型；不会重新解析或重新分块，分块内容与引用保持不变。仅处理「已就绪」状态的文档（当前 ${readyCount} 篇），失败的文档请在重建完成后点击重新解析；重建期间检索结果可能暂时不完整。`,
@@ -2152,16 +2513,16 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
   };
 
   const openDocMenu = (event: ReactMouseEvent<HTMLButtonElement>, doc: DocumentOut) => {
+    const trigger = event.currentTarget;
     if (docMenu?.doc.id === doc.id) {
       setDocMenu(null);
       return;
     }
-    const rect = event.currentTarget.getBoundingClientRect();
-    const openAbove = rect.bottom + 100 > window.innerHeight;
+    const rect = trigger.getBoundingClientRect();
     setDocMenu({
       doc,
-      top: openAbove ? Math.max(8, rect.top - 92) : rect.bottom + 6,
-      right: Math.max(8, window.innerWidth - rect.right),
+      anchor: { top: rect.top, right: rect.right, bottom: rect.bottom, left: rect.left },
+      trigger,
     });
   };
 
@@ -2565,6 +2926,21 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                     <div className="section-head">
                       <h3>文档</h3>
                       <div className="row">
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          title={docsRefreshing ? '正在刷新文档列表…' : '刷新文档列表'}
+                          aria-label={docsRefreshing ? '正在刷新文档列表' : '刷新文档列表'}
+                          aria-busy={docsRefreshing}
+                          disabled={docsRefreshing || docsLoading}
+                          onClick={() => void refreshDocs()}
+                        >
+                          <Icon
+                            name={docsRefreshing ? 'spinner' : 'refresh'}
+                            size={16}
+                            className={docsRefreshing ? 'spin' : undefined}
+                          />
+                        </button>
                         {docsLoading ? (
                           <span className="muted">加载中…</span>
                         ) : busyDocsCount > 0 ? (
@@ -2575,7 +2951,7 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                         ) : failedDocsCount > 0 ? (
                           <span className="muted">{failedDocsCount} 个失败</span>
                         ) : null}
-                        {docs.length > 1 || batchMode ? (
+                        {docFacets.total > 1 || batchMode ? (
                           <button
                             type="button"
                             className="link-btn"
@@ -2589,7 +2965,7 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                         ) : null}
                       </div>
                     </div>
-                    {docs.length > 0 || filterActive ? (
+                    {docFacets.total > 0 || filterActive ? (
                       <div className="doc-toolbar">
                         <input
                           type="search"
@@ -2598,6 +2974,7 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                           onChange={(event) => {
                             setDocQuery(event.target.value);
                             setDocPage(1);
+                            setSelectedDocIds(new Set());
                           }}
                           placeholder="搜索文件名或错误信息…"
                           aria-label="搜索文档"
@@ -2607,12 +2984,14 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                           onChange={(value) => {
                             setDocStatus(value as DocStatusFilter);
                             setDocPage(1);
+                            setSelectedDocIds(new Set());
                           }}
                           options={[
-                            { value: 'all', label: `全部状态 (${docs.length})` },
+                            { value: 'all', label: `全部状态 (${docFacets.total})` },
                             { value: 'ready', label: `已就绪 (${readyDocsCount})` },
                             { value: 'busy', label: `处理中 (${busyDocsCount})` },
                             { value: 'failed', label: `失败 (${failedDocsCount})` },
+                            { value: 'cancelled', label: `已取消 (${cancelledDocsCount})` },
                           ]}
                           title="按状态筛选文档"
                         />
@@ -2621,6 +3000,7 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                           onChange={(value) => {
                             setDocExt(value);
                             setDocPage(1);
+                            setSelectedDocIds(new Set());
                           }}
                           options={[
                             { value: 'all', label: '全部类型' },
@@ -2636,6 +3016,7 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                           onChange={(value) => {
                             setDocSource(value as DocSourceFilter);
                             setDocPage(1);
+                            setSelectedDocIds(new Set());
                           }}
                           options={[
                             { value: 'all', label: '全部来源' },
@@ -2650,6 +3031,7 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                           onChange={(value) => {
                             setDocSort(value as DocSort);
                             setDocPage(1);
+                            setSelectedDocIds(new Set());
                           }}
                           options={[
                             { value: 'updated_desc', label: '最近更新' },
@@ -2662,7 +3044,7 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                         {filterActive ? (
                           <>
                             <span className="muted doc-filter-count">
-                              筛选后 {filteredDocs.length} / {docs.length}
+                              筛选后 {docTotal} / {docFacets.total}
                             </span>
                             <button type="button" className="link-btn" onClick={clearDocFilters}>
                               清除筛选
@@ -2691,14 +3073,14 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                         >
                           {batchBusy ? '处理中…' : '批量删除'}
                         </button>
-                        {filteredDocs.length > pagedDocs.length && !allFilteredSelected ? (
+                        {docTotal > pagedDocs.length && !allFilteredSelected ? (
                           <button
                             type="button"
                             className="link-btn"
                             disabled={batchBusy || rebuilding}
-                            onClick={selectAllFiltered}
+                            onClick={() => void selectAllFiltered()}
                           >
-                            选择全部 {filteredDocs.length} 个筛选结果
+                            选择全部 {docTotal} 个筛选结果
                           </button>
                         ) : null}
                         <button
@@ -2722,16 +3104,17 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                           onClick={() => {
                             setDocStatus('failed');
                             setDocPage(1);
+                            setSelectedDocIds(new Set());
                           }}
                         >
                           只看失败
                         </button>
                       </div>
                     ) : null}
-                    {outdatedDocs.length > 0 ? (
+                    {outdatedDocsCount > 0 ? (
                       <div className="doc-alert info-alert" role="status">
                         <span>
-                          {outdatedDocs.length} 个文档由旧版解析器处理，建议重新解析以应用新的解析规则。
+                          {outdatedDocsCount} 个文档由旧版解析器处理，建议重新解析以应用新的解析规则。
                         </span>
                         <button
                           type="button"
@@ -2774,13 +3157,13 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                           </tr>
                         </thead>
                         <tbody>
-                          {!docs.length ? (
+                          {!docFacets.total ? (
                             <tr>
                               <td colSpan={batchMode ? 7 : 6} className="muted table-empty">
                                 {docsLoading ? '加载中…' : '还没有文档，先上传一个试试'}
                               </td>
                             </tr>
-                          ) : !filteredDocs.length ? (
+                          ) : !docTotal ? (
                             <tr>
                               <td colSpan={batchMode ? 7 : 6} className="muted table-empty">
                                 没有匹配的文档 ·{' '}
@@ -2866,23 +3249,44 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                                   <td className="num">{fmtBytes(doc.size)}</td>
                                   <td className="muted">{fmtTime(doc.updated_at)}</td>
                                   <td className="row-actions">
-                                    {isDocBusy(doc) ? (
+                                    {isDocCancellable(doc) ? (
                                       <button
                                         type="button"
                                         className="link-btn"
+                                        disabled={cancellingIds.has(doc.id)}
+                                        aria-busy={cancellingIds.has(doc.id)}
+                                        title={
+                                          cancellingIds.has(doc.id)
+                                            ? '正在取消处理，请稍候'
+                                            : '停止处理该文档'
+                                        }
                                         onClick={() => void cancelDocument(doc)}
                                       >
-                                        取消
+                                        {cancellingIds.has(doc.id) ? '取消中…' : '取消'}
                                       </button>
                                     ) : (
-                                      <button
-                                        type="button"
-                                        className="link-btn"
-                                        disabled={doc.status !== 'ready'}
-                                        onClick={() => void openChunks(doc, 0)}
+                                      <span
+                                        className="row-action-tip"
+                                        title={
+                                          doc.status === 'ready'
+                                            ? '查看文档分块'
+                                            : chunkDisabledReason(doc)
+                                        }
                                       >
-                                        分块
-                                      </button>
+                                        <button
+                                          type="button"
+                                          className="link-btn"
+                                          disabled={doc.status !== 'ready'}
+                                          title={
+                                            doc.status === 'ready'
+                                              ? undefined
+                                              : chunkDisabledReason(doc)
+                                          }
+                                          onClick={() => void openChunks(doc, 0)}
+                                        >
+                                          分块
+                                        </button>
+                                      </span>
                                     )}
                                     <button
                                       type="button"
@@ -2907,8 +3311,8 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                       <div className="doc-pager">
                         <span className="muted pager-info">
                           第 {docPageStart + 1}–
-                          {Math.min(docPageStart + docPageSize, filteredDocs.length)} 篇 / 共{' '}
-                          {filteredDocs.length} 篇
+                          {Math.min(docPageStart + docPageSize, docTotal)} 篇 / 共{' '}
+                          {docTotal} 篇
                         </span>
                         <div className="pager-controls">
                           <div className="doc-page-size">
@@ -3096,66 +3500,36 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
           }}
         />
       ) : null}
-      {docMenu
-        ? createPortal(
-            <div
-              className="more-menu doc-row-menu"
-              role="menu"
-              style={{ position: 'fixed', top: docMenu.top, right: docMenu.right }}
-            >
-              <button
-                type="button"
-                role="menuitem"
-                className="more-item"
-                onClick={() => {
-                  const target = docMenu.doc;
-                  setDocMenu(null);
-                  setDetailDoc(target);
-                }}
-              >
-                解析详情
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                className="more-item"
-                disabled={isDocBusy(docMenu.doc) || batchBusy || rebuilding}
-                title={
-                  rebuilding
-                    ? '向量索引重建进行中，暂不能重新解析文档'
-                    : '重新读取原文件、重新分块并重算向量；分块 ID 会变化，基于旧分块的引用将失效'
-                }
-                onClick={() => {
-                  const target = docMenu.doc;
-                  setDocMenu(null);
-                  void reindexDocument(target);
-                }}
-              >
-                重新解析
-              </button>
-              <div className="more-sep" />
-              <button
-                type="button"
-                role="menuitem"
-                className="more-item danger"
-                disabled={batchBusy || rebuilding}
-                title={
-                  rebuilding
-                    ? '向量索引重建进行中，暂不能删除文档'
-                    : '删除文档及其分块与向量数据'
-                }
-                onClick={() => {
-                  const target = docMenu.doc;
-                  setDocMenu(null);
-                  void deleteDocument(target);
-                }}
-              >
-                删除
-              </button>
-            </div>,
-            document.body,
-          )
-        : null}
+      {docMenu ? (
+        <DocRowMenu
+          doc={docMenu.doc}
+          anchor={docMenu.anchor}
+          batchBusy={batchBusy}
+          rebuilding={rebuilding}
+          onClose={(restoreFocus) => {
+            const trigger = docMenu.trigger;
+            setDocMenu(null);
+            if (restoreFocus && trigger.isConnected) {
+              window.requestAnimationFrame(() => trigger.focus());
+            }
+          }}
+          onDetails={() => {
+            const target = docMenu.doc;
+            setDocMenu(null);
+            setDetailDoc(target);
+          }}
+          onReindex={() => {
+            const target = docMenu.doc;
+            setDocMenu(null);
+            void reindexDocument(target);
+          }}
+          onDelete={() => {
+            const target = docMenu.doc;
+            setDocMenu(null);
+            void deleteDocument(target);
+          }}
+        />
+      ) : null}
       {dialog}
     </>
   );

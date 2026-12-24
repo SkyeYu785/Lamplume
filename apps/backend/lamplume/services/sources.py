@@ -471,7 +471,7 @@ def sync_folder_source(source_id: str, *, job_id: str | None = None) -> dict:
         str(row["content_hash"]): row
         for row in db.query_all(
             "SELECT id, name, content_hash, source_id FROM documents"
-            " WHERE kb_id = ? AND content_hash != '' AND status != 'failed'",
+            " WHERE kb_id = ? AND content_hash != '' AND status NOT IN ('failed', 'cancelled')",
             (kb_id,),
         )
     }
@@ -972,7 +972,8 @@ def import_url(kb_id: str, url: str, name: str = "") -> dict:
     digest = hashlib.sha256(data).hexdigest()
     duplicate = db.query_one(
         "SELECT id, name FROM documents"
-        " WHERE kb_id = ? AND content_hash = ? AND status != 'failed' LIMIT 1",
+        " WHERE kb_id = ? AND content_hash = ?"
+        " AND status NOT IN ('failed', 'cancelled') LIMIT 1",
         (kb_id, digest),
     )
     if duplicate is not None:

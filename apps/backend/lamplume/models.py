@@ -7,7 +7,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, model_validator
 
 RetrievalMode = Literal["hybrid", "vector", "keyword"]
-DocStatus = Literal["pending", "processing", "indexed", "ready", "failed"]
+DocStatus = Literal["pending", "processing", "indexed", "ready", "failed", "cancelled"]
 
 
 # --------------------------------------------------------------------------- #
@@ -61,6 +61,42 @@ class DocumentOut(BaseModel):
     source_path: str = ""
     created_at: str
     updated_at: str
+
+
+class DocumentFacets(BaseModel):
+    total: int = 0
+    ready: int = 0
+    busy: int = 0
+    failed: int = 0
+    cancelled: int = 0
+    outdated: int = 0
+    total_size: int = 0
+    exts: list[str] = Field(default_factory=list)
+
+
+class DocumentPage(BaseModel):
+    total: int
+    page: int
+    page_size: int
+    items: list[DocumentOut] = Field(default_factory=list)
+    facets: DocumentFacets
+
+
+class DocumentStatusPatch(BaseModel):
+    id: str
+    status: DocStatus = "pending"
+    error: str | None = None
+    chunk_count: int = 0
+    progress: int = 0
+    stage: str = ""
+    parser_version: str = ""
+    parser_outdated: bool = False
+    updated_at: str
+
+
+class DocumentStatusSnapshot(BaseModel):
+    items: list[DocumentStatusPatch] = Field(default_factory=list)
+    facets: DocumentFacets
 
 
 class ChunkOut(BaseModel):
