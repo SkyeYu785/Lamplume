@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '@shared/api';
+import { uploadDocuments } from '@shared/documents';
 import type { ChunkPage, Config, DocumentOut, Health, KnowledgeBase } from '@shared/types';
 import {
   LinkText,
@@ -283,18 +284,7 @@ export default function DocumentPanel({
     const targetKbId = kb.id;
     setUploading(true);
     try {
-      const accepted: DocumentOut[] = [];
-      const rejected: { name: string; reason: string }[] = [];
-      for (let start = 0; start < list.length; start += 20) {
-        const form = new FormData();
-        list.slice(start, start + 20).forEach((file) => form.append('files', file));
-        const result = await api<{
-          accepted: DocumentOut[];
-          rejected: { name: string; reason: string }[];
-        }>(`/knowledge-bases/${targetKbId}/documents`, { method: 'POST', form });
-        accepted.push(...(result.accepted || []));
-        rejected.push(...(result.rejected || []));
-      }
+      const { accepted, rejected, failed } = await uploadDocuments(targetKbId, list);
       if (kbIdRef.current !== targetKbId) return;
       if (rejected.length) {
         const reasons = rejected
@@ -306,13 +296,25 @@ export default function DocumentPanel({
           'warn',
         );
       }
+      if (failed.length) {
+        const names = failed.flatMap((item) => item.names);
+        const preview = names.slice(0, 3).join('、');
+        toast(
+          `${names.length} 个文件上传失败${
+            failed.length > 1 ? `（${failed.length} 个批次）` : ''
+          }：${preview}${names.length > 3 ? ' 等' : ''}（${failed[0].error}）`,
+          'err',
+        );
+      }
       if (accepted.length) {
         toast(`已接收 ${accepted.length} 个文件，正在解析并生成评测集`, 'ok');
       }
-      await loadDocs();
-      if (kbIdRef.current !== targetKbId) return;
-      setPollBoost((value) => value + 1);
-      onChanged();
+      if (accepted.length || rejected.length) {
+        await loadDocs();
+        if (kbIdRef.current !== targetKbId) return;
+        setPollBoost((value) => value + 1);
+        onChanged();
+      }
     } catch (error) {
       if (kbIdRef.current === targetKbId) {
         toast(error instanceof Error ? error.message : String(error), 'err');
