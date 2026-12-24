@@ -44,12 +44,13 @@ export function ComparePickerModal({
       title={title}
       width={680}
       onClose={onClose}
+      busy={busy}
       footer={
         <>
           <span className="faint" style={{ marginRight: 'auto', fontSize: 12 }}>
             已选 {selected.length} / 2
           </span>
-          <button type="button" className="btn" onClick={onClose}>
+          <button type="button" className="btn" disabled={busy} onClick={onClose}>
             取消
           </button>
           <button

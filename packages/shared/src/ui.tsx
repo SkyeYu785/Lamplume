@@ -49,7 +49,23 @@ export function ToastProvider({ children }: { children: ReactNode }) {
 }
 
 /* ------------------------------------------------------------------- modal */
+const FOCUSABLE_SELECTOR =
+  'button:not(:disabled), [href], input:not(:disabled):not([type="hidden"]), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';
+
 const modalStack: symbol[] = [];
+
+function isVisibleFocusable(el: HTMLElement) {
+  if (el.hidden || el.closest('[hidden]') || el.getAttribute('aria-hidden') === 'true') return false;
+  if (typeof el.checkVisibility === 'function') return el.checkVisibility();
+  if (el.offsetParent !== null) return true;
+  // jsdom has no layout, so fall back to computed styles when offsetParent is unavailable.
+  const style = window.getComputedStyle(el);
+  return style.display !== 'none' && style.visibility !== 'hidden';
+}
+
+function getFocusable(root: HTMLElement): HTMLElement[] {
+  return Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(isVisibleFocusable);
+}
 
 export function Modal({
   title,
@@ -57,27 +73,74 @@ export function Modal({
   children,
   footer,
   width,
+  busy = false,
 }: {
   title: string;
   onClose: () => void;
   children: ReactNode;
   footer?: ReactNode;
   width?: number;
+  /** While busy, Escape/backdrop/close button are ignored to avoid cancelling an in-flight action. */
+  busy?: boolean;
 }) {
+  const titleId = useId();
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const restoreRef = useRef<HTMLElement | null>(null);
   const onCloseRef = useRef(onClose);
+  const busyRef = useRef(busy);
   onCloseRef.current = onClose;
+  busyRef.current = busy;
+
+  useEffect(() => {
+    restoreRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const dialog = dialogRef.current;
+    if (dialog && !dialog.contains(document.activeElement)) {
+      const first = getFocusable(dialog)[0];
+      (first ?? dialog).focus();
+    }
+    return () => {
+      const previous = restoreRef.current;
+      if (previous && previous.isConnected && typeof previous.focus === 'function') {
+        previous.focus();
+      }
+    };
+  }, []);
 
   useEffect(() => {
     const token = Symbol('modal');
     modalStack.push(token);
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && modalStack[modalStack.length - 1] === token) {
-        onCloseRef.current();
+      if (modalStack[modalStack.length - 1] !== token) return;
+      if (event.key === 'Escape') {
+        if (!busyRef.current) onCloseRef.current();
+        return;
+      }
+      if (event.key !== 'Tab') return;
+      const dialog = dialogRef.current;
+      if (!dialog) return;
+      const focusables = getFocusable(dialog);
+      if (!focusables.length) {
+        event.preventDefault();
+        dialog.focus();
+        return;
+      }
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      const active = document.activeElement;
+      if (event.shiftKey) {
+        if (active === first || !dialog.contains(active)) {
+          event.preventDefault();
+          last.focus();
+        }
+      } else if (active === last || !dialog.contains(active)) {
+        event.preventDefault();
+        first.focus();
       }
     };
-    document.addEventListener('keydown', onKey);
+    window.addEventListener('keydown', onKey);
     return () => {
-      document.removeEventListener('keydown', onKey);
+      window.removeEventListener('keydown', onKey);
       const index = modalStack.indexOf(token);
       if (index >= 0) modalStack.splice(index, 1);
     };
@@ -87,19 +150,30 @@ export function Modal({
     <div
       className="modal-backdrop"
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose();
+        if (!busy && event.target === event.currentTarget) onClose();
       }}
     >
       <div
         className="modal"
+        ref={dialogRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
-        aria-label={title}
+        aria-labelledby={titleId}
+        aria-busy={busy || undefined}
         style={width ? { width: `min(${width}px, 100%)` } : undefined}
       >
         <div className="modal-head">
-          <h3>{title}</h3>
-          <button type="button" className="icon-btn" onClick={onClose} aria-label="关闭">
+          <h3 id={titleId}>{title}</h3>
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={() => {
+              if (!busy) onClose();
+            }}
+            aria-label="关闭"
+            disabled={busy}
+          >
             ×
           </button>
         </div>

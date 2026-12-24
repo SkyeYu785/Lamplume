@@ -320,9 +320,10 @@ function ProjectFormModal({
     <Modal
       title="新建评测项目"
       onClose={onClose}
+      busy={saving}
       footer={
         <>
-          <button type="button" className="btn" onClick={onClose}>
+          <button type="button" className="btn" disabled={saving} onClick={onClose}>
             取消
           </button>
           <button type="button" className="btn primary" disabled={saving} onClick={() => void save()}>
@@ -404,9 +405,10 @@ function DatasetFormModal({
     <Modal
       title="新建手工评测集"
       onClose={onClose}
+      busy={saving}
       footer={
         <>
-          <button type="button" className="btn" onClick={onClose}>
+          <button type="button" className="btn" disabled={saving} onClick={onClose}>
             取消
           </button>
           <button type="button" className="btn primary" disabled={saving} onClick={() => void save()}>
@@ -628,9 +630,10 @@ function CaseFormModal({
       title={editing ? '编辑评测用例' : '添加评测用例'}
       onClose={onClose}
       width={660}
+      busy={saving}
       footer={
         <>
-          <button type="button" className="btn" onClick={onClose}>
+          <button type="button" className="btn" disabled={saving} onClick={onClose}>
             取消
           </button>
           <button type="button" className="btn primary" disabled={saving} onClick={() => void save()}>
@@ -1022,9 +1025,10 @@ function RunMetaModal({
     <Modal
       title="编辑标签与备注"
       onClose={onClose}
+      busy={saving}
       footer={
         <>
-          <button type="button" className="btn" onClick={onClose}>
+          <button type="button" className="btn" disabled={saving} onClick={onClose}>
             取消
           </button>
           <button

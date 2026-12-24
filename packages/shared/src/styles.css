@@ -1929,6 +1929,10 @@ textarea {
   animation: pop 0.14s ease-out;
 }
 
+.modal:focus {
+  outline: none;
+}
+
 .modal-head {
   display: flex;
   align-items: center;

@@ -186,9 +186,10 @@ function KbFormModal({
     <Modal
       title={editing ? '编辑知识库' : '新建知识库'}
       onClose={onClose}
+      busy={saving}
       footer={
         <>
-          <button type="button" className="btn" onClick={onClose}>
+          <button type="button" className="btn" disabled={saving} onClick={onClose}>
             取消
           </button>
           <button type="button" className="btn primary" disabled={saving} onClick={() => void save()}>
@@ -421,6 +422,7 @@ function ChunkPreviewModal({
         title={`分块预览 · ${doc.name}`}
         onClose={() => void requestClose()}
         width={760}
+        busy={savingId !== null}
         footer={
           hasPager ? (
             <>
@@ -1055,8 +1057,9 @@ function FolderSourcesModal({
       title={`文件夹同步 · ${kb.name}`}
       onClose={onClose}
       width={720}
+      busy={adding}
       footer={
-        <button type="button" className="btn" onClick={onClose}>
+        <button type="button" className="btn" disabled={adding} onClick={onClose}>
           关闭
         </button>
       }
@@ -1261,9 +1264,10 @@ function UrlImportModal({
       title={`导入网页 · ${kb.name}`}
       onClose={onClose}
       width={560}
+      busy={saving}
       footer={
         <>
-          <button type="button" className="btn" onClick={onClose}>
+          <button type="button" className="btn" disabled={saving} onClick={onClose}>
             取消
           </button>
           <button

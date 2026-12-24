@@ -139,9 +139,10 @@ function RenameModal({
     <Modal
       title="重命名会话"
       onClose={onClose}
+      busy={saving}
       footer={
         <>
-          <button type="button" className="btn" onClick={onClose}>
+          <button type="button" className="btn" disabled={saving} onClick={onClose}>
             取消
           </button>
           <button type="button" className="btn primary" disabled={saving} onClick={() => void save()}>
