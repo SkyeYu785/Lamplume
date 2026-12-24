@@ -10,6 +10,7 @@ import {
 import { createPortal } from 'react-dom';
 import { ApiError, api, apiDownload } from '@shared/api';
 import { UploadStatusPanel, useUploadQueue } from '@shared/upload';
+import { useFileDrop } from '@shared/drop';
 import ChatPanel from './ChatPanel';
 import SearchPanel from './SearchPanel';
 import type {
@@ -95,63 +96,6 @@ async function runWithConcurrency<T>(
   });
   await Promise.all(workers);
   return failed;
-}
-
-type DroppedEntry = {
-  isFile: boolean;
-  isDirectory: boolean;
-  file?: (success: (file: File) => void, error?: () => void) => void;
-  createReader?: () => {
-    readEntries: (success: (entries: DroppedEntry[]) => void, error?: () => void) => void;
-  };
-};
-
-async function collectDroppedFiles(dataTransfer: DataTransfer): Promise<File[]> {
-  const items = [...(dataTransfer.items || [])];
-  const entries = items
-    .map((item) => {
-      const getter = (item as unknown as { webkitGetAsEntry?: () => DroppedEntry | null })
-        .webkitGetAsEntry;
-      return typeof getter === 'function' ? getter.call(item) : null;
-    })
-    .filter((entry): entry is DroppedEntry => Boolean(entry));
-  if (!entries.length) return [...(dataTransfer.files || [])];
-
-  const files: File[] = [];
-  const readFile = (entry: DroppedEntry) =>
-    new Promise<void>((resolve) => {
-      if (!entry.file) {
-        resolve();
-        return;
-      }
-      entry.file(
-        (file) => {
-          files.push(file);
-          resolve();
-        },
-        () => resolve(),
-      );
-    });
-  const readDirectory = async (entry: DroppedEntry) => {
-    if (!entry.createReader) return;
-    const reader = entry.createReader();
-    while (true) {
-      const batch = await new Promise<DroppedEntry[]>((resolve) => {
-        reader.readEntries((entriesBatch) => resolve(entriesBatch), () => resolve([]));
-      });
-      if (!batch.length) break;
-      await Promise.all(batch.map(walk));
-    }
-  };
-  const walk = async (entry: DroppedEntry): Promise<void> => {
-    if (entry.isFile) {
-      await readFile(entry);
-    } else if (entry.isDirectory) {
-      await readDirectory(entry);
-    }
-  };
-  await Promise.all(entries.map(walk));
-  return files;
 }
 
 function pageWindow(current: number, total: number): Array<number | 'ellipsis'> {
@@ -1389,7 +1333,6 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
   const [actionsOpen, setActionsOpen] = useState(false);
   const uploadQueue = useUploadQueue();
   const uploading = uploadQueue.state.active;
-  const [dragging, setDragging] = useState(false);
   const [kbModal, setKbModal] = useState<KbFormState | null>(null);
   const [chunkModal, setChunkModal] = useState<{
     doc: DocumentOut;
@@ -1417,6 +1360,11 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
   const [batchBusy, setBatchBusy] = useState(false);
   const [rebuilding, setRebuilding] = useState(false);
   const [rebuildJob, setRebuildJob] = useState<VectorRebuildJob | null>(null);
+  const { dragging, dropzoneHandlers } = useFileDrop({
+    disabled: rebuilding,
+    onDrop: (files) => void uploadFiles(files),
+    onDisabledDrop: () => toast('向量索引重建中，暂不能上传文档', 'warn'),
+  });
   const [kbQuery, setKbQuery] = useState('');
   const [docMenu, setDocMenu] = useState<{
     doc: DocumentOut;
@@ -2518,29 +2466,7 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                         fileInputRef.current?.click();
                       }
                     }}
-                    onDragEnter={(event) => {
-                      event.preventDefault();
-                      if (!rebuilding) setDragging(true);
-                    }}
-                    onDragOver={(event) => {
-                      event.preventDefault();
-                      if (!rebuilding) setDragging(true);
-                    }}
-                    onDragLeave={(event) => {
-                      event.preventDefault();
-                      setDragging(false);
-                    }}
-                    onDrop={(event) => {
-                      event.preventDefault();
-                      setDragging(false);
-                      if (rebuilding) {
-                        toast('向量索引重建中，暂不能上传文档', 'warn');
-                        return;
-                      }
-                      void collectDroppedFiles(event.dataTransfer).then((files) =>
-                        uploadFiles(files),
-                      );
-                    }}
+                    {...dropzoneHandlers}
                   >
                     <div className="dz-icon">⇪</div>
                     <div className="dz-copy">

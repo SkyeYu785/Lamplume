@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '@shared/api';
 import { UploadStatusPanel, useUploadQueue } from '@shared/upload';
+import { useFileDrop } from '@shared/drop';
 import type { ChunkPage, Config, DocumentOut, Health, KnowledgeBase } from '@shared/types';
 import {
   LinkText,
@@ -210,7 +211,9 @@ export default function DocumentPanel({
   const [docsLoading, setDocsLoading] = useState(false);
   const uploadQueue = useUploadQueue();
   const uploading = uploadQueue.state.active;
-  const [dragging, setDragging] = useState(false);
+  const { dragging, dropzoneHandlers } = useFileDrop({
+    onDrop: (files) => void uploadFiles(files),
+  });
   const [pollBoost, setPollBoost] = useState(0);
   const [chunkModal, setChunkModal] = useState<{
     doc: DocumentOut;
@@ -446,23 +449,7 @@ export default function DocumentPanel({
             fileInputRef.current?.click();
           }
         }}
-        onDragEnter={(event) => {
-          event.preventDefault();
-          setDragging(true);
-        }}
-        onDragOver={(event) => {
-          event.preventDefault();
-          setDragging(true);
-        }}
-        onDragLeave={(event) => {
-          event.preventDefault();
-          setDragging(false);
-        }}
-        onDrop={(event) => {
-          event.preventDefault();
-          setDragging(false);
-          void uploadFiles(event.dataTransfer.files);
-        }}
+        {...dropzoneHandlers}
       >
         <input
           ref={fileInputRef}
@@ -485,7 +472,7 @@ export default function DocumentPanel({
                     ? `${uploadQueue.state.uploaded} / ${uploadQueue.state.total}`
                     : '…'
                 }`
-              : '拖拽文档到此处，或点击选择'}
+              : '拖拽文档或文件夹到此处，或点击选择'}
           </div>
           <div className="dz-hint">
             {formatHint(health)}
