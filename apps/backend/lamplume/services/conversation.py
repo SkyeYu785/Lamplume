@@ -18,6 +18,7 @@ import logging
 import re
 import uuid
 from collections.abc import AsyncIterator
+from contextlib import aclosing
 from typing import Any
 
 from .. import db
@@ -335,20 +336,23 @@ async def regenerate_last_stream(conversation_id: str) -> AsyncIterator[dict[str
         query_used = await rewrite_query_async(content, history)
 
     final_result: dict[str, Any] | None = None
-    async for event in answer_question_stream(
-        conversation["kb_id"],
-        content,
-        top_k=payload.top_k,
-        mode=payload.mode,
-        min_score=payload.min_score,
-        relative_cutoff=payload.relative_cutoff,
-        retrieval_query=query_used,
-        history=history,
-    ):
-        if event.get("type") == "final":
-            final_result = event.get("result")
-        else:
-            yield event
+    async with aclosing(
+        answer_question_stream(
+            conversation["kb_id"],
+            content,
+            top_k=payload.top_k,
+            mode=payload.mode,
+            min_score=payload.min_score,
+            relative_cutoff=payload.relative_cutoff,
+            retrieval_query=query_used,
+            history=history,
+        )
+    ) as events:
+        async for event in events:
+            if event.get("type") == "final":
+                final_result = event.get("result")
+            else:
+                yield event
 
     if final_result is None:
         raise RuntimeError("答案生成未返回结果")
@@ -395,20 +399,23 @@ async def send_message_stream(
         query_used = await rewrite_query_async(content, history)
 
     final_result: dict[str, Any] | None = None
-    async for event in answer_question_stream(
-        conversation["kb_id"],
-        content,
-        top_k=payload.top_k,
-        mode=payload.mode,
-        min_score=payload.min_score,
-        relative_cutoff=payload.relative_cutoff,
-        retrieval_query=query_used,
-        history=history,
-    ):
-        if event.get("type") == "final":
-            final_result = event.get("result")
-        else:
-            yield event
+    async with aclosing(
+        answer_question_stream(
+            conversation["kb_id"],
+            content,
+            top_k=payload.top_k,
+            mode=payload.mode,
+            min_score=payload.min_score,
+            relative_cutoff=payload.relative_cutoff,
+            retrieval_query=query_used,
+            history=history,
+        )
+    ) as events:
+        async for event in events:
+            if event.get("type") == "final":
+                final_result = event.get("result")
+            else:
+                yield event
 
     if final_result is None:
         raise RuntimeError("答案生成未返回结果")

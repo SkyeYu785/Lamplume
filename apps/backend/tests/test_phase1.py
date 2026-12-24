@@ -4,6 +4,7 @@ KB vector rebuild and persistent multi-turn conversations.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import subprocess
@@ -16,7 +17,10 @@ import pytest
 from conftest import SAMPLE, ROOT, upload
 
 from lamplume import db
+from lamplume.api.conversations import ClosingStreamingResponse
 from lamplume.config import get_settings
+from lamplume.models import MessageCreate
+from lamplume.services import conversation as conversation_service
 from lamplume.services import embedding as embedding_service
 from lamplume.services import ingestion, retrieval
 from lamplume.services.embedding import OpenAIEmbedder, get_embedder
@@ -662,3 +666,76 @@ def test_conversation_regenerate_replaces_last_answer(client, kb, monkeypatch):
     detail = client.get(f"/v1/conversations/{conv_id}").json()
     assert [message["role"] for message in detail["messages"]] == ["user", "assistant"]
     assert detail["messages"][1]["content"].startswith("重新生成：")
+
+
+def test_stream_disconnect_closes_upstream_llm_and_discards_partial_turn(client, kb, monkeypatch):
+    upload(client, kb["id"], "E-201.md", SAMPLE)
+    closed = False
+
+    class SlowStreamLLM:
+        model = "fake-slow-llm"
+
+        async def async_chat_stream(self, messages, **kwargs):
+            nonlocal closed
+            try:
+                yield "部分回答"
+                await asyncio.sleep(30)
+                yield "不会被发送"
+            finally:
+                closed = True
+
+    fake = SlowStreamLLM()
+    monkeypatch.setattr("lamplume.services.conversation.get_llm", lambda: fake)
+    monkeypatch.setattr("lamplume.services.answer.get_llm", lambda: fake)
+    conv_id = client.post("/v1/conversations", json={"kb_id": kb["id"]}).json()["id"]
+
+    async def consume_until_delta():
+        stream = conversation_service.send_message_stream(
+            conv_id, MessageCreate(content="最大工作压力")
+        )
+        deltas = []
+        try:
+            async for event in stream:
+                if event["type"] == "delta":
+                    deltas.append(event["text"])
+                    break
+        finally:
+            await stream.aclose()
+        await asyncio.sleep(0)
+        return deltas
+
+    assert asyncio.run(consume_until_delta()) == ["部分回答"]
+    assert closed is True
+    assert client.get(f"/v1/conversations/{conv_id}/messages").json() == []
+
+
+def test_closing_streaming_response_closes_generator_on_client_disconnect():
+    closed = False
+
+    async def events():
+        nonlocal closed
+        try:
+            yield b"data: 1\n\n"
+            await asyncio.sleep(30)
+            yield b"data: 2\n\n"
+        finally:
+            closed = True
+
+    async def run():
+        response = ClosingStreamingResponse(events(), media_type="text/event-stream")
+        sent: list[dict] = []
+
+        async def receive():
+            while not any(
+                item.get("body") == b"data: 1\n\n" for item in sent
+            ):
+                await asyncio.sleep(0.01)
+            return {"type": "http.disconnect"}
+
+        async def send(message):
+            sent.append(message)
+
+        await response({"type": "http", "asgi": {"spec_version": "2.0"}}, receive, send)
+
+    asyncio.run(run())
+    assert closed is True

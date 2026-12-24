@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+from contextlib import aclosing
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
@@ -29,6 +30,18 @@ from .serializers import (
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/conversations", tags=["conversations"])
+
+
+class ClosingStreamingResponse(StreamingResponse):
+    """Close the SSE generator explicitly when the client disconnects."""
+
+    async def __call__(self, scope, receive, send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            aclose = getattr(self.body_iterator, "aclose", None)
+            if aclose is not None:
+                await aclose()
 
 
 def _stream_event(event: dict) -> dict:
@@ -113,9 +126,11 @@ async def stream_message(conversation_id: str, payload: MessageCreate) -> Stream
         raise HTTPException(status_code=404, detail="会话不存在")
 
     async def event_stream():
+        source = conversation_service.send_message_stream(conversation_id, payload)
         try:
-            async for event in conversation_service.send_message_stream(conversation_id, payload):
-                yield f"data: {json.dumps(_stream_event(event), ensure_ascii=False)}\n\n"
+            async with aclosing(source) as events:
+                async for event in events:
+                    yield f"data: {json.dumps(_stream_event(event), ensure_ascii=False)}\n\n"
         except LLMUnavailable as exc:
             yield f"data: {json.dumps({'type': 'error', 'status': 503, 'message': str(exc)}, ensure_ascii=False)}\n\n"
         except retrieval.IndexMismatch as exc:
@@ -124,7 +139,7 @@ async def stream_message(conversation_id: str, payload: MessageCreate) -> Stream
             logger.exception("stream answer failed")
             yield f"data: {json.dumps({'type': 'error', 'status': 500, 'message': f'回答生成失败：{exc}'}, ensure_ascii=False)}\n\n"
 
-    return StreamingResponse(
+    return ClosingStreamingResponse(
         event_stream(),
         media_type="text/event-stream",
         headers={
@@ -142,9 +157,11 @@ async def regenerate_stream(conversation_id: str) -> StreamingResponse:
         raise HTTPException(status_code=400, detail="没有可重新生成的回答")
 
     async def event_stream():
+        source = conversation_service.regenerate_last_stream(conversation_id)
         try:
-            async for event in conversation_service.regenerate_last_stream(conversation_id):
-                yield f"data: {json.dumps(_stream_event(event), ensure_ascii=False)}\n\n"
+            async with aclosing(source) as events:
+                async for event in events:
+                    yield f"data: {json.dumps(_stream_event(event), ensure_ascii=False)}\n\n"
         except LLMUnavailable as exc:
             yield f"data: {json.dumps({'type': 'error', 'status': 503, 'message': str(exc)}, ensure_ascii=False)}\n\n"
         except retrieval.IndexMismatch as exc:
@@ -153,7 +170,7 @@ async def regenerate_stream(conversation_id: str) -> StreamingResponse:
             logger.exception("regenerate answer failed")
             yield f"data: {json.dumps({'type': 'error', 'status': 500, 'message': f'重新生成失败：{exc}'}, ensure_ascii=False)}\n\n"
 
-    return StreamingResponse(
+    return ClosingStreamingResponse(
         event_stream(),
         media_type="text/event-stream",
         headers={

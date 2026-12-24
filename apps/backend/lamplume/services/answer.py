@@ -7,6 +7,7 @@ import re
 import time
 import uuid
 from collections.abc import AsyncIterator
+from contextlib import aclosing
 from typing import Any
 
 from . import retrieval
@@ -536,9 +537,10 @@ async def answer_question_stream(
 
     llm_started = time.perf_counter()
     answer_parts: list[str] = []
-    async for piece in client.async_chat_stream(messages, temperature=0.0):
-        answer_parts.append(piece)
-        yield {"type": "delta", "text": piece}
+    async with aclosing(client.async_chat_stream(messages, temperature=0.0)) as stream:
+        async for piece in stream:
+            answer_parts.append(piece)
+            yield {"type": "delta", "text": piece}
     answer = "".join(answer_parts).strip()
     llm_ms = (time.perf_counter() - llm_started) * 1000
 
@@ -556,9 +558,12 @@ async def answer_question_stream(
                 "content": _user_prompt(query, sources, history) + "\n" + RETRY_INSTRUCTION,
             },
         ]
-        async for piece in client.async_chat_stream(retry_messages, temperature=0.0):
-            retry_parts.append(piece)
-            yield {"type": "delta", "text": piece}
+        async with aclosing(
+            client.async_chat_stream(retry_messages, temperature=0.0)
+        ) as stream:
+            async for piece in stream:
+                retry_parts.append(piece)
+                yield {"type": "delta", "text": piece}
         llm_ms += (time.perf_counter() - retry_started) * 1000
         retry = "".join(retry_parts).strip()
         candidate = _extract_answer(retry)
