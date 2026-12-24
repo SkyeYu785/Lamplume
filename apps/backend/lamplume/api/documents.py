@@ -218,19 +218,24 @@ def list_kb_chunks(
 @router.get("/documents/{doc_id}/chunks", response_model=ChunkPage)
 def list_chunks(
     doc_id: str,
+    q: str | None = Query(default=None),
     offset: int = Query(default=0, ge=0),
     limit: int = Query(default=20, ge=1, le=200),
 ) -> dict:
     if db.query_one("SELECT id FROM documents WHERE id = ?", (doc_id,)) is None:
         raise HTTPException(status_code=404, detail="文档不存在")
-    total = db.query_one(
-        "SELECT COUNT(*) AS n FROM chunks WHERE doc_id = ? AND level = 'child'", (doc_id,)
-    )["n"]
+    where = "doc_id = ? AND level = 'child'"
+    params: list[object] = [doc_id]
+    query = (q or "").strip()
+    if query:
+        where += " AND text LIKE ?"
+        params.append(f"%{query}%")
+    total = db.query_one(f"SELECT COUNT(*) AS n FROM chunks WHERE {where}", params)["n"]
     rows = db.query_all(
         "SELECT id, doc_id, ordinal, text, page, token_count AS tokens, level,"
         " excluded, meta, start_offset, end_offset FROM chunks"
-        " WHERE doc_id = ? AND level = 'child' ORDER BY ordinal LIMIT ? OFFSET ?",
-        (doc_id, limit, offset),
+        f" WHERE {where} ORDER BY ordinal LIMIT ? OFFSET ?",
+        [*params, limit, offset],
     )
     items = [{**row, "meta": db.loads(row.get("meta"), {})} for row in rows]
     return {"total": total, "items": items}

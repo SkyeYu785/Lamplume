@@ -507,6 +507,15 @@
   font-size: 12px;
 }
 
+.chunk-search {
+  margin-bottom: 10px;
+}
+
+.chunk-search .doc-search {
+  max-width: none;
+  min-height: 32px;
+}
+
 .pager-controls {
   display: flex;
   align-items: center;

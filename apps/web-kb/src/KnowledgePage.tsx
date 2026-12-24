@@ -286,36 +286,105 @@ function KbFormModal({
 function ChunkPreviewModal({
   doc,
   offset,
+  query,
   page,
   loading,
   focusId,
   focusDetail,
   onClose,
   onPage,
+  onSearch,
   onChunkUpdated,
 }: {
   doc: DocumentOut;
   offset: number;
+  query: string;
   page: ChunkPage | null;
   loading: boolean;
   focusId: string | null;
   focusDetail?: ChunkDetail | null;
   onClose: () => void;
   onPage: (offset: number) => void;
+  onSearch: (query: string) => void;
   onChunkUpdated: (chunk: ChunkDetail) => void;
 }) {
   const toast = useToast();
+  const { confirm, dialog } = useConfirm();
   const total = page?.total ?? 0;
   const hasPager = total > 20;
   const pageCount = Math.max(1, Math.ceil(total / 20));
   const currentPage = Math.floor(offset / 20) + 1;
   const [jump, setJump] = useState(String(currentPage));
+  const [searchText, setSearchText] = useState(query);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editText, setEditText] = useState('');
+  const [editOriginal, setEditOriginal] = useState('');
   const [savingId, setSavingId] = useState<string | null>(null);
   const focusRef = useRef<HTMLDivElement>(null);
   const [openingFile, setOpeningFile] = useState(false);
   const [showFullTable, setShowFullTable] = useState(false);
+  const dirty = editingId !== null && editText !== editOriginal;
+  const dirtyRef = useRef(dirty);
+  dirtyRef.current = dirty;
+  const confirmingRef = useRef(false);
+
+  const confirmDiscard = async (): Promise<boolean> => {
+    if (!dirtyRef.current) return true;
+    if (confirmingRef.current) return false;
+    confirmingRef.current = true;
+    try {
+      return await confirm({
+        title: '放弃未保存的修改？',
+        message: '当前分块有尚未保存的修改，继续操作将丢弃这些修改。',
+        confirmText: '放弃修改',
+      });
+    } finally {
+      confirmingRef.current = false;
+    }
+  };
+
+  const clearEdit = () => {
+    setEditingId(null);
+    setEditText('');
+    setEditOriginal('');
+  };
+
+  const requestPage = async (nextOffset: number) => {
+    if (nextOffset === offset) return;
+    if (!(await confirmDiscard())) return;
+    clearEdit();
+    onPage(nextOffset);
+  };
+
+  const requestSearch = async (value: string) => {
+    const next = value.trim();
+    if (next === query.trim()) return;
+    if (!(await confirmDiscard())) {
+      setSearchText(query);
+      return;
+    }
+    clearEdit();
+    onSearch(next);
+  };
+
+  const requestClose = async () => {
+    if (!(await confirmDiscard())) return;
+    clearEdit();
+    onClose();
+  };
+
+  const startEdit = async (item: ChunkPage['items'][number]) => {
+    if (editingId === item.id) return;
+    if (!(await confirmDiscard())) return;
+    setEditingId(item.id);
+    setEditText(item.text);
+    setEditOriginal(item.text);
+  };
+
+  const cancelEdit = async () => {
+    if (!(await confirmDiscard())) return;
+    clearEdit();
+  };
 
   const openOriginalFile = async () => {
     setOpeningFile(true);
@@ -360,8 +429,7 @@ function ChunkPreviewModal({
     }
     const updated = await patchChunk(chunkId, { text: value });
     if (updated) {
-      setEditingId(null);
-      setEditText('');
+      clearEdit();
       toast('分块已更新并重新向量化', 'ok');
     }
   };
@@ -376,7 +444,11 @@ function ChunkPreviewModal({
   useEffect(() => {
     setJump(String(currentPage));
     setShowFullTable(false);
-  }, [currentPage, doc.id]);
+  }, [currentPage, doc.id, query]);
+
+  useEffect(() => {
+    setSearchText(query);
+  }, [query, doc.id]);
 
   useEffect(() => {
     if (loading || !focusId) return;
@@ -391,85 +463,124 @@ function ChunkPreviewModal({
       return;
     }
     const target = Math.min(pageCount, Math.max(1, Math.floor(parsed)));
-    if ((target - 1) * 20 !== offset) onPage((target - 1) * 20);
+    if ((target - 1) * 20 !== offset) void requestPage((target - 1) * 20);
     setJump(String(target));
   };
 
   return (
-    <Modal
-      title={`分块预览 · ${doc.name}`}
-      onClose={onClose}
-      width={760}
-      footer={
-        hasPager ? (
-          <>
-            <span className="muted pager-info">
-              {loading
-                ? '加载中…'
-                : `${total ? offset + 1 : 0}–${Math.min(offset + 20, total)} / ${total}`}
-            </span>
-            <div className="pager-controls">
-              <form className="pager-jump" onSubmit={submitJump}>
-                <span className="muted">第</span>
-                <input
-                  type="number"
-                  min={1}
-                  max={pageCount}
-                  value={jump}
-                  onChange={(event) => setJump(event.target.value)}
-                  aria-label="跳转页码"
-                  disabled={loading}
-                />
-                <span className="muted">/ {pageCount} 页</span>
-                <button type="submit" className="btn sm" disabled={loading}>
-                  跳转
+    <>
+      <Modal
+        title={`分块预览 · ${doc.name}`}
+        onClose={() => void requestClose()}
+        width={760}
+        footer={
+          hasPager ? (
+            <>
+              <span className="muted pager-info">
+                {loading
+                  ? '加载中…'
+                  : `${total ? offset + 1 : 0}–${Math.min(offset + 20, total)} / ${total}`}
+              </span>
+              <div className="pager-controls">
+                <form className="pager-jump" onSubmit={submitJump}>
+                  <span className="muted">第</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={pageCount}
+                    value={jump}
+                    onChange={(event) => setJump(event.target.value)}
+                    aria-label="跳转页码"
+                    disabled={loading}
+                  />
+                  <span className="muted">/ {pageCount} 页</span>
+                  <button type="submit" className="btn sm" disabled={loading}>
+                    跳转
+                  </button>
+                </form>
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={offset === 0 || loading}
+                  onClick={() => void requestPage(Math.max(0, offset - 20))}
+                >
+                  上一页
                 </button>
-              </form>
-              <button
-                type="button"
-                className="btn"
-                disabled={offset === 0 || loading}
-                onClick={() => onPage(Math.max(0, offset - 20))}
-              >
-                上一页
-              </button>
-              <button
-                type="button"
-                className="btn"
-                disabled={offset + 20 >= total || loading}
-                onClick={() => onPage(offset + 20)}
-              >
-                下一页
-              </button>
-            </div>
-          </>
-        ) : undefined
-      }
-    >
-      <div className="row" style={{ justifyContent: 'space-between', marginBottom: 10 }}>
-        <span className="muted">
-          {loading && !page ? '正在加载分块…' : `共 ${total} 个分块`}
-        </span>
-        <div className="row" style={{ gap: 8 }}>
-          <button
-            type="button"
-            className="btn sm"
-            disabled={openingFile}
-            onClick={() => void openOriginalFile()}
-          >
-            {openingFile ? '打开中…' : '打开原文件'}
-          </button>
-          <span className="mono faint">
-            {loading ? '加载中…' : `${total ? offset + 1 : 0}–${Math.min(offset + 20, total)} / ${total}`}
-          </span>
-        </div>
-      </div>
-      <div
-        className="search-body"
-        style={{ marginTop: 0, gap: 8, opacity: loading && page ? 0.55 : 1 }}
-        aria-busy={loading}
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={offset + 20 >= total || loading}
+                  onClick={() => void requestPage(offset + 20)}
+                >
+                  下一页
+                </button>
+              </div>
+            </>
+          ) : undefined
+        }
       >
-        {loading && !page ? <p className="faint">加载分块…</p> : null}
+        <div className="row" style={{ justifyContent: 'space-between', marginBottom: 10 }}>
+          <span className="muted">
+            {loading && !page
+              ? '正在加载分块…'
+              : query.trim()
+                ? `找到 ${total} 个分块`
+                : `共 ${total} 个分块`}
+          </span>
+          <div className="row" style={{ gap: 8 }}>
+            <button
+              type="button"
+              className="btn sm"
+              disabled={openingFile}
+              onClick={() => void openOriginalFile()}
+            >
+              {openingFile ? '打开中…' : '打开原文件'}
+            </button>
+          </div>
+        </div>
+        <form
+          className="doc-toolbar chunk-search"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void requestSearch(searchText);
+          }}
+        >
+          <input
+            type="search"
+            className="doc-search"
+            value={searchText}
+            onChange={(event) => setSearchText(event.target.value)}
+            placeholder="搜索本文档分块内容…"
+            aria-label="搜索分块"
+            disabled={loading && !page}
+          />
+          {query.trim() ? (
+            <button
+              type="button"
+              className="btn sm"
+              disabled={loading}
+              onClick={() => {
+                setSearchText('');
+                void requestSearch('');
+              }}
+            >
+              清除
+            </button>
+          ) : null}
+          <button
+            type="submit"
+            className="btn sm primary"
+            disabled={loading || searchText.trim() === query.trim()}
+          >
+            搜索
+          </button>
+        </form>
+      <div
+          className="search-body"
+          style={{ marginTop: 0, gap: 8, opacity: loading && page ? 0.55 : 1 }}
+          aria-busy={loading}
+        >
+          {loading && !page ? <p className="faint">加载分块…</p> : null}
         {page?.items.map((item) => {
           const editing = editingId === item.id;
           const saving = savingId === item.id;
@@ -517,10 +628,7 @@ function ChunkPreviewModal({
                         type="button"
                         className="link-btn"
                         disabled={saving}
-                        onClick={() => {
-                          setEditingId(null);
-                          setEditText('');
-                        }}
+                        onClick={() => void cancelEdit()}
                       >
                         取消
                       </button>
@@ -531,10 +639,7 @@ function ChunkPreviewModal({
                         type="button"
                         className="link-btn"
                         disabled={saving}
-                        onClick={() => {
-                          setEditingId(item.id);
-                          setEditText(item.text);
-                        }}
+                        onClick={() => void startEdit(item)}
                       >
                         编辑
                       </button>
@@ -612,9 +717,13 @@ function ChunkPreviewModal({
             </div>
           );
         })}
-        {!loading && page && !page.items.length ? <p className="faint">没有分块</p> : null}
-      </div>
-    </Modal>
+        {!loading && page && !page.items.length ? (
+          <p className="faint">{query.trim() ? '没有匹配的分块' : '没有分块'}</p>
+        ) : null}
+        </div>
+      </Modal>
+      {dialog}
+    </>
   );
 }
 
@@ -1280,6 +1389,7 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
   const [chunkModal, setChunkModal] = useState<{
     doc: DocumentOut;
     offset: number;
+    query: string;
     page: ChunkPage | null;
     loading: boolean;
     focusId: string | null;
@@ -1759,15 +1869,42 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
     offset: number,
     focusId: string | null = null,
     focusDetail: ChunkDetail | null = null,
+    query = '',
   ) => {
-    setChunkModal({ doc, offset, page: null, loading: true, focusId, focusDetail });
+    const normalizedQuery = query.trim();
+    setChunkModal({
+      doc,
+      offset,
+      query: normalizedQuery,
+      page: null,
+      loading: true,
+      focusId,
+      focusDetail,
+    });
     try {
-      const page = await api<ChunkPage>(`/documents/${doc.id}/chunks?offset=${offset}&limit=20`);
+      const params = new URLSearchParams({ offset: String(offset), limit: '20' });
+      if (normalizedQuery) params.set('q', normalizedQuery);
+      const page = await api<ChunkPage>(`/documents/${doc.id}/chunks?${params.toString()}`);
       setChunkModal((current) =>
-        current && current.doc.id === doc.id ? { ...current, page, loading: false } : current,
+        current &&
+        current.doc.id === doc.id &&
+        current.offset === offset &&
+        current.query === normalizedQuery
+          ? { ...current, page, loading: false }
+          : current,
       );
     } catch (error) {
-      setChunkModal(null);
+      setChunkModal((current) => {
+        if (
+          !current ||
+          current.doc.id !== doc.id ||
+          current.offset !== offset ||
+          current.query !== normalizedQuery
+        ) {
+          return current;
+        }
+        return null;
+      });
       toast(error instanceof Error ? error.message : String(error), 'err');
     }
   };
@@ -2966,13 +3103,29 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
         <ChunkPreviewModal
           doc={chunkModal.doc}
           offset={chunkModal.offset}
+          query={chunkModal.query}
           page={chunkModal.page}
           loading={chunkModal.loading}
           focusId={chunkModal.focusId}
           focusDetail={chunkModal.focusDetail}
           onClose={() => setChunkModal(null)}
           onPage={(offset) =>
-            void openChunks(chunkModal.doc, offset, chunkModal.focusId, chunkModal.focusDetail ?? null)
+            void openChunks(
+              chunkModal.doc,
+              offset,
+              chunkModal.focusId,
+              chunkModal.focusDetail ?? null,
+              chunkModal.query,
+            )
+          }
+          onSearch={(query) =>
+            void openChunks(
+              chunkModal.doc,
+              0,
+              chunkModal.focusId,
+              chunkModal.focusDetail ?? null,
+              query,
+            )
           }
           onChunkUpdated={(updated) =>
             setChunkModal((current) => {

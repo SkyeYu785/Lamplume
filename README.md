@@ -189,7 +189,7 @@ python -m lamplume
 | GET/DELETE | `/v1/documents/{id}` | 文档详情 / 删除 |
 | POST | `/v1/documents/{id}/reindex` | 重新解析与向量化（同时重建该文档的自动评测集） |
 | POST | `/v1/documents/{id}/eval-dataset` | 重新生成该文档的自动评测集（需配置 LLM） |
-| GET | `/v1/documents/{id}/chunks` | 分块预览（`offset` / `limit`） |
+| GET | `/v1/documents/{id}/chunks` | 分块预览与搜索（`offset` / `limit` / `q`） |
 | POST | `/v1/retrieve` | 检索：`{kb_id, query, top_k, mode, include_context, min_score, relative_cutoff, max_per_doc, dedupe_parent}` |
 | POST | `/v1/answer` | 无状态检索 + LLM 生成：`{kb_id, query, top_k, mode}`，返回答案、引用、是否拒答 |
 | GET/POST | `/v1/conversations` | 会话列表（可按 `kb_id` 过滤）/ 创建（`{kb_id, title?}`） |

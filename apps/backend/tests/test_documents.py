@@ -92,6 +92,16 @@ def test_upload_parse_and_retrieve(client, kb):
     assert all(item["tokens"] > 0 for item in chunks["items"])
     assert any("0.8MPa" in item["text"] for item in chunks["items"])
 
+    matched = client.get(
+        f"/v1/documents/{documents[0]['id']}/chunks", params={"q": "0.8MPa"}
+    ).json()
+    assert matched["total"] >= 1
+    assert all("0.8MPa" in item["text"] for item in matched["items"])
+    missing = client.get(
+        f"/v1/documents/{documents[0]['id']}/chunks", params={"q": "不存在的关键词"}
+    ).json()
+    assert missing == {"total": 0, "items": []}
+
     response = client.post(
         "/v1/retrieve",
         json={"kb_id": kb["id"], "query": "E-201 最大工作压力是多少", "top_k": 3},
