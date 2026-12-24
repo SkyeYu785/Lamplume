@@ -10,6 +10,7 @@ import type {
   SendMessageResponse,
 } from '@shared/types';
 import { EmptyState, Modal, fmtTime, useConfirm, useToast } from '@shared/ui';
+import { Icon } from '@shared/icons';
 import Markdown from '@shared/Markdown';
 
 type ChatFinalEvent = SendMessageResponse & { type: 'final'; result: unknown };
@@ -697,7 +698,7 @@ export default function ChatPanel({
                       setMenuId((current) => (current === conversation.id ? null : conversation.id))
                     }
                   >
-                    ⋯
+                    <Icon name="more" size={16} />
                   </button>
                   {menuId === conversation.id ? (
                     <div className="more-menu conv-menu" role="menu">
@@ -754,7 +755,7 @@ export default function ChatPanel({
             {loadingMessages ? <p className="faint">加载会话…</p> : null}
             {!loadingMessages && !messages.length && !sending ? (
               <EmptyState
-                icon="✦"
+                icon="sparkle"
                 title={
                   !hasDocuments ? '先把文档放进知识库' : config.answer ? '开始提问' : 'LLM 未配置'
                 }
@@ -921,7 +922,9 @@ export default function ChatPanel({
                 <div className="chat-msg assistant">
                   <div className="answer-card">
                     <div className="row">
-                      <span className="pill info">{streamingLabel}</span>
+                      <span className="pill info" role="status">
+                        {streamingLabel}
+                      </span>
                       <span className="faint chat-meta">
                         已用时 {(elapsedMs / 1000).toFixed(1)}s
                       </span>

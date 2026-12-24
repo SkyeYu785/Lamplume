@@ -138,7 +138,7 @@ export function ParseDetailsModal({
         <dt>文件类型</dt>
         <dd className="mono">{doc.ext || '未知'}</dd>
         {rows.map(([label, value]) => (
-          <div key={label} style={{ display: 'contents' }}>
+          <div key={label} className="parse-meta-row">
             <dt>{label}</dt>
             <dd>{value}</dd>
           </div>
@@ -161,7 +161,7 @@ export function ParseDetailsModal({
         </div>
       ) : null}
       {empty ? (
-        <p className="muted" style={{ marginTop: 12 }}>
+        <p className="muted mt-3">
           {doc.status === 'ready'
             ? '这份文档没有额外的解析元数据。'
             : '文档尚未解析完成。'}

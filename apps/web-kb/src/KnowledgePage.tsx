@@ -39,6 +39,7 @@ import {
   useConfirm,
   useToast,
 } from '@shared/ui';
+import { Icon } from '@shared/icons';
 import {
   ParseDetailsModal,
   acceptFromHealth,
@@ -213,7 +214,7 @@ function KbFormModal({
           autoFocus
         />
       </div>
-      <div className="field" style={{ marginBottom: 0 }}>
+      <div className="field mb-0">
         <label htmlFor="kb-desc">描述（可选）</label>
         <input
           id="kb-desc"
@@ -469,7 +470,7 @@ function ChunkPreviewModal({
           ) : undefined
         }
       >
-        <div className="row" style={{ justifyContent: 'space-between', marginBottom: 10 }}>
+        <div className="row modal-toolbar">
           <span className="muted">
             {loading && !page
               ? '正在加载分块…'
@@ -477,7 +478,7 @@ function ChunkPreviewModal({
                 ? `找到 ${total} 个分块`
                 : `共 ${total} 个分块`}
           </span>
-          <div className="row" style={{ gap: 8 }}>
+          <div className="row">
             <button
               type="button"
               className="btn sm"
@@ -526,8 +527,7 @@ function ChunkPreviewModal({
           </button>
         </form>
         <div
-          className="search-body"
-          style={{ marginTop: 0, gap: 8, opacity: loading && page ? 0.55 : 1 }}
+          className={`search-body compact${loading && page ? ' is-loading' : ''}`}
           aria-busy={loading}
         >
           {loading && !page ? <p className="faint">加载分块…</p> : null}
@@ -643,7 +643,7 @@ function ChunkPreviewModal({
               )}
               {item.id === focusId && focusDetail?.context ? (
                 <div className="hit-context">
-                  <div className="row" style={{ justifyContent: 'space-between' }}>
+                  <div className="row row-between">
                     <span className="faint">所在上下文</span>
                     {itemMeta.table ? (
                       <button
@@ -674,23 +674,6 @@ function ChunkPreviewModal({
       </Modal>
       {dialog}
     </>
-  );
-}
-
-function FolderIcon() {
-  return (
-    <svg
-      className="folder-picker-icon"
-      width="16"
-      height="16"
-      viewBox="0 0 24 24"
-      aria-hidden="true"
-    >
-      <path
-        d="M3 6.5A1.5 1.5 0 0 1 4.5 5h4.379a1.5 1.5 0 0 1 1.06.44l1.622 1.62a1.5 1.5 0 0 0 1.06.44H19.5A1.5 1.5 0 0 1 21 9v9.5a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5v-12Z"
-        fill="currentColor"
-      />
-    </svg>
   );
 }
 
@@ -827,7 +810,7 @@ function FolderPickerModal({
               title={entry.path}
               onClick={() => void browse(entry.path)}
             >
-              <FolderIcon />
+              <Icon name="folder" size={16} className="folder-picker-icon" />
               <span className="folder-picker-name">{entry.name}</span>
             </button>
           ))
@@ -1295,7 +1278,7 @@ function UrlImportModal({
           }}
         />
       </div>
-      <div className="field" style={{ marginBottom: 0 }}>
+      <div className="field mb-0">
         <label htmlFor="url-import-name">标题（可选）</label>
         <input
           id="url-import-name"
@@ -2185,7 +2168,7 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
   if (loading) {
     return (
       <div className="card">
-        <EmptyState icon="✦" title="加载中…" text="正在读取知识库列表" />
+        <EmptyState icon="sparkle" title="加载中…" text="正在读取知识库列表" />
       </div>
     );
   }
@@ -2193,7 +2176,7 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
   if (loadError) {
     return (
       <div className="card">
-        <EmptyState icon="!" title="无法连接后端" text={`${loadError}。请确认服务已启动。`} />
+        <EmptyState icon="alert" title="无法连接后端" text={`${loadError}。请确认服务已启动。`} />
       </div>
     );
   }
@@ -2219,20 +2202,26 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
               <button
                 type="button"
                 className="icon-btn"
-                title="导入知识库（.zip）"
-                aria-label="导入知识库"
+                title={importingKb ? '正在导入知识库…' : '导入知识库（.zip）'}
+                aria-label={importingKb ? '正在导入知识库' : '导入知识库'}
+                aria-busy={importingKb}
                 disabled={importingKb}
                 onClick={() => importInputRef.current?.click()}
               >
-                {importingKb ? '…' : '⇩'}
+                <Icon
+                  name={importingKb ? 'spinner' : 'import'}
+                  size={16}
+                  className={importingKb ? 'spin' : undefined}
+                />
               </button>
               <button
                 type="button"
                 className="icon-btn"
                 title="新建知识库"
+                aria-label="新建知识库"
                 onClick={() => setKbModal({ mode: 'create' })}
               >
-                +
+                <Icon name="plus" size={16} />
               </button>
             </div>
           </div>
@@ -2249,7 +2238,7 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
           ) : null}
           <ul className="item-list scroll-area">
             {!kbs.length ? (
-              <li style={{ padding: '18px 12px' }} className="faint">
+              <li className="faint list-empty">
                 还没有知识库
               </li>
             ) : !filteredKbs.length ? (
@@ -2272,7 +2261,9 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                       }
                     }}
                   >
-                    <span className="item-icon">▤</span>
+                    <span className="item-icon">
+                      <Icon name="database" size={15} />
+                    </span>
                     <span className="item-main">
                       <span className="item-name">{item.name}</span>
                       <span className="item-meta">
@@ -2290,7 +2281,7 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
           {!kb ? (
             <div className="card">
               <EmptyState
-                icon="▤"
+                icon="database"
                 title="还没有知识库"
                 text="创建一个知识库，上传文档后即可基于资料提问。"
                 action={
@@ -2348,7 +2339,7 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                       aria-expanded={actionsOpen}
                       onClick={() => setActionsOpen((open) => !open)}
                     >
-                      更多 ▾
+                      更多 <Icon name="chevron-down" size={14} />
                     </button>
                     {actionsOpen ? (
                       <div className="more-menu" role="menu">
@@ -2472,7 +2463,9 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                     }}
                     {...dropzoneHandlers}
                   >
-                    <div className="dz-icon">⇪</div>
+                    <div className="dz-icon">
+                      <Icon name="upload" size={22} />
+                    </div>
                     <div className="dz-copy">
                       <div className="dz-title">
                         {rebuilding
@@ -2783,21 +2776,13 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                         <tbody>
                           {!docs.length ? (
                             <tr>
-                              <td
-                                colSpan={batchMode ? 7 : 6}
-                                className="muted"
-                                style={{ padding: 22, textAlign: 'center' }}
-                              >
+                              <td colSpan={batchMode ? 7 : 6} className="muted table-empty">
                                 {docsLoading ? '加载中…' : '还没有文档，先上传一个试试'}
                               </td>
                             </tr>
                           ) : !filteredDocs.length ? (
                             <tr>
-                              <td
-                                colSpan={batchMode ? 7 : 6}
-                                className="muted"
-                                style={{ padding: 22, textAlign: 'center' }}
-                              >
+                              <td colSpan={batchMode ? 7 : 6} className="muted table-empty">
                                 没有匹配的文档 ·{' '}
                                 <button
                                   type="button"
@@ -2838,7 +2823,7 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                                   <td>
                                     <div className="doc-name">
                                       <span className="file-ext">{ext}</span>
-                                      <div style={{ minWidth: 0 }}>
+                                      <div className="min-w-0">
                                         <div className="name">{doc.name}</div>
                                         {summary || doc.status === 'ready' ? (
                                           <div className="doc-quality">
@@ -2908,7 +2893,7 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                                       title="更多操作"
                                       onClick={(event) => openDocMenu(event, doc)}
                                     >
-                                      ⋯
+                                      <Icon name="more" size={16} />
                                     </button>
                                   </td>
                                 </tr>

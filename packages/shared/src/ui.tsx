@@ -11,6 +11,7 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import { setApiKey } from './api';
+import { Icon, type IconName } from './icons';
 
 /* ------------------------------------------------------------------ toasts */
 type ToastTone = '' | 'ok' | 'err' | 'warn';
@@ -174,7 +175,7 @@ export function Modal({
             aria-label="关闭"
             disabled={busy}
           >
-            ×
+            <Icon name="x" size={16} />
           </button>
         </div>
         <div className="modal-body">{children}</div>
@@ -317,7 +318,7 @@ export function Select({
           >
             <span className="select-option-label">{option.label}</span>
             <span className="select-check" aria-hidden="true">
-              ✓
+              <Icon name="check" size={14} />
             </span>
           </div>
         ))}
@@ -405,19 +406,21 @@ export function StatusPill({ status }: { status: string }) {
 }
 
 export function EmptyState({
-  icon = '✦',
+  icon = 'sparkle',
   title,
   text,
   action,
 }: {
-  icon?: string;
+  icon?: IconName;
   title: string;
   text: string;
   action?: ReactNode;
 }) {
   return (
     <div className="empty">
-      <div className="empty-icon">{icon}</div>
+      <div className="empty-icon">
+        <Icon name={icon} size={24} />
+      </div>
       <h2>{title}</h2>
       <p>{text}</p>
       {action}
@@ -472,7 +475,9 @@ export function ApiKeyGate({
   return (
     <div className="card auth-gate">
       <div className="empty">
-        <div className="empty-icon">✦</div>
+        <div className="empty-icon">
+          <Icon name="sparkle" size={24} />
+        </div>
         <h2>需要 API Key</h2>
         <p>
           请输入桌面端启动页显示的 API Key。局域网访问时可在桌面端复制；本机浏览器通常会自动获取。

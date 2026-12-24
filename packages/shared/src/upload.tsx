@@ -185,7 +185,7 @@ export function UploadStatusPanel({
         ) : null}
       </div>
       {state.authRequired ? (
-        <div className="err-text" style={{ marginTop: 6, fontSize: 12.5 }}>
+        <div className="err-text upload-auth-error">
           API Key 无效或已失效，请重新输入后再上传。
         </div>
       ) : null}

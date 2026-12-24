@@ -8,7 +8,7 @@
   flex-wrap: wrap;
   gap: 4px 10px;
   margin-top: 4px;
-  font-size: 11.5px;
+  font-size: var(--fs-sm);
   color: var(--faint);
 }
 
@@ -97,7 +97,7 @@
 
 .dataset-item-name {
   max-width: 100%;
-  font-size: 12.5px;
+  font-size: var(--fs-body);
   font-weight: 540;
   white-space: nowrap;
   overflow: hidden;
@@ -109,7 +109,7 @@
 }
 
 .dataset-item-meta {
-  font-size: 11.5px;
+  font-size: var(--fs-sm);
   color: var(--faint);
 }
 
@@ -147,7 +147,7 @@
 
 .case-count {
   margin-left: auto;
-  font-size: 12px;
+  font-size: var(--fs-note);
 }
 
 .dataset-detail-head {
@@ -168,7 +168,7 @@
 .dataset-detail-head p {
   margin-top: 3px;
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: var(--fs-body);
 }
 
 .dataset-empty {
@@ -180,7 +180,7 @@
   border: 1px dashed var(--border-strong);
   border-radius: 10px;
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--fs-md);
 }
 
 @media (max-width: 720px) {
@@ -209,7 +209,7 @@
   align-items: center;
   gap: 8px;
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: var(--fs-body);
 }
 
 .eval-context .select-trigger {
@@ -274,13 +274,13 @@
 
 .eval-side .run-title {
   display: block;
-  font-size: 12.5px;
+  font-size: var(--fs-body);
   line-height: 1.4;
 }
 
 .eval-side .run-score {
   margin-right: auto;
-  font-size: 11.5px;
+  font-size: var(--fs-sm);
 }
 
 .section-subhead {
@@ -289,7 +289,7 @@
   justify-content: space-between;
   gap: 8px;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--fs-note);
   font-weight: 600;
   letter-spacing: 0.03em;
 }
@@ -320,7 +320,7 @@
 
 .run-progress-meta {
   margin-top: 8px;
-  font-size: 12.5px;
+  font-size: var(--fs-body);
 }
 
 .run-poll-error {
@@ -382,7 +382,7 @@
   padding: 14px;
   border: 1px dashed var(--border-strong);
   border-radius: 10px;
-  font-size: 12.5px;
+  font-size: var(--fs-body);
 }
 
 /* Run compare */
@@ -433,7 +433,7 @@
   height: 18px;
   border: 1px solid var(--border-strong);
   border-radius: 5px;
-  font-size: 12px;
+  font-size: var(--fs-note);
   color: var(--accent-text);
 }
 
@@ -452,7 +452,7 @@
   border-radius: 10px;
   background: var(--accent-soft);
   color: var(--accent-text);
-  font-size: 13px;
+  font-size: var(--fs-md);
 }
 
 .compare-heads {
@@ -474,7 +474,7 @@
   flex-direction: column;
   gap: 2px;
   min-width: 0;
-  font-size: 12.5px;
+  font-size: var(--fs-body);
   overflow-wrap: anywhere;
 }
 
@@ -492,7 +492,7 @@
   border-radius: 6px;
   background: var(--accent-soft);
   color: var(--accent-text);
-  font-size: 12px;
+  font-size: var(--fs-note);
   font-weight: 600;
 }
 
@@ -500,7 +500,7 @@
   width: 18px;
   height: 18px;
   margin-right: 6px;
-  font-size: 11px;
+  font-size: var(--fs-xs);
 }
 
 .compare-delta {
@@ -534,7 +534,7 @@
 }
 
 .compare-case-q {
-  font-size: 13px;
+  font-size: var(--fs-md);
   font-weight: 540;
 }
 
@@ -544,7 +544,7 @@
   align-items: center;
   gap: 6px 12px;
   margin-top: 6px;
-  font-size: 12px;
+  font-size: var(--fs-note);
 }
 
 .compare-side {
@@ -618,7 +618,7 @@
   border-radius: 999px;
   background: var(--accent-soft);
   color: var(--accent-text);
-  font-size: 11.5px;
+  font-size: var(--fs-sm);
 }
 
 .selected-chunk-chip > span {
@@ -670,12 +670,12 @@
 }
 
 .chunk-option-meta {
-  font-size: 11.5px;
+  font-size: var(--fs-sm);
   color: var(--faint);
 }
 
 .chunk-option-text {
-  font-size: 12.5px;
+  font-size: var(--fs-body);
   line-height: 1.45;
   color: var(--muted);
   white-space: normal;
@@ -711,7 +711,7 @@
   align-items: center;
   gap: 4px 6px;
   margin-top: 4px;
-  font-size: 11.5px;
+  font-size: var(--fs-sm);
 }
 
 .card .run-meta-display {
@@ -720,7 +720,7 @@
 
 .run-meta-display .pill {
   padding: 1px 7px;
-  font-size: 11px;
+  font-size: var(--fs-xs);
 }
 
 .run-note-display {
@@ -743,7 +743,7 @@
 .export-menu .select-trigger {
   height: 28px;
   min-width: 96px;
-  font-size: 12.5px;
+  font-size: var(--fs-body);
 }
 
 /* ------------------------------------------------------- per-case results */
@@ -753,7 +753,7 @@
   flex-wrap: wrap;
   gap: 8px 12px;
   margin-bottom: 10px;
-  font-size: 12.5px;
+  font-size: var(--fs-body);
 }
 
 .result-toolbar-actions {
@@ -771,10 +771,14 @@
 
 .case-hit .markdown {
   margin-top: 4px;
-  font-size: 12.5px;
+  font-size: var(--fs-body);
   line-height: 1.65;
 }
 
 .case-hit .markdown p {
   margin-bottom: 6px;
+}
+
+.case-question-cell {
+  max-width: 520px;
 }

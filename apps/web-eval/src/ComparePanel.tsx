@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import type { AnswerRun, EvalRun } from '@shared/types';
 import { Modal, StatusPill, fmtNum, fmtPct, fmtTime } from '@shared/ui';
+import { Icon } from '@shared/icons';
 
 export type CompareItem = {
   id: string;
@@ -47,7 +48,7 @@ export function ComparePickerModal({
       busy={busy}
       footer={
         <>
-          <span className="faint" style={{ marginRight: 'auto', fontSize: 12 }}>
+          <span className="faint modal-foot-info">
             已选 {selected.length} / 2
           </span>
           <button type="button" className="btn" disabled={busy} onClick={onClose}>
@@ -64,11 +65,11 @@ export function ComparePickerModal({
         </>
       }
     >
-      <p className="faint" style={{ fontSize: 12.5 }}>
+      <p className="faint fs-body">
         {hint}
       </p>
       {selectable.length < 2 ? (
-        <p className="faint" style={{ fontSize: 12.5 }}>
+        <p className="faint fs-body">
           至少需要两次已完成的评测才能对比；未完成的评测不会出现在可选列表中。
         </p>
       ) : null}
@@ -87,7 +88,7 @@ export function ComparePickerModal({
               onClick={() => toggle(item.id)}
             >
               <span className={`compare-check ${active ? 'on' : ''}`} aria-hidden="true">
-                {active ? '✓' : ''}
+                {active ? <Icon name="check" size={12} /> : null}
               </span>
               <span className="run-main">
                 <span className="run-title">{item.title}</span>
@@ -115,7 +116,7 @@ export function CompareBanner({
   return (
     <div className="compare-banner">
       <span>{text}</span>
-      <span className="row" style={{ gap: 10, flexWrap: 'wrap' }}>
+      <span className="row row-loose">
         {children}
         <button type="button" className="link-btn" onClick={onExit}>
           退出对比

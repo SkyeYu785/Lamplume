@@ -41,6 +41,7 @@ import {
   useConfirm,
   useToast,
 } from '@shared/ui';
+import { Icon } from '@shared/icons';
 
 type EvalTab = 'overview' | 'docs' | 'datasets' | 'retrieval' | 'answer';
 
@@ -347,7 +348,7 @@ function ProjectFormModal({
           autoFocus
         />
       </div>
-      <div className="field" style={{ marginBottom: 0 }}>
+      <div className="field mb-0">
         <label htmlFor="project-desc">描述（可选）</label>
         <input
           id="project-desc"
@@ -358,7 +359,7 @@ function ProjectFormModal({
           onChange={(event) => setDescription(event.target.value)}
         />
       </div>
-      <p className="faint" style={{ fontSize: 12, marginTop: 12 }}>
+      <p className="faint fs-note mt-3">
         每个评测项目对应一个知识库；创建后直接在项目内上传文档，解析完成会自动根据分块生成评测集。
       </p>
     </Modal>
@@ -432,7 +433,7 @@ function DatasetFormModal({
           autoFocus
         />
       </div>
-      <div className="field" style={{ marginBottom: 0 }}>
+      <div className="field mb-0">
         <label htmlFor="ds-desc">描述（可选）</label>
         <input
           id="ds-desc"
@@ -443,7 +444,7 @@ function DatasetFormModal({
           onChange={(event) => setDescription(event.target.value)}
         />
       </div>
-      <p className="faint" style={{ fontSize: 12, marginTop: 12 }}>
+      <p className="faint fs-note mt-3">
         关联项目：{kb.name}
       </p>
     </Modal>
@@ -652,7 +653,7 @@ function CaseFormModal({
           autoFocus
         />
       </div>
-      <label className="check-inline" style={{ marginBottom: 12 }}>
+      <label className="check-inline mb-3">
         <input
           type="checkbox"
           checked={expectNoAnswer}
@@ -684,7 +685,7 @@ function CaseFormModal({
       <div className="field">
         <label>参考文档（可选，可多选）</label>
         {docsLoading ? (
-          <p className="faint" style={{ fontSize: 12.5 }}>
+          <p className="faint fs-body">
             加载文档…
           </p>
         ) : docs.length ? (
@@ -701,15 +702,15 @@ function CaseFormModal({
             ))}
           </div>
         ) : (
-          <p className="faint" style={{ fontSize: 12.5 }}>
+          <p className="faint fs-body">
             该知识库还没有已就绪的文档
           </p>
         )}
       </div>
-      <div className="field" style={{ marginBottom: 0 }}>
-        <div className="row" style={{ justifyContent: 'space-between' }}>
+      <div className="field mb-0">
+        <div className="row row-between">
           <label htmlFor="case-chunk-search">参考分块（可选，直接勾选）</label>
-          <span className="faint" style={{ fontSize: 12 }}>
+          <span className="faint fs-note">
             已选 {selectedChunkIds.length} 个
           </span>
         </div>
@@ -725,7 +726,7 @@ function CaseFormModal({
                     aria-label="移除分块"
                     onClick={() => toggleChunk(id)}
                   >
-                    ×
+                    <Icon name="x" size={13} />
                   </button>
                 </span>
               );
@@ -740,7 +741,7 @@ function CaseFormModal({
           placeholder="搜索分块内容或文档名"
         />
         {chunksLoading ? (
-          <p className="faint" style={{ fontSize: 12.5 }}>
+          <p className="faint fs-body">
             加载分块…
           </p>
         ) : chunks.length ? (
@@ -765,17 +766,17 @@ function CaseFormModal({
             ))}
           </div>
         ) : (
-          <p className="faint" style={{ fontSize: 12.5 }}>
+          <p className="faint fs-body">
             {chunkQuery.trim() ? '没有匹配的分块' : '该知识库还没有可用分块'}
           </p>
         )}
         {chunkTotal > chunks.length ? (
-          <p className="faint" style={{ fontSize: 11.5 }}>
+          <p className="faint fs-sm">
             仅显示前 {chunks.length} / {chunkTotal} 个分块，可输入关键词缩小范围。
           </p>
         ) : null}
       </div>
-      <p className="faint" style={{ fontSize: 12, marginTop: 12 }}>
+      <p className="faint fs-note mt-3">
         普通用例至少填写关键词 / 参考分块 / 参考文档之一；勾选「无答案」时不需要标注。
       </p>
     </Modal>
@@ -1053,7 +1054,7 @@ function RunMetaModal({
           autoFocus
         />
       </div>
-      <div className="field" style={{ marginBottom: 0 }}>
+      <div className="field mb-0">
         <label htmlFor="run-note">备注（可选）</label>
         <textarea
           id="run-note"
@@ -1172,7 +1173,7 @@ function RunDetail({
   if (!run) {
     return (
       <div className="card section">
-        <p className="faint" style={{ fontSize: 12.5 }}>
+        <p className="faint fs-body">
           运行一次评测，或在左侧选择历史记录查看详情。
         </p>
       </div>
@@ -1199,7 +1200,7 @@ function RunDetail({
             <StatusPill status="cancelled" />
             <span className="muted">评测已取消</span>
           </div>
-          <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+          <div className="row">
             <ExportMenu
               endpoints={[
                 {
@@ -1218,7 +1219,7 @@ function RunDetail({
           </div>
         </div>
         <RunMetaDisplay run={run} />
-        <p className="faint" style={{ marginTop: 8, fontSize: 12.5 }}>
+        <p className="faint mt-2 fs-body">
           已处理 {run.done_count ?? 0} / {run.total_count || run.case_count || 0} 条用例，未生成完整指标。
         </p>
       </div>
@@ -1232,7 +1233,7 @@ function RunDetail({
             <StatusPill status="failed" />
             <span className="muted">评测失败</span>
           </div>
-          <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+          <div className="row">
             <ExportMenu
               endpoints={[
                 {
@@ -1251,7 +1252,7 @@ function RunDetail({
           </div>
         </div>
         <RunMetaDisplay run={run} />
-        <p className="err-text" style={{ marginTop: 8, fontSize: 12.5 }}>
+        <p className="err-text mt-2 fs-body">
           {run.error || '未知错误'}
         </p>
       </div>
@@ -1290,7 +1291,7 @@ function RunDetail({
       <div className="card section">
         <div className="section-head">
           <h3>评测结果</h3>
-          <div className="row" style={{ gap: 10, flexWrap: 'wrap' }}>
+          <div className="row row-loose">
             <span className="muted">
               {run.config?.mode ?? 'hybrid'} · Top {k} · {metrics.cases ?? 0} 条有效用例{labelNote}
             </span>
@@ -1422,7 +1423,7 @@ function RunDetail({
             </span>
           </div>
         ) : null}
-        <div className="search-body" style={{ marginTop: 0, gap: 8 }}>
+        <div className="search-body compact">
           {results.length ? (
             visibleResults.length ? (
               visibleResults.map((item, index) => {
@@ -1491,7 +1492,7 @@ function AnswerRunDetail({
   if (!run) {
     return (
       <div className="card section">
-        <p className="faint" style={{ fontSize: 12.5 }}>
+        <p className="faint fs-body">
           运行一次答案评测，或在左侧选择历史记录查看详情。
         </p>
       </div>
@@ -1519,7 +1520,7 @@ function AnswerRunDetail({
             <StatusPill status="cancelled" />
             <span className="muted">答案评测已取消</span>
           </div>
-          <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+          <div className="row">
             <ExportMenu
               endpoints={[
                 {
@@ -1538,7 +1539,7 @@ function AnswerRunDetail({
           </div>
         </div>
         <RunMetaDisplay run={run} />
-        <p className="faint" style={{ marginTop: 8, fontSize: 12.5 }}>
+        <p className="faint mt-2 fs-body">
           已处理 {run.done_count ?? 0} / {run.total_count || run.config?.limit || 0} 条用例，未生成完整指标。
         </p>
       </div>
@@ -1552,7 +1553,7 @@ function AnswerRunDetail({
             <StatusPill status="failed" />
             <span className="muted">答案评测失败</span>
           </div>
-          <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+          <div className="row">
             <ExportMenu
               endpoints={[
                 {
@@ -1571,7 +1572,7 @@ function AnswerRunDetail({
           </div>
         </div>
         <RunMetaDisplay run={run} />
-        <p className="err-text" style={{ marginTop: 8, fontSize: 12.5 }}>
+        <p className="err-text mt-2 fs-body">
           {run.error || '未知错误'}
         </p>
       </div>
@@ -1618,7 +1619,7 @@ function AnswerRunDetail({
       <div className="card section">
         <div className="section-head">
           <h3>答案评测结果</h3>
-          <div className="row" style={{ gap: 10, flexWrap: 'wrap' }}>
+          <div className="row row-loose">
             <span className="muted">{scope}</span>
             <ExportMenu
               endpoints={[
@@ -1741,7 +1742,7 @@ function AnswerRunDetail({
             </span>
           </div>
         ) : null}
-        <div className="search-body" style={{ marginTop: 0, gap: 8 }}>
+        <div className="search-body compact">
           {visibleAnswerItems.map(({ item, key }) => {
             const correct = Number(item.correct) >= 1;
             const faithful = Number(item.faithful) >= 1;
@@ -2444,7 +2445,7 @@ export default function EvalPage({ config, health }: { config: Config; health: H
   const datasetRequired = (
     <div className="card">
       <EmptyState
-        icon="◎"
+        icon="target"
         title="还没有可用的评测集"
         text="先在「评测集」中创建或等待文档自动生成评测集，再回到这里运行评测。"
         action={
@@ -2459,7 +2460,7 @@ export default function EvalPage({ config, health }: { config: Config; health: H
   if (loading) {
     return (
       <div className="card">
-        <EmptyState icon="◎" title="加载中…" text="正在读取评测项目" />
+        <EmptyState icon="target" title="加载中…" text="正在读取评测项目" />
       </div>
     );
   }
@@ -2467,7 +2468,7 @@ export default function EvalPage({ config, health }: { config: Config; health: H
   if (loadError) {
     return (
       <div className="card">
-        <EmptyState icon="!" title="无法加载评测数据" text={loadError} />
+        <EmptyState icon="alert" title="无法加载评测数据" text={loadError} />
       </div>
     );
   }
@@ -2482,14 +2483,15 @@ export default function EvalPage({ config, health }: { config: Config; health: H
               type="button"
               className="icon-btn"
               title="新建评测项目"
+              aria-label="新建评测项目"
               onClick={() => setProjectModal(true)}
             >
-              +
+              <Icon name="plus" size={16} />
             </button>
           </div>
           <ul className="item-list">
             {!kbs.length ? (
-              <li style={{ padding: '18px 12px' }} className="faint">
+              <li className="faint list-empty">
                 还没有评测项目
               </li>
             ) : (
@@ -2502,7 +2504,9 @@ export default function EvalPage({ config, health }: { config: Config; health: H
                       if (item.id !== kbId) setKbId(item.id);
                     }}
                   >
-                    <span className="item-icon">◎</span>
+                    <span className="item-icon">
+                      <Icon name="target" size={15} />
+                    </span>
                     <span className="item-main">
                       <span className="item-name">{item.name}</span>
                       <span className="item-meta">
@@ -2523,7 +2527,7 @@ export default function EvalPage({ config, health }: { config: Config; health: H
           {!kb ? (
             <div className="card">
               <EmptyState
-                icon="◎"
+                icon="target"
                 title="还没有评测项目"
                 text="评测项目对应一个知识库：上传文档后自动解析、分片、向量入库，并根据分块生成评测集。"
                 action={
@@ -2756,8 +2760,7 @@ export default function EvalPage({ config, health }: { config: Config; health: H
                                   <tr>
                                     <td
                                       colSpan={3}
-                                      className="muted"
-                                      style={{ padding: 22, textAlign: 'center' }}
+                                      className="muted table-empty"
                                     >
                                       加载中…
                                     </td>
@@ -2766,8 +2769,7 @@ export default function EvalPage({ config, health }: { config: Config; health: H
                                   <tr>
                                     <td
                                       colSpan={3}
-                                      className="muted"
-                                      style={{ padding: 22, textAlign: 'center' }}
+                                      className="muted table-empty"
                                     >
                                       还没有用例。一条好的用例 = 一个真实问题 + 答案所在的文档或关键词。
                                     </td>
@@ -2776,14 +2778,12 @@ export default function EvalPage({ config, health }: { config: Config; health: H
                                   <tr>
                                     <td
                                       colSpan={3}
-                                      className="muted"
-                                      style={{ padding: 22, textAlign: 'center' }}
+                                      className="muted table-empty"
                                     >
                                       没有匹配的用例。
                                       <button
                                         type="button"
-                                        className="link-btn"
-                                        style={{ marginLeft: 8 }}
+                                        className="link-btn ml-2"
                                         onClick={() => {
                                           setCaseQuery('');
                                           setCaseFilter('all');
@@ -2798,7 +2798,7 @@ export default function EvalPage({ config, health }: { config: Config; health: H
                                     const hasChunks = (item.reference_chunk_ids || []).length > 0;
                                     return (
                                       <tr key={item.id}>
-                                        <td style={{ maxWidth: 520 }}>
+                                        <td className="case-question-cell">
                                           {item.question}
                                           {item.expected_answer ? (
                                             <div className="doc-quality" title="参考答案">
@@ -2807,7 +2807,7 @@ export default function EvalPage({ config, health }: { config: Config; health: H
                                           ) : null}
                                         </td>
                                         <td>
-                                          <div className="row" style={{ gap: 6 }}>
+                                          <div className="row row-tight">
                                             {item.expect_no_answer ? (
                                               <span className="pill warn">无答案</span>
                                             ) : null}
@@ -2836,8 +2836,7 @@ export default function EvalPage({ config, health }: { config: Config; health: H
                                         </td>
                                         <td className="row-actions">
                                           <div
-                                            className="row"
-                                            style={{ gap: 10, justifyContent: 'flex-end' }}
+                                            className="row row-loose row-end"
                                           >
                                             <button
                                               type="button"
@@ -2897,7 +2896,7 @@ export default function EvalPage({ config, health }: { config: Config; health: H
                         />
                         <div className="run-actions">
                           {!cases.length ? (
-                            <span className="faint" style={{ fontSize: 12 }}>
+                            <span className="faint fs-note">
                               先添加至少一条用例
                             </span>
                           ) : null}
@@ -2913,7 +2912,7 @@ export default function EvalPage({ config, health }: { config: Config; health: H
                       <div className="divider" />
                       <div className="section-subhead">
                         <span>历史记录</span>
-                        <span className="row" style={{ gap: 8 }}>
+                        <span className="row">
                           <span className="faint">
                             {visibleRuns.length === runs.length
                               ? `${runs.length} 次`
@@ -2948,16 +2947,15 @@ export default function EvalPage({ config, health }: { config: Config; health: H
                       </div>
                       <div className="run-list">
                         {!runs.length ? (
-                          <p className="faint" style={{ fontSize: 12.5 }}>
+                          <p className="faint fs-body">
                             还没有评测记录
                           </p>
                         ) : !visibleRuns.length ? (
-                          <p className="faint" style={{ fontSize: 12.5 }}>
+                          <p className="faint fs-body">
                             没有匹配的记录。
                             <button
                               type="button"
-                              className="link-btn"
-                              style={{ marginLeft: 8 }}
+                              className="link-btn ml-2"
                               onClick={() => {
                                 setRunQuery('');
                                 setRunStatus('all');
@@ -3077,11 +3075,11 @@ export default function EvalPage({ config, health }: { config: Config; health: H
                         />
                         <div className="run-actions">
                           {!config.answer ? (
-                            <span className="faint" style={{ fontSize: 12 }}>
+                            <span className="faint fs-note">
                               未配置 LLM
                             </span>
                           ) : !cases.length ? (
-                            <span className="faint" style={{ fontSize: 12 }}>
+                            <span className="faint fs-note">
                               先添加至少一条用例
                             </span>
                           ) : null}
@@ -3097,7 +3095,7 @@ export default function EvalPage({ config, health }: { config: Config; health: H
                       <div className="divider" />
                       <div className="section-subhead">
                         <span>历史记录</span>
-                        <span className="row" style={{ gap: 8 }}>
+                        <span className="row">
                           <span className="faint">
                             {visibleAnswerRuns.length === answerRuns.length
                               ? `${answerRuns.length} 次`
@@ -3132,16 +3130,15 @@ export default function EvalPage({ config, health }: { config: Config; health: H
                       </div>
                       <div className="run-list">
                         {!answerRuns.length ? (
-                          <p className="faint" style={{ fontSize: 12.5 }}>
+                          <p className="faint fs-body">
                             还没有答案评测记录
                           </p>
                         ) : !visibleAnswerRuns.length ? (
-                          <p className="faint" style={{ fontSize: 12.5 }}>
+                          <p className="faint fs-body">
                             没有匹配的记录。
                             <button
                               type="button"
-                              className="link-btn"
-                              style={{ marginLeft: 8 }}
+                              className="link-btn ml-2"
                               onClick={() => {
                                 setAnswerRunQuery('');
                                 setAnswerRunStatus('all');

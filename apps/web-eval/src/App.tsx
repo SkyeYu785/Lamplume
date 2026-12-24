@@ -65,17 +65,17 @@ function ConsoleApp() {
         </div>
       </header>
 
-      <main id="view" className="view eval-view" aria-live="polite">
+      <main id="view" className="view eval-view">
         {authRequired ? (
           <ApiKeyGate onSubmitted={() => void load()} error={error} />
         ) : loading && !config ? (
           <div className="card">
-            <EmptyState icon="✦" title="加载中…" text="正在连接本地灯翎服务" />
+            <EmptyState icon="sparkle" title="加载中…" text="正在连接本地灯翎服务" />
           </div>
         ) : error && !config ? (
           <div className="card">
             <EmptyState
-              icon="!"
+              icon="alert"
               title="无法连接灯翎服务"
               text={error}
               action={
@@ -89,7 +89,7 @@ function ConsoleApp() {
           !config.web.eval_console ? (
             <div className="card">
               <EmptyState
-                icon="✦"
+                icon="sparkle"
                 title="页面不可用"
                 text="评测中心未启用或未构建，可在桌面端配置页重新开启后重启服务。"
               />

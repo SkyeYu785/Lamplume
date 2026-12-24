@@ -2,6 +2,8 @@ import { ReactNode, useEffect, useId, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
+import { Icon, type IconName } from '@shared/icons';
+import { ThemeToggle } from '@shared/theme';
 import { ConfirmDialog, InfoTip, Modal, useToast } from './ui';
 
 type AppConfig = {
@@ -314,17 +316,7 @@ function Field({
         disabled={disabled}
         onClick={() => setRevealed((current) => !current)}
       >
-        {revealed ? (
-          <svg width="14" height="14" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-            <path d="M3 3l14 14M8.2 8.3a2.4 2.4 0 0 0 3.4 3.4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-            <path d="M6.3 5.6C4.9 6.6 3.9 8 3.4 10c1.1 3 3.6 5 6.6 5 1.3 0 2.5-.4 3.5-1M9.2 5.1c.3 0 .5-.1.8-.1 3 0 5.5 2 6.6 5-.3.9-.8 1.7-1.4 2.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
-        ) : (
-          <svg width="14" height="14" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-            <path d="M3.4 10c1.1-3 3.6-5 6.6-5s5.5 2 6.6 5c-1.1 3-3.6 5-6.6 5s-5.5-2-6.6-5Z" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" />
-            <circle cx="10" cy="10" r="2.2" stroke="currentColor" strokeWidth="1.5" />
-          </svg>
-        )}
+        <Icon name={revealed ? 'eye-off' : 'eye'} size={14} />
       </button>
     </div>
   ) : (
@@ -385,13 +377,9 @@ function TestButton({
       onClick={() => onTest(kind)}
     >
       {busy ? (
-        <svg className="spin" width="14" height="14" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-          <path d="M10 3a7 7 0 1 0 7 7" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
-        </svg>
+        <Icon name="spinner" size={14} className="spin" />
       ) : (
-        <svg width="14" height="14" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-          <path d="M11 2.5 4.5 11h4l-.5 6.5L14.5 9h-4l.5-6.5Z" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" />
-        </svg>
+        <Icon name="zap" size={14} />
       )}
       <span>{label}</span>
     </button>
@@ -476,14 +464,10 @@ function WindowControls({ platform, onClose }: { platform: 'mac' | 'other'; onCl
     return (
       <div className="win-controls mac">
         <button type="button" className="win-dot close" aria-label="关闭" onClick={close}>
-          <svg width="8" height="8" viewBox="0 0 8 8" aria-hidden="true">
-            <path d="M1.8 1.8l4.4 4.4M6.2 1.8l-4.4 4.4" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
-          </svg>
+          <Icon name="x" size={8} />
         </button>
         <button type="button" className="win-dot minimize" aria-label="最小化" onClick={minimize}>
-          <svg width="8" height="8" viewBox="0 0 8 8" aria-hidden="true">
-            <path d="M1.5 4h5" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
-          </svg>
+          <Icon name="minimize" size={8} />
         </button>
       </div>
     );
@@ -491,14 +475,10 @@ function WindowControls({ platform, onClose }: { platform: 'mac' | 'other'; onCl
   return (
     <div className="win-controls other">
       <button type="button" className="win-btn" aria-label="最小化" onClick={minimize}>
-        <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
-          <path d="M2 6h8" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
-        </svg>
+        <Icon name="minimize" size={12} />
       </button>
       <button type="button" className="win-btn close" aria-label="关闭" onClick={close}>
-        <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
-          <path d="M2.5 2.5l7 7M9.5 2.5l-7 7" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
-        </svg>
+        <Icon name="x" size={12} />
       </button>
     </div>
   );
@@ -514,47 +494,18 @@ function Titlebar({ isMac, onClose }: { isMac: boolean; onClose: () => void }) {
         <span className="sep" data-tauri-drag-region />
         <span className="sub" data-tauri-drag-region>本地 RAG 引擎</span>
       </div>
-      {!isMac && (
-        <div className="titlebar-right">
-          <WindowControls platform="other" onClose={onClose} />
-        </div>
-      )}
+      <div className="titlebar-right">
+        <ThemeToggle />
+        {!isMac && <WindowControls platform="other" onClose={onClose} />}
+      </div>
     </header>
   );
 }
 
-const NAV_ITEMS: { id: Page; label: string; icon: ReactNode }[] = [
-  {
-    id: 'launch',
-    label: '启动',
-    icon: (
-      <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
-        <path d="M7.5 4.8v10.4l8-5.2-8-5.2Z" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" />
-      </svg>
-    ),
-  },
-  {
-    id: 'config',
-    label: '配置',
-    icon: (
-      <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
-        <path d="M3.5 6h13M3.5 10h13M3.5 14h13" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-        <circle cx="7" cy="6" r="1.8" fill="currentColor" />
-        <circle cx="13" cy="10" r="1.8" fill="currentColor" />
-        <circle cx="8.5" cy="14" r="1.8" fill="currentColor" />
-      </svg>
-    ),
-  },
-  {
-    id: 'logs',
-    label: '服务日志',
-    icon: (
-      <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
-        <rect x="3" y="4" width="14" height="12" rx="2.5" stroke="currentColor" strokeWidth="1.5" />
-        <path d="M6.5 8.5 8.5 10l-2 1.5M10.5 11.5h3" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-      </svg>
-    ),
-  },
+const NAV_ITEMS: { id: Page; label: string; icon: IconName }[] = [
+  { id: 'launch', label: '启动', icon: 'play' },
+  { id: 'config', label: '配置', icon: 'sliders' },
+  { id: 'logs', label: '服务日志', icon: 'terminal' },
 ];
 
 function App() {
@@ -1324,7 +1275,7 @@ function App() {
               aria-current={page === item.id ? 'page' : undefined}
               onClick={() => setPage(item.id)}
             >
-              {item.icon}
+              <Icon name={item.icon} size={15} />
               <span>{item.label}</span>
             </button>
           ))}
@@ -1382,12 +1333,7 @@ function App() {
                     aria-label="去配置"
                     onClick={() => setPage('config')}
                   >
-                    <svg width="15" height="15" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                      <path d="M3.5 6h13M3.5 10h13M3.5 14h13" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-                      <circle cx="7.5" cy="6" r="1.8" fill="currentColor" />
-                      <circle cx="12.5" cy="10" r="1.8" fill="currentColor" />
-                      <circle cx="8.5" cy="14" r="1.8" fill="currentColor" />
-                    </svg>
+                    <Icon name="sliders" size={15} />
                   </button>
                 )}
               </div>
@@ -1429,9 +1375,7 @@ function App() {
                       type="button"
                       onClick={() => start()}
                     >
-                      <svg width="12" height="12" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                        <path d="M6.5 4.6v10.8l8.4-5.4-8.4-5.4Z" fill="currentColor" />
-                      </svg>
+                      <Icon name="play" size={12} />
                       启动服务
                     </button>
                   )}
@@ -1442,10 +1386,7 @@ function App() {
                         type="button"
                         onClick={() => setRestartPrompt(true)}
                       >
-                        <svg width="12" height="12" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                          <path d="M16 10a6 6 0 1 1-1.8-4.3" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
-                          <path d="M16 4.5V8h-3.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
-                        </svg>
+                        <Icon name="refresh" size={12} />
                         重启服务
                       </button>
                       <button
@@ -1453,9 +1394,7 @@ function App() {
                         type="button"
                         onClick={() => setStopPrompt(true)}
                       >
-                        <svg width="12" height="12" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                          <rect x="4.5" y="4.5" width="11" height="11" rx="2.2" fill="currentColor" />
-                        </svg>
+                        <Icon name="stop" size={12} />
                         停止服务
                       </button>
                     </>
@@ -1467,9 +1406,7 @@ function App() {
                       disabled={!cancelArmed}
                       onClick={stop}
                     >
-                      <svg width="12" height="12" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                        <rect x="4.5" y="4.5" width="11" height="11" rx="2.2" fill="currentColor" />
-                      </svg>
+                      <Icon name="stop" size={12} />
                       {cancelArmed ? '取消启动' : '启动中…'}
                     </button>
                   )}
@@ -1479,9 +1416,7 @@ function App() {
                       type="button"
                       onClick={() => start()}
                     >
-                      <svg width="12" height="12" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                        <path d="M6.5 4.6v10.8l8.4-5.4-8.4-5.4Z" fill="currentColor" />
-                      </svg>
+                      <Icon name="play" size={12} />
                       重试启动
                     </button>
                   )}
@@ -1510,15 +1445,7 @@ function App() {
                       disabled={!status?.api_base}
                       onClick={copyApi}
                     >
-                      <svg width="14" height="14" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                        <rect x="7" y="7" width="9" height="10" rx="2" stroke="currentColor" strokeWidth="1.5" />
-                        <path
-                          d="M13 7V5.5A1.5 1.5 0 0 0 11.5 4h-6A1.5 1.5 0 0 0 4 5.5v8A1.5 1.5 0 0 0 5.5 15H7"
-                          stroke="currentColor"
-                          strokeWidth="1.5"
-                          strokeLinecap="round"
-                        />
-                      </svg>
+                      <Icon name="copy" size={14} />
                     </button>
                   </div>
 
@@ -1534,15 +1461,7 @@ function App() {
                         disabled={!lanActive || !status?.lan_base}
                         onClick={copyLan}
                       >
-                        <svg width="14" height="14" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                          <rect x="7" y="7" width="9" height="10" rx="2" stroke="currentColor" strokeWidth="1.5" />
-                          <path
-                            d="M13 7V5.5A1.5 1.5 0 0 0 11.5 4h-6A1.5 1.5 0 0 0 4 5.5v8A1.5 1.5 0 0 0 5.5 15H7"
-                            stroke="currentColor"
-                            strokeWidth="1.5"
-                            strokeLinecap="round"
-                          />
-                        </svg>
+                        <Icon name="copy" size={14} />
                       </button>
                     </div>
                   )}
@@ -1560,10 +1479,7 @@ function App() {
                       disabled={!canOpen}
                       onClick={() => open('kb')}
                     >
-                      <svg width="14" height="14" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                        <rect x="3" y="4.5" width="14" height="11" rx="2" stroke="currentColor" strokeWidth="1.5" />
-                        <path d="M3 8h14M6 6.5h.01M8 6.5h.01" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-                      </svg>
+                      <Icon name="window" size={14} />
                     </button>
                   </div>
 
@@ -1580,9 +1496,7 @@ function App() {
                       disabled={!canOpen}
                       onClick={() => open('eval')}
                     >
-                      <svg width="14" height="14" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                        <path d="M4 15.5V9.5M8 15.5V4.5M12 15.5V11.5M16 15.5V7.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
-                      </svg>
+                      <Icon name="bar-chart" size={14} />
                     </button>
                   </div>
 
@@ -1599,24 +1513,13 @@ function App() {
                       disabled={!canOpen}
                       onClick={() => open('docs')}
                     >
-                      <svg width="14" height="14" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                        <path d="M5 3.5h7.5L16 7v9.5H5Z" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" />
-                        <path d="M7.5 10h5M7.5 13h3.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-                      </svg>
+                      <Icon name="file-text" size={14} />
                     </button>
                   </div>
                 </div>
                 ) : (
                   <div className="endpoint-empty">
-                    <svg width="15" height="15" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                      <circle cx="10" cy="10" r="6.5" stroke="currentColor" strokeWidth="1.5" />
-                      <path
-                        d="M3.5 10h13M10 3.5c2 1.8 3 4 3 6.5s-1 4.7-3 6.5c-2-1.8-3-4-3-6.5s1-4.7 3-6.5Z"
-                        stroke="currentColor"
-                        strokeWidth="1.3"
-                        strokeLinejoin="round"
-                      />
-                    </svg>
+                    <Icon name="globe" size={15} />
                     <span>
                       {state === 'starting'
                         ? '服务启动中，就绪后将自动显示访问地址。'
@@ -1672,17 +1575,7 @@ function App() {
                           title={apiKeyRevealed ? '隐藏' : '显示'}
                           onClick={() => setApiKeyRevealed((current) => !current)}
                         >
-                          {apiKeyRevealed ? (
-                            <svg width="14" height="14" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                              <path d="M3 3l14 14M8.2 8.3a2.4 2.4 0 0 0 3.4 3.4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-                              <path d="M6.3 5.6C4.9 6.6 3.9 8 3.4 10c1.1 3 3.6 5 6.6 5 1.3 0 2.5-.4 3.5-1M9.2 5.1c.3 0 .5-.1.8-.1 3 0 5.5 2 6.6 5-.3.9-.8 1.7-1.4 2.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-                            </svg>
-                          ) : (
-                            <svg width="14" height="14" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                              <path d="M3.4 10c1.1-3 3.6-5 6.6-5s5.5 2 6.6 5c-1.1 3-3.6 5-6.6 5s-5.5-2-6.6-5Z" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" />
-                              <circle cx="10" cy="10" r="2.2" stroke="currentColor" strokeWidth="1.5" />
-                            </svg>
-                          )}
+                          <Icon name={apiKeyRevealed ? 'eye-off' : 'eye'} size={14} />
                         </button>
                       </div>
                       <button
@@ -1693,10 +1586,7 @@ function App() {
                         disabled={!apiKey || state === 'starting' || regenerating}
                         onClick={() => setRegenPrompt(true)}
                       >
-                        <svg width="14" height="14" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                          <path d="M16 10a6 6 0 1 1-1.8-4.3" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-                          <path d="M16 4.5V8h-3.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-                        </svg>
+                        <Icon name="refresh" size={14} />
                       </button>
                       <button
                         type="button"
@@ -1705,15 +1595,7 @@ function App() {
                         aria-label="复制 API Key"
                         onClick={copyApiKey}
                       >
-                        <svg width="14" height="14" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                          <rect x="7" y="7" width="9" height="10" rx="2" stroke="currentColor" strokeWidth="1.5" />
-                          <path
-                            d="M13 7V5.5A1.5 1.5 0 0 0 11.5 4h-6A1.5 1.5 0 0 0 4 5.5v8A1.5 1.5 0 0 0 5.5 15H7"
-                            stroke="currentColor"
-                            strokeWidth="1.5"
-                            strokeLinecap="round"
-                          />
-                        </svg>
+                        <Icon name="copy" size={14} />
                       </button>
                     </div>
                   </div>
@@ -1767,15 +1649,7 @@ function App() {
                         aria-label="选择目录"
                         onClick={chooseDataDir}
                       >
-                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                          <path
-                            d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"
-                            stroke="currentColor"
-                            strokeWidth="1.8"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                          />
-                        </svg>
+                        <Icon name="folder-open" size={15} />
                       </button>
                       {defaultDataDir && !samePath(config.data_dir, defaultDataDir) && (
                         <button
@@ -1785,22 +1659,7 @@ function App() {
                           aria-label="恢复默认目录"
                           onClick={() => setResetDirPrompt(true)}
                         >
-                          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                            <path
-                              d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"
-                              stroke="currentColor"
-                              strokeWidth="1.8"
-                              strokeLinecap="round"
-                              strokeLinejoin="round"
-                            />
-                            <path
-                              d="M3 3v5h5"
-                              stroke="currentColor"
-                              strokeWidth="1.8"
-                              strokeLinecap="round"
-                              strokeLinejoin="round"
-                            />
-                          </svg>
+                          <Icon name="reset" size={15} />
                         </button>
                       )}
                       <button
@@ -1810,15 +1669,7 @@ function App() {
                         aria-label="打开数据目录"
                         onClick={openDataDir}
                       >
-                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                          <path
-                            d="m6 14 1.45-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.55 6a2 2 0 0 1-1.94 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.93a2 2 0 0 1 1.66.9l.82 1.2a2 2 0 0 0 1.66.9H18a2 2 0 0 1 2 2v2"
-                            stroke="currentColor"
-                            strokeWidth="1.8"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                          />
-                        </svg>
+                        <Icon name="folder" size={15} />
                       </button>
                     </>
                   }
@@ -2050,10 +1901,7 @@ function App() {
               </div>
               <div className="logs-toolbar">
                 <div className="logs-search">
-                  <svg width="14" height="14" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                    <circle cx="9" cy="9" r="5.5" stroke="currentColor" strokeWidth="1.5" />
-                    <path d="m13.2 13.2 3.3 3.3" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-                  </svg>
+                  <Icon name="search" size={14} />
                   <input
                     type="text"
                     value={logQuery}
@@ -2069,7 +1917,7 @@ function App() {
                       aria-label="清空搜索"
                       onClick={() => setLogQuery('')}
                     >
-                      ×
+                      <Icon name="x" size={14} />
                     </button>
                   )}
                 </div>

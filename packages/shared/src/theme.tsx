@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { Icon, type IconName } from './icons';
 
 export type ThemePreference = 'system' | 'light' | 'dark';
 export type ResolvedTheme = 'light' | 'dark';
@@ -10,10 +11,10 @@ const META_COLORS: Record<ResolvedTheme, string> = {
   dark: '#10151C',
 };
 
-const OPTIONS: { value: ThemePreference; label: string; icon: string }[] = [
-  { value: 'system', label: '跟随系统', icon: '◐' },
-  { value: 'light', label: '浅色', icon: '☀' },
-  { value: 'dark', label: '深色', icon: '☾' },
+const OPTIONS: { value: ThemePreference; label: string; icon: IconName }[] = [
+  { value: 'system', label: '跟随系统', icon: 'contrast' },
+  { value: 'light', label: '浅色', icon: 'sun' },
+  { value: 'dark', label: '深色', icon: 'moon' },
 ];
 
 let currentPreference: ThemePreference | null = null;
@@ -138,7 +139,7 @@ export function ThemeToggle() {
         title={`外观：${current.label}`}
         onClick={() => setOpen((value) => !value)}
       >
-        <span aria-hidden="true">{current.icon}</span>
+        <Icon name={current.icon} size={15} />
       </button>
       {open ? (
         <div className="theme-menu" role="menu" aria-label="外观">
@@ -155,11 +156,11 @@ export function ThemeToggle() {
               }}
             >
               <span className="theme-option-icon" aria-hidden="true">
-                {option.icon}
+                <Icon name={option.icon} size={15} />
               </span>
               <span>{option.label}</span>
               <span className="theme-option-check" aria-hidden="true">
-                ✓
+                <Icon name="check" size={14} />
               </span>
             </button>
           ))}

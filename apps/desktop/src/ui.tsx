@@ -10,6 +10,7 @@ import {
   type ReactNode,
 } from 'react';
 import { createPortal } from 'react-dom';
+import { Icon } from '@shared/icons';
 
 /* ------------------------------------------------------------------ toasts */
 export type ToastKind = 'notice' | 'success' | 'error';
@@ -208,7 +209,7 @@ export function Modal({
             disabled={busy}
             onClick={onClose}
           >
-            ×
+            <Icon name="x" size={16} />
           </button>
         </div>
         <div className="modal-body">{children}</div>
@@ -225,11 +226,7 @@ export function InfoTip({ label, children }: { label: string; children: ReactNod
   return (
     <span className="tooltip-wrap">
       <button type="button" className="info-btn" aria-label={label} aria-describedby={id}>
-        <svg width="12" height="12" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-          <circle cx="10" cy="10" r="7.5" stroke="currentColor" strokeWidth="1.5" />
-          <path d="M10 9.2v4.3" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
-          <circle cx="10" cy="6.5" r="0.9" fill="currentColor" />
-        </svg>
+        <Icon name="info" size={12} />
       </button>
       <span className="tooltip-bubble" id={id} role="tooltip">
         {children}

@@ -12,6 +12,7 @@ import {
   useConfirm,
   useToast,
 } from '@shared/ui';
+import { Icon } from '@shared/icons';
 import {
   ParseDetailsModal,
   acceptFromHealth,
@@ -132,7 +133,7 @@ function ChunkPreviewModal({
       footer={
         hasPager ? (
           <>
-            <span className="muted" style={{ marginRight: 'auto', fontSize: 12 }}>
+            <span className="muted modal-foot-info">
               {total ? offset + 1 : 0}–{Math.min(offset + 20, total)} / {total}
             </span>
             <button
@@ -155,13 +156,13 @@ function ChunkPreviewModal({
         ) : undefined
       }
     >
-      <div className="row" style={{ justifyContent: 'space-between', marginBottom: 10 }}>
+      <div className="row modal-toolbar">
         <span className="muted">共 {total} 个分块</span>
         <span className="mono faint">
           {loading ? '加载中…' : `${total ? offset + 1 : 0}–${Math.min(offset + 20, total)} / ${total}`}
         </span>
       </div>
-      <div className="search-body" style={{ marginTop: 0, gap: 8 }}>
+      <div className="search-body compact">
         {loading ? <p className="faint">加载分块…</p> : null}
         {page?.items.map((item) => (
           <div className="hit" key={item.id}>
@@ -463,7 +464,9 @@ export default function DocumentPanel({
             void uploadFiles(files);
           }}
         />
-        <div className="dz-icon">⇪</div>
+        <div className="dz-icon">
+          <Icon name="upload" size={22} />
+        </div>
         <div className="dz-copy">
           <div className="dz-title">
             {uploading
@@ -495,7 +498,7 @@ export default function DocumentPanel({
         </div>
       ) : null}
 
-      <div className="table-wrap" style={{ marginTop: 14 }}>
+      <div className="table-wrap mt-4">
         <table className="table">
           <thead>
             <tr>
@@ -510,7 +513,7 @@ export default function DocumentPanel({
           <tbody>
             {!docs.length ? (
               <tr>
-                <td colSpan={6} className="muted" style={{ padding: 22, textAlign: 'center' }}>
+                <td colSpan={6} className="muted table-empty">
                   {docsLoading
                     ? '加载中…'
                     : '还没有文档，上传后会自动解析、分片、向量入库并根据分块生成评测集'}
@@ -528,7 +531,7 @@ export default function DocumentPanel({
                     <td>
                       <div className="doc-name">
                         <span className="file-ext">{ext}</span>
-                        <div style={{ minWidth: 0 }}>
+                        <div className="min-w-0">
                           <div className="name">{doc.name}</div>
                           {qualityLine || doc.status === 'ready' ? (
                             <div className="doc-quality">
@@ -559,39 +562,43 @@ export default function DocumentPanel({
                     <td className="num">{fmtBytes(doc.size)}</td>
                     <td className="muted">{fmtTime(doc.updated_at)}</td>
                     <td className="row-actions">
+                      <span className="row-action-group">
+                        <button
+                          type="button"
+                          className="link-btn"
+                          disabled={doc.status !== 'ready'}
+                          onClick={() => void openChunks(doc, 0)}
+                        >
+                          分块
+                        </button>
+                        <button
+                          type="button"
+                          className="link-btn"
+                          disabled={doc.status !== 'ready' || !config.answer}
+                          title={
+                            !config.answer
+                              ? '未配置 LLM'
+                              : '仅基于当前分块重新生成评测集，不重新解析文档或重算向量'
+                          }
+                          onClick={() => void regenerateEval(doc)}
+                        >
+                          重建评测集
+                        </button>
+                        <button
+                          type="button"
+                          className="link-btn"
+                          disabled={isBusyDoc(doc)}
+                          title="重新读取原文件并重新分块，会重算向量并重建自动评测集；分块 ID 会变化"
+                          onClick={() => void reindexDocument(doc)}
+                        >
+                          重新解析
+                        </button>
+                      </span>
+                      <span className="row-action-sep" aria-hidden="true" />
                       <button
                         type="button"
-                        className="link-btn"
-                        disabled={doc.status !== 'ready'}
-                        onClick={() => void openChunks(doc, 0)}
-                      >
-                        分块
-                      </button>
-                      <button
-                        type="button"
-                        className="link-btn"
-                        disabled={doc.status !== 'ready' || !config.answer}
-                        title={
-                          !config.answer
-                            ? '未配置 LLM'
-                            : '仅基于当前分块重新生成评测集，不重新解析文档或重算向量'
-                        }
-                        onClick={() => void regenerateEval(doc)}
-                      >
-                        重建评测集
-                      </button>
-                      <button
-                        type="button"
-                        className="link-btn"
-                        disabled={isBusyDoc(doc)}
-                        title="重新读取原文件并重新分块，会重算向量并重建自动评测集；分块 ID 会变化"
-                        onClick={() => void reindexDocument(doc)}
-                      >
-                        重新解析
-                      </button>
-                      <button
-                        type="button"
-                        className="link-btn danger"
+                        className="btn sm danger row-action-danger"
+                        title="删除文档"
                         onClick={() => void deleteDocument(doc)}
                       >
                         删除

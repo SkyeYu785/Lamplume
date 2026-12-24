@@ -138,13 +138,13 @@ export default function SearchPanel({
 
       {!hasDocuments ? (
         <EmptyState
-          icon="⌕"
+          icon="search"
           title="知识库还没有文档"
           text="先到文档管理上传文档并等待解析完成，再回来搜索。"
         />
       ) : !searched && !loading && !error ? (
         <EmptyState
-          icon="⌕"
+          icon="search"
           title="搜索你的资料"
           text="输入条款、型号、编号、日期或一句问题，结果会显示命中片段和来源位置。"
         />
@@ -172,9 +172,8 @@ export default function SearchPanel({
       ) : null}
 
       <div
-        className="search-body"
+        className={`search-body${loading && hits.length ? ' is-loading' : ''}`}
         aria-busy={loading}
-        style={{ opacity: loading && hits.length ? 0.55 : 1 }}
       >
         {hits.map((hit, index) => {
           const meta = hit.meta || {};
