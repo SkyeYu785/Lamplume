@@ -1,4 +1,5 @@
 import { ReactNode, useEffect, useId, useRef, useState } from 'react';
+import { getVersion } from '@tauri-apps/api/app';
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
@@ -35,6 +36,7 @@ type ServiceSnapshot = {
 };
 
 type Page = 'launch' | 'config' | 'logs';
+type LogLevelFilter = 'all' | 'error';
 type ProviderKind = 'embedding' | 'rerank' | 'llm';
 type TestResult = { ok: boolean; detail: string; checked_at: number };
 type ProviderReadiness = 'off' | 'unconfigured' | 'unverified' | 'verified' | 'failed';
@@ -77,10 +79,39 @@ function isHttpUrl(value: string) {
   return /^https?:\/\//i.test(value.trim());
 }
 
-function filterLogs(lines: string[], query: string) {
+function isErrorLogLine(line: string) {
+  return /^\[(err|error)\]/i.test(line.trim());
+}
+
+function filterLogs(lines: string[], query: string, level: LogLevelFilter = 'all') {
   const needle = query.trim().toLowerCase();
-  if (!needle) return lines;
-  return lines.filter((line) => line.toLowerCase().includes(needle));
+  return lines.filter((line) => {
+    if (level === 'error' && !isErrorLogLine(line)) return false;
+    return !needle || line.toLowerCase().includes(needle);
+  });
+}
+
+function highlightLogLine(line: string, query: string) {
+  const needle = query.trim();
+  if (!needle) return line;
+  const lowerLine = line.toLowerCase();
+  const lowerNeedle = needle.toLowerCase();
+  const parts: ReactNode[] = [];
+  let cursor = 0;
+  let index = lowerLine.indexOf(lowerNeedle);
+  while (index !== -1) {
+    if (index > cursor) parts.push(line.slice(cursor, index));
+    parts.push(
+      <mark className="log-hit" key={`${index}-${parts.length}`}>
+        {line.slice(index, index + needle.length)}
+      </mark>,
+    );
+    cursor = index + needle.length;
+    index = lowerLine.indexOf(lowerNeedle, cursor);
+  }
+  if (!parts.length) return line;
+  if (cursor < line.length) parts.push(line.slice(cursor));
+  return parts;
 }
 
 function lastFailureLog(lines: string[]) {
@@ -542,6 +573,9 @@ function App() {
   const [closing, setClosing] = useState(false);
   const [touchedFields, setTouchedFields] = useState<Partial<Record<ValidatedField, boolean>>>({});
   const [logQuery, setLogQuery] = useState('');
+  const [logLevel, setLogLevel] = useState<LogLevelFilter>('all');
+  const [clearLogsPrompt, setClearLogsPrompt] = useState(false);
+  const [appVersion, setAppVersion] = useState('');
   const logRef = useRef<HTMLPreElement>(null);
   const configRef = useRef<AppConfig | null>(null);
   const saveRevRef = useRef(0);
@@ -632,6 +666,9 @@ function App() {
       }
     };
     void load();
+    getVersion()
+      .then(setAppVersion)
+      .catch(() => {});
     invoke<string>('get_api_key')
       .then(setApiKey)
       .catch((exc) => showError(String(exc)));
@@ -1022,11 +1059,18 @@ function App() {
   };
 
   const copyLogs = async () => {
-    const lines = filterLogs(status?.logs ?? [], logQuery);
+    const lines = filterLogs(status?.logs ?? [], logQuery, logLevel);
     if (!lines.length) return;
     try {
       await navigator.clipboard.writeText(lines.join('\n'));
-      showSuccess(logQuery.trim() ? `已复制 ${lines.length} 条匹配日志` : '已复制全部日志');
+      const filtered = Boolean(logQuery.trim()) || logLevel === 'error';
+      if (!filtered) {
+        showSuccess('已复制全部日志');
+      } else if (logLevel === 'error' && !logQuery.trim()) {
+        showSuccess(`已复制 ${lines.length} 条错误日志`);
+      } else {
+        showSuccess(`已复制 ${lines.length} 条匹配日志`);
+      }
     } catch {
       showError('复制失败，请手动选择日志文本复制');
     }
@@ -1036,6 +1080,8 @@ function App() {
     try {
       setStatus(await invoke<ServiceSnapshot>('clear_logs'));
       setLogQuery('');
+      setLogLevel('all');
+      setClearLogsPrompt(false);
       showNotice('日志已清空。');
     } catch (exc) {
       showError(String(exc));
@@ -1234,7 +1280,7 @@ function App() {
   const showLanEndpoint = config.allow_lan || lanActive;
   const lanEndpointValue = lanActive
     ? status?.lan_base || `本机局域网 IP:${status?.port ?? ''}`
-    : state === 'stopped' || state === 'starting'
+    : state === 'stopped' || state === 'starting' || state === 'failed'
       ? '启动后显示'
       : '重启服务后显示';
   const lanMismatch =
@@ -1248,7 +1294,9 @@ function App() {
   const logs = status?.logs ?? [];
   const failureLog = lastFailureLog(logs);
   const searchingLogs = Boolean(logQuery.trim());
-  const visibleLogs = filterLogs(logs, logQuery);
+  const errorLogCount = logs.filter(isErrorLogLine).length;
+  const filteringLogs = searchingLogs || logLevel === 'error';
+  const visibleLogs = filterLogs(logs, logQuery, logLevel);
   const kbUrl = status?.api_base ? `${status.api_base}/` : '';
   const evalUrl = status?.api_base ? `${status.api_base}/eval/` : '';
   const docsUrl = status?.api_base ? `${status.api_base}/docs` : '';
@@ -1289,7 +1337,9 @@ function App() {
               <span className="dot" aria-hidden="true" />
               {STATE_LABEL[state] ?? state}
             </button>
-            <span className="foot-ver">v0.1.0</span>
+            <span className="foot-ver" title={appVersion ? `当前版本 ${appVersion}` : '版本信息不可用'}>
+              {appVersion ? `v${appVersion}` : 'v—'}
+            </span>
           </div>
         </nav>
 
@@ -1896,7 +1946,7 @@ function App() {
                   <p className="muted">stdout / stderr 实时输出，最多保留 800 行并持久化到本地日志文件</p>
                 </div>
                 <span className="muted">
-                  {searchingLogs ? `${visibleLogs.length} / ${logs.length} 行` : `${logs.length} 行`}
+                  {filteringLogs ? `${visibleLogs.length} / ${logs.length} 行` : `${logs.length} 行`}
                 </span>
               </div>
               <div className="logs-toolbar">
@@ -1923,6 +1973,15 @@ function App() {
                 </div>
                 <button
                   type="button"
+                  className={`ghost small${logLevel === 'error' ? '' : ' off'}`}
+                  aria-pressed={logLevel === 'error'}
+                  title="仅显示错误级别日志（[err] / [error]）"
+                  onClick={() => setLogLevel((current) => (current === 'error' ? 'all' : 'error'))}
+                >
+                  仅错误{errorLogCount ? ` (${errorLogCount})` : ''}
+                </button>
+                <button
+                  type="button"
                   className={`ghost small${wrapLogs ? '' : ' off'}`}
                   aria-pressed={wrapLogs}
                   onClick={() => setWrapLogs((current) => !current)}
@@ -1944,18 +2003,33 @@ function App() {
                   disabled={!visibleLogs.length}
                   onClick={copyLogs}
                 >
-                  {searchingLogs ? '复制匹配' : '复制全部'}
+                  {filteringLogs ? '复制筛选' : '复制全部'}
                 </button>
-                <button type="button" className="ghost small" disabled={!logs.length} onClick={clearLogs}>
+                <button
+                  type="button"
+                  className="ghost small"
+                  disabled={!logs.length}
+                  onClick={() => setClearLogsPrompt(true)}
+                >
                   清空
                 </button>
               </div>
               <div className="logs-frame">
                 <pre className={`logs${wrapLogs ? ' wrap' : ''}`} ref={logRef} onScroll={handleLogScroll}>
                   {visibleLogs.length
-                    ? visibleLogs.join('\n')
+                    ? visibleLogs.map((line, index) => (
+                        <span
+                          key={index}
+                          className={`log-line${isErrorLogLine(line) ? ' error' : ''}`}
+                        >
+                          {highlightLogLine(line, logQuery)}
+                          {index < visibleLogs.length - 1 ? '\n' : ''}
+                        </span>
+                      ))
                     : logs.length
-                      ? '没有匹配的日志。'
+                      ? logLevel === 'error' && !errorLogCount
+                        ? '没有错误级别的日志。'
+                        : '没有匹配的日志。'
                       : '尚未启动服务。'}
                 </pre>
               </div>
@@ -2078,6 +2152,18 @@ function App() {
           服务仍可启动，但文档入库与检索可能失败。建议先在配置页修正并重新测试。
         </ConfirmDialog>
       )}
+      {clearLogsPrompt && (
+        <ConfirmDialog
+          title="清空日志"
+          confirmText="清空日志"
+          cancelText="取消"
+          danger
+          onCancel={() => setClearLogsPrompt(false)}
+          onConfirm={clearLogs}
+        >
+          将清空当前全部日志，并同时清空本地日志文件，此操作无法撤销。确定要清空吗？
+        </ConfirmDialog>
+      )}
       {closePrompt && (
         <ConfirmDialog
           title="退出应用"
@@ -2092,7 +2178,12 @@ function App() {
           }}
           onConfirm={confirmClose}
         >
-          退出应用会停止正在运行的本地服务，正在进行的入库、评测等任务将中断，外部客户端也将无法访问。也可以最小化到托盘，让服务继续在后台运行。
+          <p className="confirm-copy">
+            退出应用会停止正在运行的本地服务，正在进行的入库、评测等任务将中断，外部客户端也将无法访问。
+          </p>
+          <p className="confirm-copy">
+            也可以最小化到托盘，让服务继续在后台运行：单击托盘图标可重新显示主窗口，右键菜单可显示主窗口或停止服务并退出。
+          </p>
         </ConfirmDialog>
       )}
     </div>

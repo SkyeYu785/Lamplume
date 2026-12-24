@@ -542,6 +542,8 @@ h3 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: var(--f
   background: var(--surface-2);
 }
 .modal-foot button { min-width: 68px; }
+.confirm-copy { margin: 0; }
+.confirm-copy + .confirm-copy { margin-top: 8px; }
 @keyframes modal-fade {
   from { opacity: 0; }
   to { opacity: 1; }
@@ -932,6 +934,13 @@ button.small {
 .logs.wrap {
   white-space: pre-wrap;
   word-break: break-word;
+}
+.logs .log-line.error { color: #f0a8a0; }
+.logs .log-hit {
+  padding: 0 1px;
+  color: #141922;
+  background: #e5b84b;
+  border-radius: 2px;
 }
 .loading { flex: 1; display: flex; align-items: center; justify-content: center; color: var(--text-3); }
 .config-error-card {
