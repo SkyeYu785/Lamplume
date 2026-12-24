@@ -178,6 +178,7 @@ def test_dataset_cascade_delete(client, kb):
     assert client.delete(f"/v1/eval/datasets/{dataset['id']}").status_code == 204
     assert client.get(f"/v1/eval/runs/{run['id']}").status_code == 404
 
+
 def test_kb_chunk_options_and_case_update(client, kb):
     result = upload(client, kb["id"], "E-201.md", SAMPLE)
     doc_id = result["accepted"][0]["id"]
@@ -219,6 +220,7 @@ def test_kb_chunk_options_and_case_update(client, kb):
     assert cleared.status_code == 400
     assert client.patch("/v1/eval/cases/missing", json={"question": "x"}).status_code == 404
 
+
 def test_run_metadata_update(client, kb):
     upload(client, kb["id"], "E-201.md", SAMPLE)
     dataset = _dataset(client, kb["id"])
@@ -240,3 +242,71 @@ def test_run_metadata_update(client, kb):
     assert listed["tags"] == ["基线", "baseline"]
     assert listed["note"] == "调整 top_k 之前"
     assert client.patch("/v1/eval/runs/missing", json={"tags": []}).status_code == 404
+
+
+def test_run_exports(client, kb):
+    upload(client, kb["id"], "E-201.md", SAMPLE)
+    dataset = _dataset(client, kb["id"])
+    _case(client, dataset["id"], {"question": "最大工作压力是多少", "keywords": ["0.8MPa"]})
+
+    first = client.post(f"/v1/eval/datasets/{dataset['id']}/runs", json={"top_k": 3}).json()
+    second = client.post(
+        f"/v1/eval/datasets/{dataset['id']}/runs", json={"top_k": 3, "rerank": False}
+    ).json()
+    client.patch(
+        f"/v1/eval/runs/{first['id']}",
+        json={"tags": ["基线", "baseline"], "note": "调整 top_k 之前"},
+    )
+
+    report_md = client.get(f"/v1/eval/runs/{first['id']}/export", params={"format": "md"})
+    assert report_md.status_code == 200, report_md.text
+    assert report_md.headers["content-type"].startswith("text/markdown")
+    assert "attachment" in report_md.headers["content-disposition"]
+    assert "# 检索评测报告" in report_md.text
+    assert "基线" in report_md.text
+    assert "调整 top_k 之前" in report_md.text
+    assert "逐条结果" in report_md.text
+
+    report_json = client.get(f"/v1/eval/runs/{first['id']}/export", params={"format": "json"})
+    assert report_json.status_code == 200
+    report_data = report_json.json()
+    assert report_data["kind"] == "retrieval-report"
+    assert report_data["dataset"] == "运维问答"
+    assert report_data["tags"] == ["基线", "baseline"]
+    assert len(report_data["results"]) == 1
+
+    results_csv = client.get(
+        f"/v1/eval/runs/{first['id']}/export",
+        params={"format": "csv", "scope": "results"},
+    )
+    assert results_csv.status_code == 200, results_csv.text
+    assert results_csv.headers["content-type"].startswith("text/csv")
+    lines = results_csv.text.strip().splitlines()
+    assert lines[0].startswith("case_id,question,hit,recall")
+    assert "最大工作压力是多少" in lines[1]
+
+    results_json = client.get(
+        f"/v1/eval/runs/{first['id']}/export",
+        params={"format": "json", "scope": "results"},
+    ).json()
+    assert results_json["kind"] == "retrieval-results"
+    assert len(results_json["results"]) == 1
+
+    compare_md = client.get(
+        "/v1/eval/compare/export",
+        params={"a": first["id"], "b": second["id"], "kind": "retrieval", "format": "md"},
+    )
+    assert compare_md.status_code == 200, compare_md.text
+    assert "# 检索评测对比报告" in compare_md.text
+    assert "指标对比" in compare_md.text
+    assert "逐条差异" in compare_md.text
+
+    compare_csv = client.get(
+        "/v1/eval/compare/export",
+        params={"a": first["id"], "b": second["id"], "kind": "retrieval", "format": "csv"},
+    )
+    assert compare_csv.status_code == 200, compare_csv.text
+    assert compare_csv.text.startswith("case_id,question,changed")
+
+    assert client.get(f"/v1/eval/runs/{first['id']}/export", params={"format": "xlsx"}).status_code == 422
+    assert client.get("/v1/eval/runs/missing/export").status_code == 404

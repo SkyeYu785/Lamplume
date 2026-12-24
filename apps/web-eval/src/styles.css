@@ -731,3 +731,17 @@
   white-space: nowrap;
   color: var(--muted);
 }
+
+/* -------------------------------------------------------------- exports */
+.export-menu {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.export-menu .select-trigger {
+  height: 28px;
+  min-width: 96px;
+  font-size: 12.5px;
+}

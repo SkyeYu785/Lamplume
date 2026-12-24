@@ -208,6 +208,7 @@ def test_answer_eval_cascade_delete_and_limit(client, kb, monkeypatch):
         assert client.get(f"/v1/eval/answer-runs/{run['id']}").status_code == 404
         assert db.query_one("SELECT COUNT(*) AS n FROM answer_eval_runs")["n"] == 0
 
+
 def test_answer_run_metadata_update(client, kb, monkeypatch):
     dataset = _dataset_with_cases(client, kb)
     fake = FakeJudge()
@@ -239,3 +240,66 @@ def test_answer_run_metadata_update(client, kb, monkeypatch):
         assert listing[0]["note"] == "首轮答案评测"
         assert listing[0]["results"] is None
         assert client.patch("/v1/eval/answer-runs/missing", json={"tags": []}).status_code == 404
+
+
+def test_answer_run_exports(client, kb, monkeypatch):
+    dataset = _dataset_with_cases(client, kb)
+    fake = FakeJudge()
+    monkeypatch.setattr("lamplume.services.answer_eval.get_llm", lambda: fake)
+    monkeypatch.setattr("lamplume.services.answer.get_llm", lambda: fake)
+
+    with llm_configured():
+        created = client.post(
+            f"/v1/eval/datasets/{dataset['id']}/answer-runs",
+            json={"limit": None, "top_k": 5, "mode": "hybrid"},
+        )
+        assert created.status_code == 202, created.text
+        run_id = created.json()["id"]
+        client.patch(
+            f"/v1/eval/answer-runs/{run_id}",
+            json={"tags": ["答案基线"], "note": "首轮答案评测"},
+        )
+
+        report_md = client.get(
+            f"/v1/eval/answer-runs/{run_id}/export", params={"format": "md"}
+        )
+        assert report_md.status_code == 200, report_md.text
+        assert "# 答案评测报告" in report_md.text
+        assert "答案基线" in report_md.text
+        assert "首轮答案评测" in report_md.text
+        assert "逐条答案结果" in report_md.text
+
+        report_json = client.get(
+            f"/v1/eval/answer-runs/{run_id}/export", params={"format": "json"}
+        ).json()
+        assert report_json["kind"] == "answer-report"
+        assert report_json["dataset"] == "答案评测"
+        assert len(report_json["results"]) == 1
+        assert len(report_json["refusals"]) == 1
+
+        results_csv = client.get(
+            f"/v1/eval/answer-runs/{run_id}/export",
+            params={"format": "csv", "scope": "results"},
+        )
+        assert results_csv.status_code == 200, results_csv.text
+        lines = results_csv.text.strip().splitlines()
+        assert lines[0].startswith("type,case_id,question,correct")
+        assert any(line.startswith("answer,") for line in lines[1:])
+        assert any(line.startswith("refusal,") for line in lines[1:])
+
+        compare_md = client.get(
+            "/v1/eval/compare/export",
+            params={"a": run_id, "b": run_id, "kind": "answer", "format": "md"},
+        )
+        assert compare_md.status_code == 200, compare_md.text
+        assert "# 答案评测对比报告" in compare_md.text
+        assert "指标对比" in compare_md.text
+
+        compare_json = client.get(
+            "/v1/eval/compare/export",
+            params={"a": run_id, "b": run_id, "kind": "answer", "format": "json"},
+        ).json()
+        assert compare_json["kind"] == "answer-compare"
+        assert compare_json["metric_deltas"]
+
+        assert client.get("/v1/eval/answer-runs/missing/export").status_code == 404

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import type { AnswerRun, EvalRun } from '@shared/types';
 import { Modal, StatusPill, fmtNum, fmtPct, fmtTime } from '@shared/ui';
 
@@ -102,13 +102,24 @@ export function ComparePickerModal({
   );
 }
 
-export function CompareBanner({ text, onExit }: { text: string; onExit: () => void }) {
+export function CompareBanner({
+  text,
+  onExit,
+  children,
+}: {
+  text: string;
+  onExit: () => void;
+  children?: ReactNode;
+}) {
   return (
     <div className="compare-banner">
       <span>{text}</span>
-      <button type="button" className="link-btn" onClick={onExit}>
-        退出对比
-      </button>
+      <span className="row" style={{ gap: 10, flexWrap: 'wrap' }}>
+        {children}
+        <button type="button" className="link-btn" onClick={onExit}>
+          退出对比
+        </button>
+      </span>
     </div>
   );
 }

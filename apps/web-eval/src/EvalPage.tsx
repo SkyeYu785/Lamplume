@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { api } from '@shared/api';
+import { api, apiDownload } from '@shared/api';
 import DocumentPanel from './DocumentPanel';
 import MetricCard from './MetricCard';
 import OverviewPanel from './OverviewPanel';
@@ -919,6 +919,68 @@ function RunMetaModal({
   );
 }
 
+type ExportFormat = 'md' | 'json' | 'csv';
+
+function ExportMenu({
+  endpoints,
+}: {
+  endpoints: { label: string; path: string; filename: string }[];
+}) {
+  const toast = useToast();
+  const [format, setFormat] = useState<ExportFormat>('md');
+  const [busy, setBusy] = useState('');
+
+  const download = async (endpoint: { label: string; path: string; filename: string }) => {
+    setBusy(endpoint.label);
+    try {
+      const separator = endpoint.path.includes('?') ? '&' : '?';
+      const { blob, filename } = await apiDownload(
+        `${endpoint.path}${separator}format=${format}`,
+      );
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      const name = filename || `${endpoint.filename}.${format}`;
+      anchor.href = url;
+      anchor.download = name;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      toast(`已导出 ${name}`, 'ok');
+    } catch (error) {
+      toast(error instanceof Error ? error.message : String(error), 'err');
+    } finally {
+      setBusy('');
+    }
+  };
+
+  return (
+    <div className="export-menu">
+      <Select
+        value={format}
+        onChange={(value) => setFormat(value as ExportFormat)}
+        options={[
+          { value: 'md', label: 'Markdown' },
+          { value: 'json', label: 'JSON' },
+          { value: 'csv', label: 'CSV' },
+        ]}
+        title="导出格式"
+      />
+      {endpoints.map((endpoint) => (
+        <button
+          key={endpoint.label}
+          type="button"
+          className="btn sm"
+          disabled={!!busy}
+          onClick={() => void download(endpoint)}
+        >
+          {busy === endpoint.label ? '导出中…' : endpoint.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 function RunDetail({
   run,
   pollError,
@@ -971,6 +1033,15 @@ function RunDetail({
             <span className="muted">评测已取消</span>
           </div>
           <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+            <ExportMenu
+              endpoints={[
+                {
+                  label: '导出报告',
+                  path: `/eval/runs/${run.id}/export`,
+                  filename: `retrieval-eval-${run.id.slice(0, 8)}`,
+                },
+              ]}
+            />
             <button type="button" className="btn sm" onClick={onEditMeta}>
               标签/备注
             </button>
@@ -995,6 +1066,15 @@ function RunDetail({
             <span className="muted">评测失败</span>
           </div>
           <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+            <ExportMenu
+              endpoints={[
+                {
+                  label: '导出报告',
+                  path: `/eval/runs/${run.id}/export`,
+                  filename: `retrieval-eval-${run.id.slice(0, 8)}`,
+                },
+              ]}
+            />
             <button type="button" className="btn sm" onClick={onEditMeta}>
               标签/备注
             </button>
@@ -1041,6 +1121,20 @@ function RunDetail({
             <span className="muted">
               {run.config?.mode ?? 'hybrid'} · Top {k} · {metrics.cases ?? 0} 条有效用例{labelNote}
             </span>
+            <ExportMenu
+              endpoints={[
+                {
+                  label: '导出报告',
+                  path: `/eval/runs/${run.id}/export`,
+                  filename: `retrieval-eval-${run.id.slice(0, 8)}`,
+                },
+                {
+                  label: '导出逐条',
+                  path: `/eval/runs/${run.id}/export?scope=results`,
+                  filename: `retrieval-results-${run.id.slice(0, 8)}`,
+                },
+              ]}
+            />
             <button type="button" className="link-btn" onClick={onEditMeta}>
               标签/备注
             </button>
@@ -1178,6 +1272,15 @@ function AnswerRunDetail({
             <span className="muted">答案评测已取消</span>
           </div>
           <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+            <ExportMenu
+              endpoints={[
+                {
+                  label: '导出报告',
+                  path: `/eval/answer-runs/${run.id}/export`,
+                  filename: `answer-eval-${run.id.slice(0, 8)}`,
+                },
+              ]}
+            />
             <button type="button" className="btn sm" onClick={onEditMeta}>
               标签/备注
             </button>
@@ -1202,6 +1305,15 @@ function AnswerRunDetail({
             <span className="muted">答案评测失败</span>
           </div>
           <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+            <ExportMenu
+              endpoints={[
+                {
+                  label: '导出报告',
+                  path: `/eval/answer-runs/${run.id}/export`,
+                  filename: `answer-eval-${run.id.slice(0, 8)}`,
+                },
+              ]}
+            />
             <button type="button" className="btn sm" onClick={onEditMeta}>
               标签/备注
             </button>
@@ -1234,6 +1346,20 @@ function AnswerRunDetail({
           <h3>答案评测结果</h3>
           <div className="row" style={{ gap: 10, flexWrap: 'wrap' }}>
             <span className="muted">{scope}</span>
+            <ExportMenu
+              endpoints={[
+                {
+                  label: '导出报告',
+                  path: `/eval/answer-runs/${run.id}/export`,
+                  filename: `answer-eval-${run.id.slice(0, 8)}`,
+                },
+                {
+                  label: '导出逐条',
+                  path: `/eval/answer-runs/${run.id}/export?scope=results`,
+                  filename: `answer-results-${run.id.slice(0, 8)}`,
+                },
+              ]}
+            />
             <button type="button" className="link-btn" onClick={onEditMeta}>
               标签/备注
             </button>
@@ -2514,7 +2640,18 @@ export default function EvalPage({ config, health }: { config: Config; health: H
                         <>
                           <CompareBanner
                             text={`正在对比两次检索评测：${fmtTime(retrievalCompare[0].created_at)} 与 ${fmtTime(retrievalCompare[1].created_at)}`}
-                            onExit={() => setRetrievalCompare(null)} />
+                            onExit={() => setRetrievalCompare(null)}
+                          >
+                            <ExportMenu
+                              endpoints={[
+                                {
+                                  label: '导出对比',
+                                  path: `/eval/compare/export?a=${encodeURIComponent(retrievalCompare[0].id)}&b=${encodeURIComponent(retrievalCompare[1].id)}&kind=retrieval`,
+                                  filename: `retrieval-compare-${retrievalCompare[0].id.slice(0, 6)}-${retrievalCompare[1].id.slice(0, 6)}`,
+                                },
+                              ]}
+                            />
+                          </CompareBanner>
                           <RunCompare a={retrievalCompare[0]} b={retrievalCompare[1]} />
                         </>
                       ) : (
@@ -2682,7 +2819,18 @@ export default function EvalPage({ config, health }: { config: Config; health: H
                         <>
                           <CompareBanner
                             text={`正在对比两次答案评测：${fmtTime(answerCompare[0].created_at)} 与 ${fmtTime(answerCompare[1].created_at)}`}
-                            onExit={() => setAnswerCompare(null)} />
+                            onExit={() => setAnswerCompare(null)}
+                          >
+                            <ExportMenu
+                              endpoints={[
+                                {
+                                  label: '导出对比',
+                                  path: `/eval/compare/export?a=${encodeURIComponent(answerCompare[0].id)}&b=${encodeURIComponent(answerCompare[1].id)}&kind=answer`,
+                                  filename: `answer-compare-${answerCompare[0].id.slice(0, 6)}-${answerCompare[1].id.slice(0, 6)}`,
+                                },
+                              ]}
+                            />
+                          </CompareBanner>
                           <AnswerRunCompare a={answerCompare[0]} b={answerCompare[1]} />
                         </>
                       ) : (

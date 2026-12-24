@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 import uuid
+from urllib.parse import quote
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Query
+from fastapi.responses import Response
 
 from .. import db
 from ..config import get_settings
@@ -21,7 +23,7 @@ from ..models import (
     RunOut,
     RunUpdate,
 )
-from ..services import answer_eval, evaluation
+from ..services import answer_eval, eval_export, evaluation
 from .serializers import case_payload, dataset_payload, get_kb_or_404
 
 router = APIRouter(prefix="/eval", tags=["evaluation"])
@@ -427,6 +429,76 @@ def update_run(run_id: str, payload: RunUpdate) -> dict:
     return _run_payload(db.query_one(_RUN_SQL + " WHERE r.id = ?", (run_id,)), include_results=True)
 
 
+def _dataset_name(dataset_id: str) -> str:
+    row = db.query_one("SELECT name FROM eval_datasets WHERE id = ?", (dataset_id,))
+    return row["name"] if row else ""
+
+
+def _export_response(content: str, fmt: str, filename_base: str) -> Response:
+    ext = "md" if fmt == "markdown" else fmt
+    media_types = {
+        "md": "text/markdown; charset=utf-8",
+        "json": "application/json; charset=utf-8",
+        "csv": "text/csv; charset=utf-8",
+    }
+    ascii_name = f"{filename_base}.{ext}"
+    utf8_name = quote(ascii_name)
+    headers = {
+        "Content-Disposition": (
+            f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{utf8_name}"
+        )
+    }
+    return Response(content=content, media_type=media_types[ext], headers=headers)
+
+
+@router.get("/runs/{run_id}/export")
+def export_run(
+    run_id: str,
+    fmt: str = Query(default="md", alias="format", pattern="^(md|markdown|json|csv)$"),
+    scope: str = Query(default="report", pattern="^(report|results)$"),
+) -> Response:
+    row = db.query_one("SELECT * FROM eval_runs WHERE id = ?", (run_id,))
+    if row is None:
+        raise HTTPException(status_code=404, detail="评测记录不存在")
+    payload = _run_payload(row, include_results=True)
+    content = eval_export.format_retrieval_export(
+        payload, _dataset_name(row["dataset_id"]), fmt, scope
+    )
+    return _export_response(content, fmt, f"retrieval-eval-{run_id[:8]}-{scope}")
+
+
+@router.get("/compare/export")
+def export_compare(
+    a: str = Query(...),
+    b: str = Query(...),
+    kind: str = Query(default="retrieval", pattern="^(retrieval|answer)$"),
+    fmt: str = Query(default="md", alias="format", pattern="^(md|markdown|json|csv)$"),
+) -> Response:
+    if kind == "answer":
+        row_a = db.query_one("SELECT * FROM answer_eval_runs WHERE id = ?", (a,))
+        row_b = db.query_one("SELECT * FROM answer_eval_runs WHERE id = ?", (b,))
+        if row_a is None or row_b is None:
+            raise HTTPException(status_code=404, detail="答案评测记录不存在")
+        payload_a = _answer_run_payload(row_a, include_results=True)
+        payload_b = _answer_run_payload(row_b, include_results=True)
+    else:
+        row_a = db.query_one(_RUN_SQL + " WHERE r.id = ?", (a,))
+        row_b = db.query_one(_RUN_SQL + " WHERE r.id = ?", (b,))
+        if row_a is None or row_b is None:
+            raise HTTPException(status_code=404, detail="评测记录不存在")
+        payload_a = _run_payload(row_a, include_results=True)
+        payload_b = _run_payload(row_b, include_results=True)
+    content = eval_export.format_compare_export(
+        kind,
+        payload_a,
+        payload_b,
+        _dataset_name(payload_a["dataset_id"]),
+        _dataset_name(payload_b["dataset_id"]),
+        fmt,
+    )
+    return _export_response(content, fmt, f"{kind}-compare-{a[:6]}-{b[:6]}")
+
+
 # --------------------------------------------------------------------------- #
 # answer-level evaluation runs (LLM judge, stateless with respect to chat)
 # --------------------------------------------------------------------------- #
@@ -524,3 +596,19 @@ def update_answer_run(run_id: str, payload: RunUpdate) -> dict:
         db.query_one("SELECT * FROM answer_eval_runs WHERE id = ?", (run_id,)),
         include_results=True,
     )
+
+
+@router.get("/answer-runs/{run_id}/export")
+def export_answer_run(
+    run_id: str,
+    fmt: str = Query(default="md", alias="format", pattern="^(md|markdown|json|csv)$"),
+    scope: str = Query(default="report", pattern="^(report|results)$"),
+) -> Response:
+    row = db.query_one("SELECT * FROM answer_eval_runs WHERE id = ?", (run_id,))
+    if row is None:
+        raise HTTPException(status_code=404, detail="答案评测记录不存在")
+    payload = _answer_run_payload(row, include_results=True)
+    content = eval_export.format_answer_export(
+        payload, _dataset_name(row["dataset_id"]), fmt, scope
+    )
+    return _export_response(content, fmt, f"answer-eval-{run_id[:8]}-{scope}")
