@@ -200,7 +200,7 @@ export default function ChatPanel({
   const [draft, setDraft] = useState('');
   const [activeStreams, setActiveStreams] = useState<ActiveStream[]>([]);
   const [newChatSession, setNewChatSession] = useState(0);
-  const [clock, setClock] = useState(() => Date.now());
+  const [, setTick] = useState(0);
   const [renameTarget, setRenameTarget] = useState<Conversation | null>(null);
   const [showJump, setShowJump] = useState(false);
   const activeStreamsRef = useRef<ActiveStream[]>([]);
@@ -228,7 +228,7 @@ export default function ChatPanel({
   const pendingTitle = visibleStream?.pendingTitle ?? '';
   const streamText = visibleStream?.streamText ?? '';
   const streamStage = visibleStream?.streamStage ?? '';
-  const elapsedMs = visibleStream ? Math.max(0, clock - visibleStream.startedAt) : 0;
+  const elapsedMs = visibleStream ? Math.max(0, performance.now() - visibleStream.startedAt) : 0;
 
   const stickToBottom = (behavior: ScrollBehavior = 'auto') => {
     const el = messagesRef.current;
@@ -249,9 +249,16 @@ export default function ChatPanel({
 
   useEffect(() => {
     if (!visibleStream) return;
-    setClock(Date.now());
-    const timer = window.setInterval(() => setClock(Date.now()), 250);
-    return () => window.clearInterval(timer);
+    const sync = () => setTick((value) => value + 1);
+    sync();
+    const timer = window.setInterval(sync, 250);
+    document.addEventListener('visibilitychange', sync);
+    window.addEventListener('focus', sync);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', sync);
+      window.removeEventListener('focus', sync);
+    };
   }, [visibleStream?.id]);
 
   useEffect(
@@ -401,7 +408,7 @@ export default function ChatPanel({
     const session = newChatSessionRef.current;
     const streamId = `stream-${++streamSeqRef.current}`;
     const controller = new AbortController();
-    const startedAt = Date.now();
+    const startedAt = performance.now();
     const activeStream: ActiveStream = {
       id: streamId,
       conversationId: targetConversationId,
@@ -415,7 +422,6 @@ export default function ChatPanel({
       startedAt,
       controller,
     };
-    setClock(startedAt);
     setActiveStreams((current) => [...current, activeStream]);
     stickRef.current = true;
     setShowJump(false);
@@ -504,8 +510,7 @@ export default function ChatPanel({
     const targetConversationId = selectedId;
     const streamId = `stream-${++streamSeqRef.current}`;
     const controller = new AbortController();
-    const startedAt = Date.now();
-    setClock(startedAt);
+    const startedAt = performance.now();
     setActiveStreams((current) => [
       ...current,
       {
