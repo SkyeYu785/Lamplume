@@ -600,3 +600,84 @@
     align-items: flex-start;
   }
 }
+/* ----------------------------------------------------------- case picker */
+.selected-chunks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.selected-chunk-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 2px 4px 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-size: 11.5px;
+}
+
+.selected-chunk-chip > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.selected-chunk-chip button {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: inherit;
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.selected-chunk-chip button:hover {
+  background: var(--panel-2);
+}
+
+.check-list.chunk-picker {
+  max-height: 240px;
+  margin-top: 8px;
+}
+
+.check-list label.chunk-option {
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.check-list label.chunk-option input {
+  margin-top: 2px;
+  flex: none;
+}
+
+.chunk-option-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.chunk-option-meta {
+  font-size: 11.5px;
+  color: var(--faint);
+}
+
+.chunk-option-text {
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--muted);
+  white-space: normal;
+  word-break: break-word;
+}

@@ -14,6 +14,7 @@ from ..models import (
     AnswerRunOut,
     CaseCreate,
     CaseOut,
+    CaseUpdate,
     DatasetCreate,
     DatasetOut,
     RunCreate,
@@ -158,22 +159,31 @@ def list_cases(dataset_id: str) -> list[dict]:
     return [case_payload(row) for row in rows]
 
 
-@router.post("/datasets/{dataset_id}/cases", response_model=CaseOut, status_code=201)
-def create_case(dataset_id: str, payload: CaseCreate) -> dict:
-    dataset = _get_dataset(dataset_id)
-    keywords = list(dict.fromkeys(k.strip() for k in payload.keywords if k.strip()))
+def _clean_keywords(values: list[str]) -> list[str]:
+    return list(dict.fromkeys(k.strip() for k in values if k.strip()))
+
+
+def _validate_case_labels(
+    dataset: dict,
+    *,
+    reference_doc_ids: list[str],
+    reference_chunk_ids: list[str],
+    keywords: list[str],
+    expect_no_answer: bool,
+) -> tuple[list[str], list[str], list[str]]:
+    cleaned_keywords = _clean_keywords(keywords)
     if (
-        not payload.expect_no_answer
-        and not payload.reference_doc_ids
-        and not payload.reference_chunk_ids
-        and not keywords
+        not expect_no_answer
+        and not reference_doc_ids
+        and not reference_chunk_ids
+        and not cleaned_keywords
     ):
         raise HTTPException(status_code=400, detail="请至少提供参考文档、参考分块或关键词标注")
 
     valid_docs = {
         row["id"] for row in db.query_all("SELECT id FROM documents WHERE kb_id = ?", (dataset["kb_id"],))
     }
-    unknown_docs = [doc_id for doc_id in payload.reference_doc_ids if doc_id not in valid_docs]
+    unknown_docs = [doc_id for doc_id in reference_doc_ids if doc_id not in valid_docs]
     if unknown_docs:
         raise HTTPException(status_code=400, detail="参考文档不属于该知识库")
 
@@ -183,9 +193,27 @@ def create_case(dataset_id: str, payload: CaseCreate) -> dict:
             "SELECT id FROM chunks WHERE kb_id = ? AND level = 'child'", (dataset["kb_id"],)
         )
     }
-    unknown_chunks = [chunk_id for chunk_id in payload.reference_chunk_ids if chunk_id not in valid_chunks]
+    unknown_chunks = [chunk_id for chunk_id in reference_chunk_ids if chunk_id not in valid_chunks]
     if unknown_chunks:
         raise HTTPException(status_code=400, detail="参考分块不属于该知识库")
+
+    return (
+        sorted(set(reference_doc_ids)),
+        sorted(set(reference_chunk_ids)),
+        cleaned_keywords,
+    )
+
+
+@router.post("/datasets/{dataset_id}/cases", response_model=CaseOut, status_code=201)
+def create_case(dataset_id: str, payload: CaseCreate) -> dict:
+    dataset = _get_dataset(dataset_id)
+    doc_ids, chunk_ids, keywords = _validate_case_labels(
+        dataset,
+        reference_doc_ids=payload.reference_doc_ids,
+        reference_chunk_ids=payload.reference_chunk_ids,
+        keywords=payload.keywords,
+        expect_no_answer=payload.expect_no_answer,
+    )
 
     case_id = uuid.uuid4().hex
     db.execute(
@@ -197,8 +225,8 @@ def create_case(dataset_id: str, payload: CaseCreate) -> dict:
             case_id,
             dataset_id,
             payload.question.strip(),
-            json.dumps(sorted(set(payload.reference_doc_ids))),
-            json.dumps(sorted(set(payload.reference_chunk_ids))),
+            json.dumps(doc_ids),
+            json.dumps(chunk_ids),
             json.dumps(keywords, ensure_ascii=False),
             1 if payload.expect_no_answer else 0,
             payload.expected_answer.strip(),
@@ -208,6 +236,65 @@ def create_case(dataset_id: str, payload: CaseCreate) -> dict:
     db.execute("UPDATE eval_datasets SET updated_at = ? WHERE id = ?", (db.now(), dataset_id))
     row = db.query_one("SELECT * FROM eval_cases WHERE id = ?", (case_id,))
     return case_payload(row)
+
+
+@router.patch("/cases/{case_id}", response_model=CaseOut)
+def update_case(case_id: str, payload: CaseUpdate) -> dict:
+    row = db.query_one("SELECT * FROM eval_cases WHERE id = ?", (case_id,))
+    if row is None:
+        raise HTTPException(status_code=404, detail="用例不存在")
+    dataset = _get_dataset(row["dataset_id"])
+
+    question = row["question"] if payload.question is None else payload.question.strip()
+    if not question:
+        raise HTTPException(status_code=400, detail="问题不能为空")
+    reference_doc_ids = (
+        db.loads(row["reference_docs"], [])
+        if payload.reference_doc_ids is None
+        else payload.reference_doc_ids
+    )
+    reference_chunk_ids = (
+        db.loads(row.get("reference_chunks"), [])
+        if payload.reference_chunk_ids is None
+        else payload.reference_chunk_ids
+    )
+    raw_keywords = (
+        db.loads(row["keywords"], []) if payload.keywords is None else payload.keywords
+    )
+    expect_no_answer = (
+        bool(row.get("expect_no_answer"))
+        if payload.expect_no_answer is None
+        else payload.expect_no_answer
+    )
+    expected_answer = (
+        row.get("expected_answer") or ""
+        if payload.expected_answer is None
+        else payload.expected_answer.strip()
+    )
+    doc_ids, chunk_ids, keywords = _validate_case_labels(
+        dataset,
+        reference_doc_ids=reference_doc_ids,
+        reference_chunk_ids=reference_chunk_ids,
+        keywords=raw_keywords,
+        expect_no_answer=expect_no_answer,
+    )
+
+    db.execute(
+        "UPDATE eval_cases SET question = ?, reference_docs = ?, reference_chunks = ?,"
+        " keywords = ?, expect_no_answer = ?, expected_answer = ? WHERE id = ?",
+        (
+            question,
+            json.dumps(doc_ids),
+            json.dumps(chunk_ids),
+            json.dumps(keywords, ensure_ascii=False),
+            1 if expect_no_answer else 0,
+            expected_answer,
+            case_id,
+        ),
+    )
+    db.execute("UPDATE eval_datasets SET updated_at = ? WHERE id = ?", (db.now(), row["dataset_id"]))
+    updated = db.query_one("SELECT * FROM eval_cases WHERE id = ?", (case_id,))
+    return case_payload(updated)
 
 
 @router.delete("/cases/{case_id}", status_code=204)

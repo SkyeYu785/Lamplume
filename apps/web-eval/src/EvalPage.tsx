@@ -15,6 +15,9 @@ import type {
   AnswerRun,
   AnswerRunRefusal,
   AnswerRunResult,
+  ChunkDetail,
+  ChunkOption,
+  ChunkOptionPage,
   Config,
   Dataset,
   DocumentOut,
@@ -382,22 +385,34 @@ function DatasetFormModal({
 
 function CaseFormModal({
   dataset,
+  initial,
   onClose,
   onSaved,
 }: {
   dataset: Dataset;
+  initial?: EvalCase | null;
   onClose: () => void;
-  onSaved: (created: EvalCase) => void;
+  onSaved: (saved: EvalCase) => void;
 }) {
   const toast = useToast();
+  const editing = !!initial;
   const [docs, setDocs] = useState<DocumentOut[]>([]);
   const [docsLoading, setDocsLoading] = useState(true);
-  const [question, setQuestion] = useState('');
-  const [expectNoAnswer, setExpectNoAnswer] = useState(false);
-  const [keywords, setKeywords] = useState('');
-  const [chunkIds, setChunkIds] = useState('');
-  const [expectedAnswer, setExpectedAnswer] = useState('');
-  const [referenceDocs, setReferenceDocs] = useState<string[]>([]);
+  const [chunks, setChunks] = useState<ChunkOption[]>([]);
+  const [chunkTotal, setChunkTotal] = useState(0);
+  const [chunksLoading, setChunksLoading] = useState(true);
+  const [chunkQuery, setChunkQuery] = useState('');
+  const [chunkDetails, setChunkDetails] = useState<Record<string, ChunkOption>>({});
+  const [question, setQuestion] = useState(initial?.question ?? '');
+  const [expectNoAnswer, setExpectNoAnswer] = useState(initial?.expect_no_answer ?? false);
+  const [keywords, setKeywords] = useState((initial?.keywords ?? []).join(', '));
+  const [selectedChunkIds, setSelectedChunkIds] = useState<string[]>(
+    initial?.reference_chunk_ids ?? [],
+  );
+  const [expectedAnswer, setExpectedAnswer] = useState(initial?.expected_answer ?? '');
+  const [referenceDocs, setReferenceDocs] = useState<string[]>(
+    initial?.reference_doc_ids ?? [],
+  );
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
@@ -417,9 +432,88 @@ function CaseFormModal({
     };
   }, [dataset.kb_id]);
 
+  useEffect(() => {
+    let cancelled = false;
+    const timer = window.setTimeout(
+      () => {
+        setChunksLoading(true);
+        const params = new URLSearchParams({ limit: '200' });
+        const query = chunkQuery.trim();
+        if (query) params.set('q', query);
+        api<ChunkOptionPage>(`/knowledge-bases/${dataset.kb_id}/chunks?${params.toString()}`)
+          .then((page) => {
+            if (cancelled) return;
+            setChunks(page.items);
+            setChunkTotal(page.total);
+          })
+          .catch(() => {
+            if (!cancelled) {
+              setChunks([]);
+              setChunkTotal(0);
+            }
+          })
+          .finally(() => {
+            if (!cancelled) setChunksLoading(false);
+          });
+      },
+      chunkQuery.trim() ? 250 : 0,
+    );
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [dataset.kb_id, chunkQuery]);
+
+  useEffect(() => {
+    const ids = initial?.reference_chunk_ids ?? [];
+    if (!ids.length) return;
+    let cancelled = false;
+    Promise.all(
+      ids.map((id) =>
+        api<ChunkDetail>(`/chunks/${id}`)
+          .then(
+            (detail): ChunkOption => ({
+              id: detail.id,
+              doc_id: detail.doc_id,
+              doc_name: detail.doc_name,
+              ordinal: detail.ordinal,
+              text: detail.text,
+              page: detail.page,
+              tokens: detail.tokens,
+            }),
+          )
+          .catch(() => null),
+      ),
+    ).then((items) => {
+      if (cancelled) return;
+      const map: Record<string, ChunkOption> = {};
+      for (const item of items) {
+        if (item) map[item.id] = item;
+      }
+      setChunkDetails(map);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [initial]);
+
+  const chunkMap = useMemo(() => {
+    const map: Record<string, ChunkOption> = { ...chunkDetails };
+    for (const item of chunks) map[item.id] = item;
+    return map;
+  }, [chunks, chunkDetails]);
+
   const toggleDoc = (docId: string) => {
     setReferenceDocs((current) =>
       current.includes(docId) ? current.filter((item) => item !== docId) : [...current, docId],
+    );
+  };
+
+  const toggleChunk = (chunkId: string) => {
+    setSelectedChunkIds((current) =>
+      current.includes(chunkId)
+        ? current.filter((item) => item !== chunkId)
+        : [...current, chunkId],
     );
   };
 
@@ -429,34 +523,34 @@ function CaseFormModal({
       .split(/[,，;；]/)
       .map((item) => item.trim())
       .filter(Boolean);
-    const chunkList = chunkIds
-      .split(/[,，;；\s]+/)
-      .map((item) => item.trim())
-      .filter(Boolean);
     if (!trimmedQuestion) {
       toast('请输入问题', 'warn');
       return;
     }
-    if (!expectNoAnswer && !keywordList.length && !referenceDocs.length && !chunkList.length) {
+    if (!expectNoAnswer && !keywordList.length && !referenceDocs.length && !selectedChunkIds.length) {
       toast('请至少填写关键词、参考分块或选择参考文档', 'warn');
       return;
     }
     setSaving(true);
     try {
-      const created = await api<EvalCase>(`/eval/datasets/${dataset.id}/cases`, {
-        method: 'POST',
-        json: {
-          question: trimmedQuestion,
-          keywords: keywordList,
-          reference_doc_ids: referenceDocs,
-          reference_chunk_ids: chunkList,
-          expect_no_answer: expectNoAnswer,
-          expected_answer: expectedAnswer.trim(),
+      const payload = {
+        question: trimmedQuestion,
+        keywords: keywordList,
+        reference_doc_ids: referenceDocs,
+        reference_chunk_ids: selectedChunkIds,
+        expect_no_answer: expectNoAnswer,
+        expected_answer: expectedAnswer.trim(),
+      };
+      const saved = await api<EvalCase>(
+        editing ? `/eval/cases/${initial!.id}` : `/eval/datasets/${dataset.id}/cases`,
+        {
+          method: editing ? 'PATCH' : 'POST',
+          json: payload,
         },
-      });
-      onSaved(created);
+      );
+      onSaved(saved);
       onClose();
-      toast('用例已添加', 'ok');
+      toast(editing ? '用例已更新' : '用例已添加', 'ok');
     } catch (error) {
       toast(error instanceof Error ? error.message : String(error), 'err');
     } finally {
@@ -466,9 +560,9 @@ function CaseFormModal({
 
   return (
     <Modal
-      title="添加评测用例"
+      title={editing ? '编辑评测用例' : '添加评测用例'}
       onClose={onClose}
-      width={620}
+      width={660}
       footer={
         <>
           <button type="button" className="btn" onClick={onClose}>
@@ -509,16 +603,6 @@ function CaseFormModal({
         />
       </div>
       <div className="field">
-        <label htmlFor="case-chunks">参考分块 ID（可选，用逗号分隔）</label>
-        <input
-          id="case-chunks"
-          type="text"
-          placeholder="在文档「分块」预览里复制 ID，指标会更准"
-          value={chunkIds}
-          onChange={(event) => setChunkIds(event.target.value)}
-        />
-      </div>
-      <div className="field">
         <label htmlFor="case-answer">标准答案（可选，用于答案评测）</label>
         <input
           id="case-answer"
@@ -529,7 +613,7 @@ function CaseFormModal({
           onChange={(event) => setExpectedAnswer(event.target.value)}
         />
       </div>
-      <div className="field" style={{ marginBottom: 0 }}>
+      <div className="field">
         <label>参考文档（可选，可多选）</label>
         {docsLoading ? (
           <p className="faint" style={{ fontSize: 12.5 }}>
@@ -553,6 +637,75 @@ function CaseFormModal({
             该知识库还没有已就绪的文档
           </p>
         )}
+      </div>
+      <div className="field" style={{ marginBottom: 0 }}>
+        <div className="row" style={{ justifyContent: 'space-between' }}>
+          <label htmlFor="case-chunk-search">参考分块（可选，直接勾选）</label>
+          <span className="faint" style={{ fontSize: 12 }}>
+            已选 {selectedChunkIds.length} 个
+          </span>
+        </div>
+        {selectedChunkIds.length ? (
+          <div className="selected-chunks">
+            {selectedChunkIds.map((id) => {
+              const info = chunkMap[id];
+              return (
+                <span className="selected-chunk-chip" key={id} title={info?.text ?? id}>
+                  <span>{info ? `${info.doc_name} · #${info.ordinal + 1}` : id}</span>
+                  <button
+                    type="button"
+                    aria-label="移除分块"
+                    onClick={() => toggleChunk(id)}
+                  >
+                    ×
+                  </button>
+                </span>
+              );
+            })}
+          </div>
+        ) : null}
+        <input
+          id="case-chunk-search"
+          type="search"
+          value={chunkQuery}
+          onChange={(event) => setChunkQuery(event.target.value)}
+          placeholder="搜索分块内容或文档名"
+        />
+        {chunksLoading ? (
+          <p className="faint" style={{ fontSize: 12.5 }}>
+            加载分块…
+          </p>
+        ) : chunks.length ? (
+          <div className="check-list chunk-picker">
+            {chunks.map((item) => (
+              <label key={item.id} className="chunk-option">
+                <input
+                  type="checkbox"
+                  checked={selectedChunkIds.includes(item.id)}
+                  onChange={() => toggleChunk(item.id)}
+                />
+                <span className="chunk-option-copy">
+                  <span className="chunk-option-meta">
+                    {item.doc_name} · #{item.ordinal + 1}
+                    {item.page ? ` · 第 ${item.page} 页` : ''} · {item.tokens || item.text.length} tokens
+                  </span>
+                  <span className="chunk-option-text">
+                    {item.text.length > 160 ? `${item.text.slice(0, 160)}…` : item.text}
+                  </span>
+                </span>
+              </label>
+            ))}
+          </div>
+        ) : (
+          <p className="faint" style={{ fontSize: 12.5 }}>
+            {chunkQuery.trim() ? '没有匹配的分块' : '该知识库还没有可用分块'}
+          </p>
+        )}
+        {chunkTotal > chunks.length ? (
+          <p className="faint" style={{ fontSize: 11.5 }}>
+            仅显示前 {chunks.length} / {chunkTotal} 个分块，可输入关键词缩小范围。
+          </p>
+        ) : null}
       </div>
       <p className="faint" style={{ fontSize: 12, marginTop: 12 }}>
         普通用例至少填写关键词 / 参考分块 / 参考文档之一；勾选「无答案」时不需要标注。
@@ -1036,6 +1189,7 @@ export default function EvalPage({ config, health }: { config: Config; health: H
   const [projectModal, setProjectModal] = useState(false);
   const [datasetModal, setDatasetModal] = useState(false);
   const [caseModal, setCaseModal] = useState(false);
+  const [editingCase, setEditingCase] = useState<EvalCase | null>(null);
   const [runTopK, setRunTopK] = useState('5');
   const [runMode, setRunMode] = useState<RetrievalMode>('hybrid');
   const [runRerank, setRunRerank] = useState(true);
@@ -1212,6 +1366,7 @@ export default function EvalPage({ config, health }: { config: Config; health: H
     setSelectedAnswerRun(null);
     setCaseQuery('');
     setCaseFilter('all');
+    setEditingCase(null);
     setRetrievalCompare(null);
     setAnswerCompare(null);
     if (!datasetId) return;
@@ -1835,7 +1990,10 @@ export default function EvalPage({ config, health }: { config: Config; health: H
                               <button
                                 type="button"
                                 className="btn sm"
-                                onClick={() => setCaseModal(true)}
+                                onClick={() => {
+                                  setEditingCase(null);
+                                  setCaseModal(true);
+                                }}
                               >
                                 + 添加用例
                               </button>
@@ -1970,13 +2128,28 @@ export default function EvalPage({ config, health }: { config: Config; health: H
                                           </div>
                                         </td>
                                         <td className="row-actions">
-                                          <button
-                                            type="button"
-                                            className="link-btn danger"
-                                            onClick={() => void deleteCase(item)}
+                                          <div
+                                            className="row"
+                                            style={{ gap: 10, justifyContent: 'flex-end' }}
                                           >
-                                            删除
-                                          </button>
+                                            <button
+                                              type="button"
+                                              className="link-btn"
+                                              onClick={() => {
+                                                setEditingCase(item);
+                                                setCaseModal(true);
+                                              }}
+                                            >
+                                              编辑
+                                            </button>
+                                            <button
+                                              type="button"
+                                              className="link-btn danger"
+                                              onClick={() => void deleteCase(item)}
+                                            >
+                                              删除
+                                            </button>
+                                          </div>
                                         </td>
                                       </tr>
                                     );
@@ -2288,9 +2461,17 @@ export default function EvalPage({ config, health }: { config: Config; health: H
       {caseModal && dataset ? (
         <CaseFormModal
           dataset={dataset}
-          onClose={() => setCaseModal(false)}
-          onSaved={(created) => {
-            setCases((current) => [...current, created]);
+          initial={editingCase}
+          onClose={() => {
+            setCaseModal(false);
+            setEditingCase(null);
+          }}
+          onSaved={(saved) => {
+            setCases((current) =>
+              current.some((item) => item.id === saved.id)
+                ? current.map((item) => (item.id === saved.id ? saved : item))
+                : [...current, saved],
+            );
             void refreshDatasets();
           }}
         />

@@ -119,6 +119,21 @@ export type ChunkPage = {
   items: ChunkItem[];
 };
 
+export type ChunkOption = {
+  id: string;
+  doc_id: string;
+  doc_name: string;
+  ordinal: number;
+  text: string;
+  page: number | null;
+  tokens: number;
+};
+
+export type ChunkOptionPage = {
+  total: number;
+  items: ChunkOption[];
+};
+
 export type ChunkDetail = ChunkItem & {
   kb_id: string;
   doc_name: string;

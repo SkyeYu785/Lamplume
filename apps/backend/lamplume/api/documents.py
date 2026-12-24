@@ -14,6 +14,7 @@ from .. import db
 from ..config import get_settings
 from ..models import (
     ChunkDetail,
+    ChunkOptionPage,
     ChunkPage,
     ChunkUpdate,
     DocumentOut,
@@ -177,6 +178,41 @@ def cancel_document(doc_id: str) -> dict:
 def delete_document(doc_id: str) -> None:
     if not ingestion.delete_document(doc_id):
         raise HTTPException(status_code=404, detail="文档不存在")
+
+
+@router.get("/knowledge-bases/{kb_id}/chunks", response_model=ChunkOptionPage)
+def list_kb_chunks(
+    kb_id: str,
+    doc_id: str | None = Query(default=None),
+    q: str | None = Query(default=None),
+    offset: int = Query(default=0, ge=0),
+    limit: int = Query(default=200, ge=1, le=500),
+) -> dict:
+    """List searchable child chunks in a knowledge base for case labeling."""
+    get_kb_or_404(kb_id)
+    clauses = ["c.kb_id = ?", "c.level = 'child'", "c.excluded = 0"]
+    params: list[object] = [kb_id]
+    if doc_id:
+        clauses.append("c.doc_id = ?")
+        params.append(doc_id)
+    query = (q or "").strip()
+    if query:
+        clauses.append("(c.text LIKE ? OR d.name LIKE ?)")
+        like = f"%{query}%"
+        params.extend([like, like])
+    where = " AND ".join(clauses)
+    total_row = db.query_one(
+        "SELECT COUNT(*) AS n FROM chunks c JOIN documents d ON d.id = c.doc_id WHERE " + where,
+        params,
+    )
+    rows = db.query_all(
+        "SELECT c.id, c.doc_id, d.name AS doc_name, c.ordinal, c.text, c.page,"
+        " c.token_count AS tokens"
+        " FROM chunks c JOIN documents d ON d.id = c.doc_id"
+        " WHERE " + where + " ORDER BY d.name, c.doc_id, c.ordinal LIMIT ? OFFSET ?",
+        [*params, limit, offset],
+    )
+    return {"total": int(total_row["n"]) if total_row else 0, "items": rows}
 
 
 @router.get("/documents/{doc_id}/chunks", response_model=ChunkPage)

@@ -82,6 +82,21 @@ class ChunkPage(BaseModel):
     items: list[ChunkOut]
 
 
+class ChunkOption(BaseModel):
+    id: str
+    doc_id: str
+    doc_name: str = ""
+    ordinal: int
+    text: str
+    page: int | None = None
+    tokens: int = 0
+
+
+class ChunkOptionPage(BaseModel):
+    total: int
+    items: list[ChunkOption] = Field(default_factory=list)
+
+
 class ChunkUpdate(BaseModel):
     text: str | None = Field(default=None, min_length=1, max_length=20000)
     excluded: bool | None = None
@@ -287,6 +302,15 @@ class CaseCreate(BaseModel):
     keywords: list[str] = Field(default_factory=list)
     expect_no_answer: bool = False
     expected_answer: str = Field(default="", max_length=2000)
+
+
+class CaseUpdate(BaseModel):
+    question: str | None = Field(default=None, min_length=1, max_length=2000)
+    reference_doc_ids: list[str] | None = None
+    reference_chunk_ids: list[str] | None = None
+    keywords: list[str] | None = None
+    expect_no_answer: bool | None = None
+    expected_answer: str | None = Field(default=None, max_length=2000)
 
 
 class CaseOut(BaseModel):

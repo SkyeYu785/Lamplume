@@ -177,3 +177,44 @@ def test_dataset_cascade_delete(client, kb):
 
     assert client.delete(f"/v1/eval/datasets/{dataset['id']}").status_code == 204
     assert client.get(f"/v1/eval/runs/{run['id']}").status_code == 404
+
+def test_kb_chunk_options_and_case_update(client, kb):
+    result = upload(client, kb["id"], "E-201.md", SAMPLE)
+    doc_id = result["accepted"][0]["id"]
+    options = client.get(f"/v1/knowledge-bases/{kb['id']}/chunks", params={"q": "0.8MPa"})
+    assert options.status_code == 200, options.text
+    page = options.json()
+    assert page["total"] >= 1
+    target = page["items"][0]
+    assert target["doc_id"] == doc_id
+    assert target["doc_name"] == "E-201.md"
+    assert "0.8MPa" in target["text"]
+
+    dataset = _dataset(client, kb["id"])
+    case = _case(client, dataset["id"], {"question": "原始问题", "keywords": ["0.8MPa"]})
+
+    updated = client.patch(
+        f"/v1/eval/cases/{case['id']}",
+        json={
+            "question": "E-201 最大工作压力是多少",
+            "reference_chunk_ids": [target["id"]],
+            "reference_doc_ids": [doc_id],
+            "expected_answer": "0.8MPa",
+        },
+    )
+    assert updated.status_code == 200, updated.text
+    payload = updated.json()
+    assert payload["id"] == case["id"]
+    assert payload["question"] == "E-201 最大工作压力是多少"
+    assert payload["reference_chunk_ids"] == [target["id"]]
+    assert payload["reference_doc_ids"] == [doc_id]
+    assert payload["keywords"] == ["0.8MPa"]
+    assert payload["expected_answer"] == "0.8MPa"
+
+    # Partial update keeps untouched fields; empty labels are rejected.
+    cleared = client.patch(
+        f"/v1/eval/cases/{case['id']}",
+        json={"reference_chunk_ids": [], "reference_doc_ids": [], "keywords": []},
+    )
+    assert cleared.status_code == 400
+    assert client.patch("/v1/eval/cases/missing", json={"question": "x"}).status_code == 404
