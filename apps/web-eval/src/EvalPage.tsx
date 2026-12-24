@@ -1441,7 +1441,10 @@ export default function EvalPage({ config, health }: { config: Config; health: H
     }
   };
 
-  const runCompareItems: CompareItem[] = runs.map((run) => {
+  const comparableRuns = runs.filter((run) => run.status === 'done');
+  const comparableAnswerRuns = answerRuns.filter((run) => run.status === 'done');
+
+  const runCompareItems: CompareItem[] = comparableRuns.map((run) => {
     const metrics = run.metrics || {};
     return {
       id: run.id,
@@ -1452,7 +1455,7 @@ export default function EvalPage({ config, health }: { config: Config; health: H
     };
   });
 
-  const answerCompareItems: CompareItem[] = answerRuns.map((run) => {
+  const answerCompareItems: CompareItem[] = comparableAnswerRuns.map((run) => {
     const metrics = run.metrics || {};
     const answerable = Number(metrics.answerable_cases ?? 0);
     return {
@@ -1987,7 +1990,7 @@ export default function EvalPage({ config, health }: { config: Config; health: H
                         <span>历史记录</span>
                         <span className="row" style={{ gap: 8 }}>
                           <span className="faint">{runs.length} 次</span>
-                          {runs.length >= 2 ? (
+                          {comparableRuns.length >= 2 ? (
                             <button
                               type="button"
                               className="link-btn"
@@ -2121,7 +2124,7 @@ export default function EvalPage({ config, health }: { config: Config; health: H
                         <span>历史记录</span>
                         <span className="row" style={{ gap: 8 }}>
                           <span className="faint">{answerRuns.length} 次</span>
-                          {answerRuns.length >= 2 ? (
+                          {comparableAnswerRuns.length >= 2 ? (
                             <button
                               type="button"
                               className="link-btn"

@@ -26,8 +26,12 @@ export function ComparePickerModal({
   onConfirm: (ids: string[]) => void;
 }) {
   const [selected, setSelected] = useState<string[]>([]);
+  // Runs that are still active or did not finish cleanly have incomplete
+  // results; only completed runs can be compared.
+  const selectable = items.filter((item) => item.status === 'done');
 
   const toggle = (id: string) => {
+    if (!selectable.some((item) => item.id === id)) return;
     setSelected((current) => {
       if (current.includes(id)) return current.filter((item) => item !== id);
       if (current.length >= 2) return [current[1], id];
@@ -62,15 +66,23 @@ export function ComparePickerModal({
       <p className="faint" style={{ fontSize: 12.5 }}>
         {hint}
       </p>
+      {selectable.length < 2 ? (
+        <p className="faint" style={{ fontSize: 12.5 }}>
+          至少需要两次已完成的评测才能对比；未完成的评测不会出现在可选列表中。
+        </p>
+      ) : null}
       <div className="compare-picker">
         {items.map((item) => {
           const active = selected.includes(item.id);
+          const selectableItem = selectable.some((candidate) => candidate.id === item.id);
           return (
             <button
               type="button"
               key={item.id}
               className={`compare-option ${active ? 'active' : ''}`}
               aria-pressed={active}
+              disabled={!selectableItem}
+              title={selectableItem ? undefined : '评测尚未结束，暂不能对比'}
               onClick={() => toggle(item.id)}
             >
               <span className={`compare-check ${active ? 'on' : ''}`} aria-hidden="true">
