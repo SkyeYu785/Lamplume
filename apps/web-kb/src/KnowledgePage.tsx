@@ -16,6 +16,7 @@ import type {
   ChunkPage,
   Citation,
   Config,
+  DirectoryListing,
   DocumentOut,
   FolderSource,
   FolderSyncResponse,
@@ -591,6 +592,156 @@ function ChunkPreviewModal({
   );
 }
 
+function FolderIcon() {
+  return (
+    <svg
+      className="folder-picker-icon"
+      width="16"
+      height="16"
+      viewBox="0 0 24 24"
+      aria-hidden="true"
+    >
+      <path
+        d="M3 6.5A1.5 1.5 0 0 1 4.5 5h4.379a1.5 1.5 0 0 1 1.06.44l1.622 1.62a1.5 1.5 0 0 0 1.06.44H19.5A1.5 1.5 0 0 1 21 9v9.5a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5v-12Z"
+        fill="currentColor"
+      />
+    </svg>
+  );
+}
+
+function FolderPickerModal({
+  initialPath,
+  onPick,
+  onClose,
+}: {
+  initialPath: string;
+  onPick: (path: string) => void;
+  onClose: () => void;
+}) {
+  const toast = useToast();
+  const [listing, setListing] = useState<DirectoryListing | null>(null);
+  const [loading, setLoading] = useState(true);
+  const requestId = useRef(0);
+
+  const browse = useCallback(
+    async (target: string, options?: { silent?: boolean }) => {
+      const id = ++requestId.current;
+      setLoading(true);
+      try {
+        const query = target ? `?path=${encodeURIComponent(target)}` : '';
+        const next = await api<DirectoryListing>(`/fs/directories${query}`);
+        if (id !== requestId.current) return false;
+        setListing(next);
+        return true;
+      } catch (error) {
+        if (id === requestId.current && !options?.silent) {
+          toast(error instanceof Error ? error.message : String(error), 'err');
+        }
+        return false;
+      } finally {
+        if (id === requestId.current) setLoading(false);
+      }
+    },
+    [toast],
+  );
+
+  useEffect(() => {
+    const start = initialPath.trim();
+    void (async () => {
+      if (start && (await browse(start, { silent: true }))) return;
+      await browse('');
+    })();
+  }, [browse, initialPath]);
+
+  return (
+    <Modal
+      title="选择文件夹"
+      onClose={onClose}
+      width={620}
+      footer={
+        <>
+          <button type="button" className="btn" onClick={onClose}>
+            取消
+          </button>
+          <button
+            type="button"
+            className="btn primary"
+            disabled={!listing || loading}
+            onClick={() => listing && onPick(listing.path)}
+          >
+            选择当前文件夹
+          </button>
+        </>
+      }
+    >
+      <div className="folder-picker-bar">
+        <div className="folder-picker-current mono" title={listing?.path}>
+          {loading ? '加载中…' : listing?.path ?? '无法读取文件夹'}
+        </div>
+        <div className="folder-picker-actions">
+          <button
+            type="button"
+            className="btn sm"
+            disabled={loading || !listing}
+            onClick={() => listing && void browse(listing.home)}
+          >
+            主目录
+          </button>
+          <button
+            type="button"
+            className="btn sm"
+            disabled={loading || !listing?.parent}
+            onClick={() => listing?.parent && void browse(listing.parent)}
+          >
+            上一级
+          </button>
+        </div>
+      </div>
+      {listing && listing.roots.length > 1 ? (
+        <div className="folder-picker-roots">
+          {listing.roots.map((root) => (
+            <button
+              key={root.path}
+              type="button"
+              className={`folder-chip ${listing.path === root.path ? 'is-active' : ''}`}
+              disabled={loading}
+              onClick={() => void browse(root.path)}
+            >
+              {root.name}
+            </button>
+          ))}
+        </div>
+      ) : null}
+      <div className="folder-picker-list" role="listbox" aria-label="子文件夹">
+        {!listing ? (
+          <p className="faint">加载中…</p>
+        ) : !listing.directories.length ? (
+          <p className="faint">没有子文件夹，可直接选择当前文件夹</p>
+        ) : (
+          listing.directories.map((entry) => (
+            <button
+              key={entry.path}
+              type="button"
+              role="option"
+              aria-selected={false}
+              className="folder-picker-row"
+              disabled={loading}
+              title={entry.path}
+              onClick={() => void browse(entry.path)}
+            >
+              <FolderIcon />
+              <span className="folder-picker-name">{entry.name}</span>
+            </button>
+          ))
+        )}
+        {listing?.truncated ? (
+          <p className="faint">仅显示前 500 个子文件夹，可手动输入路径</p>
+        ) : null}
+      </div>
+    </Modal>
+  );
+}
+
 function FolderSourcesModal({
   kb,
   onClose,
@@ -607,6 +758,7 @@ function FolderSourcesModal({
   const [path, setPath] = useState('');
   const [adding, setAdding] = useState(false);
   const [syncingId, setSyncingId] = useState<string | null>(null);
+  const [pickerOpen, setPickerOpen] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -709,10 +861,13 @@ function FolderSourcesModal({
           type="text"
           value={path}
           onChange={(event) => setPath(event.target.value)}
-          placeholder="输入文件夹绝对路径，例如 /Users/me/Notes"
+          placeholder="输入文件夹绝对路径，或点击右侧选择"
           aria-label="文件夹路径"
           autoFocus
         />
+        <button type="button" className="btn" onClick={() => setPickerOpen(true)}>
+          选择文件夹
+        </button>
         <button type="submit" className="btn primary" disabled={adding}>
           {adding ? '添加中…' : '添加文件夹'}
         </button>
@@ -755,6 +910,16 @@ function FolderSourcesModal({
         </div>
       )}
       {dialog}
+      {pickerOpen ? (
+        <FolderPickerModal
+          initialPath={path}
+          onPick={(picked) => {
+            setPath(picked);
+            setPickerOpen(false);
+          }}
+          onClose={() => setPickerOpen(false)}
+        />
+      ) : null}
     </Modal>
   );
 }

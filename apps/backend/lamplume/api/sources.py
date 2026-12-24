@@ -6,6 +6,7 @@ from fastapi import APIRouter, BackgroundTasks, HTTPException
 
 from .. import db
 from ..models import (
+    DirectoryListing,
     DocumentOut,
     FolderSourceCreate,
     FolderSourceOut,
@@ -21,6 +22,14 @@ router = APIRouter(tags=["sources"])
 def _process_pending(background: BackgroundTasks, pending_ids: list[str]) -> None:
     for doc_id in pending_ids:
         background.add_task(ingestion.process_document, doc_id)
+
+
+@router.get("/fs/directories", response_model=DirectoryListing)
+def browse_directories(path: str = "") -> dict:
+    try:
+        return sources.list_directories(path)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.get(

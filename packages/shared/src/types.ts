@@ -139,6 +139,20 @@ export type FolderSource = {
   updated_at: string;
 };
 
+export type DirectoryEntry = {
+  name: string;
+  path: string;
+};
+
+export type DirectoryListing = {
+  path: string;
+  parent: string | null;
+  home: string;
+  roots: DirectoryEntry[];
+  directories: DirectoryEntry[];
+  truncated: boolean;
+};
+
 export type FolderSyncResponse = {
   source: FolderSource;
   added: number;

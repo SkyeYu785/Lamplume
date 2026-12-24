@@ -112,6 +112,20 @@ class FolderSourceOut(BaseModel):
     updated_at: str
 
 
+class DirectoryEntry(BaseModel):
+    name: str
+    path: str
+
+
+class DirectoryListing(BaseModel):
+    path: str
+    parent: str | None = None
+    home: str
+    roots: list[DirectoryEntry] = Field(default_factory=list)
+    directories: list[DirectoryEntry] = Field(default_factory=list)
+    truncated: bool = False
+
+
 class FolderSyncResponse(BaseModel):
     source: FolderSourceOut
     added: int = 0

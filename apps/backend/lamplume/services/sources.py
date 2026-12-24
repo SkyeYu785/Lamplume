@@ -165,6 +165,73 @@ def list_folder_sources(kb_id: str) -> list[dict]:
     return [source_payload(row) for row in rows]
 
 
+_MAX_DIRECTORY_ENTRIES = 500
+
+
+def _directory_roots() -> list[dict[str, str]]:
+    if sys.platform == "win32":
+        try:
+            import ctypes
+
+            bitmask = ctypes.windll.kernel32.GetLogicalDrives()
+        except (AttributeError, OSError):
+            bitmask = 0
+        roots: list[dict[str, str]] = []
+        if bitmask:
+            for index in range(26):
+                if bitmask & (1 << index):
+                    drive = f"{chr(ord('A') + index)}:\\"
+                    roots.append({"name": drive, "path": drive})
+        if roots:
+            return roots
+    return [{"name": os.sep, "path": os.sep}]
+
+
+def list_directories(path: str = "") -> dict:
+    """List sub-directories of ``path`` on the host running the service.
+
+    An empty ``path`` starts from the user's home directory.  Only directory
+    names are returned; hidden entries (dot-prefixed) and unreadable ones are
+    skipped.
+    """
+    raw = (path or "").strip()
+    if raw:
+        try:
+            current = Path(raw).expanduser().resolve(strict=True)
+        except (OSError, RuntimeError) as exc:
+            raise ValueError(f"文件夹不存在或无法访问：{raw}") from exc
+        if not current.is_dir():
+            raise ValueError(f"不是文件夹：{raw}")
+    else:
+        current = Path.home().resolve()
+
+    directories: list[dict[str, str]] = []
+    try:
+        with os.scandir(current) as entries:
+            for entry in entries:
+                if entry.name.startswith("."):
+                    continue
+                try:
+                    if not entry.is_dir():
+                        continue
+                except OSError:
+                    continue
+                directories.append({"name": entry.name, "path": str(current / entry.name)})
+    except OSError as exc:
+        raise ValueError(f"无法读取文件夹：{current}") from exc
+    directories.sort(key=lambda item: item["name"].lower())
+    truncated = len(directories) > _MAX_DIRECTORY_ENTRIES
+    parent_path = current.parent
+    return {
+        "path": str(current),
+        "parent": None if parent_path == current else str(parent_path),
+        "home": str(Path.home()),
+        "roots": _directory_roots(),
+        "directories": directories[:_MAX_DIRECTORY_ENTRIES],
+        "truncated": truncated,
+    }
+
+
 def create_folder_source(kb_id: str, path: str, name: str = "") -> dict:
     raw = Path(path).expanduser()
     try:

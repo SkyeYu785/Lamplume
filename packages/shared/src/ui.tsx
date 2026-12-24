@@ -49,6 +49,8 @@ export function ToastProvider({ children }: { children: ReactNode }) {
 }
 
 /* ------------------------------------------------------------------- modal */
+const modalStack: symbol[] = [];
+
 export function Modal({
   title,
   onClose,
@@ -62,13 +64,24 @@ export function Modal({
   footer?: ReactNode;
   width?: number;
 }) {
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
   useEffect(() => {
+    const token = Symbol('modal');
+    modalStack.push(token);
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose();
+      if (event.key === 'Escape' && modalStack[modalStack.length - 1] === token) {
+        onCloseRef.current();
+      }
     };
     document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [onClose]);
+    return () => {
+      document.removeEventListener('keydown', onKey);
+      const index = modalStack.indexOf(token);
+      if (index >= 0) modalStack.splice(index, 1);
+    };
+  }, []);
 
   return createPortal(
     <div

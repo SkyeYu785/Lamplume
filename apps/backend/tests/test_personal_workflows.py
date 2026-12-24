@@ -262,6 +262,35 @@ def test_folder_source_sync_add_update_remove(client, kb, tmp_path: Path):
     assert client.get(f"/v1/knowledge-bases/{kb['id']}/sources").json()[0]["document_count"] == 0
 
 
+def test_browse_directories_lists_subfolders(client, tmp_path: Path):
+    folder = tmp_path / "library"
+    (folder / "beta").mkdir(parents=True)
+    (folder / "Alpha").mkdir()
+    (folder / ".hidden").mkdir()
+    (folder / "note.md").write_text("hello", encoding="utf-8")
+
+    default = client.get("/v1/fs/directories")
+    assert default.status_code == 200, default.text
+    default_data = default.json()
+    assert default_data["path"] == str(Path.home().resolve())
+    assert default_data["home"] == str(Path.home())
+    assert default_data["roots"]
+
+    listed = client.get("/v1/fs/directories", params={"path": str(folder)})
+    assert listed.status_code == 200, listed.text
+    data = listed.json()
+    assert data["path"] == str(folder.resolve())
+    assert data["parent"] == str(folder.resolve().parent)
+    assert [item["name"] for item in data["directories"]] == ["Alpha", "beta"]
+    assert data["directories"][0]["path"] == str(folder.resolve() / "Alpha")
+    assert data["truncated"] is False
+
+    missing = client.get("/v1/fs/directories", params={"path": str(tmp_path / "missing")})
+    assert missing.status_code == 400
+    not_dir = client.get("/v1/fs/directories", params={"path": str(folder / "note.md")})
+    assert not_dir.status_code == 400
+
+
 def test_url_import_creates_document(client, kb, monkeypatch):
     html = "<html><head><title>网页标题</title></head><body><nav>导航</nav><main><h1>正文</h1><p>网页里的重要信息是蓝色。</p></main></body></html>"
 
