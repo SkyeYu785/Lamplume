@@ -100,6 +100,11 @@ class FolderSourceCreate(BaseModel):
     name: str = Field(default="", max_length=120)
 
 
+class FolderSourceUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    enabled: bool | None = None
+
+
 class FolderSourceOut(BaseModel):
     id: str
     kb_id: str
@@ -133,6 +138,27 @@ class FolderSyncResponse(BaseModel):
     removed: int = 0
     skipped: int = 0
     errors: list[str] = Field(default_factory=list)
+    total: int = 0
+    cancelled: bool = False
+
+
+class FolderSyncJob(BaseModel):
+    source_id: str
+    kb_id: str = ""
+    status: Literal["idle", "queued", "running", "done", "failed", "cancelled"] = "idle"
+    progress: int = 0
+    processed: int = 0
+    total: int = 0
+    added: int = 0
+    updated: int = 0
+    removed: int = 0
+    skipped: int = 0
+    errors: list[str] = Field(default_factory=list)
+    error: str | None = None
+    cancel_requested: bool = False
+    started_at: str | None = None
+    finished_at: str | None = None
+    updated_at: str | None = None
 
 
 class UrlImportRequest(BaseModel):

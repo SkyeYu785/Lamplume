@@ -66,6 +66,29 @@ CREATE TABLE IF NOT EXISTS folder_sources (
     UNIQUE(kb_id, path)
 );
 
+CREATE TABLE IF NOT EXISTS folder_sync_jobs (
+    id               TEXT PRIMARY KEY,
+    source_id        TEXT NOT NULL REFERENCES folder_sources(id) ON DELETE CASCADE,
+    kb_id            TEXT NOT NULL,
+    status           TEXT NOT NULL DEFAULT 'queued',
+    progress         INTEGER NOT NULL DEFAULT 0,
+    processed        INTEGER NOT NULL DEFAULT 0,
+    total            INTEGER NOT NULL DEFAULT 0,
+    added            INTEGER NOT NULL DEFAULT 0,
+    updated          INTEGER NOT NULL DEFAULT 0,
+    removed          INTEGER NOT NULL DEFAULT 0,
+    skipped          INTEGER NOT NULL DEFAULT 0,
+    errors           TEXT NOT NULL DEFAULT '[]',
+    error            TEXT,
+    cancel_requested INTEGER NOT NULL DEFAULT 0,
+    started_at       TEXT,
+    finished_at      TEXT,
+    created_at       TEXT NOT NULL,
+    updated_at       TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_folder_sync_jobs_source
+    ON folder_sync_jobs(source_id, created_at DESC);
+
 CREATE TABLE IF NOT EXISTS chunks (
     id            TEXT PRIMARY KEY,
     kb_id         TEXT NOT NULL REFERENCES knowledge_bases(id) ON DELETE CASCADE,
@@ -244,6 +267,10 @@ def _migrate(conn: sqlite3.Connection) -> None:
         " ON documents(source_id, source_path)"
     )
     conn.execute("CREATE INDEX IF NOT EXISTS idx_folder_sources_kb ON folder_sources(kb_id)")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_folder_sync_jobs_source"
+        " ON folder_sync_jobs(source_id, created_at DESC)"
+    )
     conn.execute(
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_datasets_document"
         " ON eval_datasets(document_id) WHERE document_id IS NOT NULL"

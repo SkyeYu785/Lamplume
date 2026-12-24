@@ -84,6 +84,12 @@ async def lifespan(_: FastAPI):
             )
     except Exception:  # noqa: BLE001 - never block startup on recovery
         logger.warning("startup evaluation run recovery failed", exc_info=True)
+    try:
+        sync_jobs = sources_service.recover_interrupted_sync_jobs()
+        if sync_jobs:
+            logger.info("marked %d interrupted folder sync job(s)", sync_jobs)
+    except Exception:  # noqa: BLE001 - never block startup on recovery
+        logger.warning("startup folder sync recovery failed", exc_info=True)
     if interrupted:
         logger.info("resuming %d interrupted document(s)", len(interrupted))
         ingestion.start_background_processing(interrupted)

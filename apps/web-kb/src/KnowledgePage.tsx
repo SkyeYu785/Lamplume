@@ -20,7 +20,7 @@ import type {
   DirectoryListing,
   DocumentOut,
   FolderSource,
-  FolderSyncResponse,
+  FolderSyncJob,
   Health,
   KnowledgeBase,
   KnowledgeBaseImportResponse,
@@ -756,6 +756,10 @@ function FolderPickerModal({
   );
 }
 
+function isSyncJobActive(job: FolderSyncJob | null | undefined): boolean {
+  return job?.status === 'queued' || job?.status === 'running';
+}
+
 function FolderSourcesModal({
   kb,
   onClose,
@@ -768,16 +772,37 @@ function FolderSourcesModal({
   const toast = useToast();
   const { confirm, dialog } = useConfirm();
   const [items, setItems] = useState<FolderSource[]>([]);
+  const [jobs, setJobs] = useState<Record<string, FolderSyncJob>>({});
   const [loading, setLoading] = useState(true);
   const [path, setPath] = useState('');
   const [adding, setAdding] = useState(false);
-  const [syncingId, setSyncingId] = useState<string | null>(null);
+  const [togglingId, setTogglingId] = useState<string | null>(null);
+  const [cancellingId, setCancellingId] = useState<string | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
+  const jobsRef = useRef<Record<string, FolderSyncJob>>({});
+
+  const applyJob = useCallback((job: FolderSyncJob) => {
+    jobsRef.current = { ...jobsRef.current, [job.source_id]: job };
+    setJobs(jobsRef.current);
+  }, []);
 
   const load = useCallback(async () => {
     try {
       const list = await api<FolderSource[]>(`/knowledge-bases/${kb.id}/sources`);
       setItems(list);
+      const results = await Promise.allSettled(
+        list.map((source) => api<FolderSyncJob>(`/sources/${source.id}/sync`)),
+      );
+      const ids = new Set(list.map((source) => source.id));
+      const merged: Record<string, FolderSyncJob> = {};
+      for (const [sourceId, job] of Object.entries(jobsRef.current)) {
+        if (ids.has(sourceId)) merged[sourceId] = job;
+      }
+      for (const result of results) {
+        if (result.status === 'fulfilled') merged[result.value.source_id] = result.value;
+      }
+      jobsRef.current = merged;
+      setJobs(merged);
     } catch (error) {
       toast(error instanceof Error ? error.message : String(error), 'err');
     } finally {
@@ -788,6 +813,65 @@ function FolderSourcesModal({
   useEffect(() => {
     void load();
   }, [load]);
+
+  const loadRef = useRef(load);
+  loadRef.current = load;
+  const onChangedRef = useRef(onChanged);
+  onChangedRef.current = onChanged;
+
+  const activeKey = Object.values(jobs)
+    .filter((job) => isSyncJobActive(job))
+    .map((job) => job.source_id)
+    .sort()
+    .join(',');
+
+  useEffect(() => {
+    if (!activeKey) return;
+    const sourceIds = activeKey.split(',');
+    let disposed = false;
+    let timer: number | undefined;
+    const poll = async () => {
+      const results = await Promise.allSettled(
+        sourceIds.map((sourceId) => api<FolderSyncJob>(`/sources/${sourceId}/sync`)),
+      );
+      if (disposed) return;
+      const completed: FolderSyncJob[] = [];
+      for (const result of results) {
+        if (result.status !== 'fulfilled') continue;
+        const job = result.value;
+        const before = jobsRef.current[job.source_id];
+        applyJob(job);
+        if (isSyncJobActive(before) && !isSyncJobActive(job)) completed.push(job);
+      }
+      if (completed.length) {
+        for (const job of completed) {
+          if (job.status === 'done') {
+            const summary = `新增 ${job.added}，更新 ${job.updated}，移除 ${job.removed}，跳过 ${job.skipped}`;
+            toast(
+              job.errors.length
+                ? `同步完成：${summary}；${job.errors.length} 个文件出错，可展开查看详情`
+                : `同步完成：${summary}`,
+              job.errors.length ? 'warn' : 'ok',
+            );
+          } else if (job.status === 'failed') {
+            toast(`同步失败：${job.error || '未知错误'}`, 'err');
+          } else if (job.status === 'cancelled') {
+            toast('已取消同步', 'warn');
+          }
+        }
+        await loadRef.current();
+        onChangedRef.current();
+      }
+      if (!disposed) {
+        timer = window.setTimeout(() => void poll(), 900);
+      }
+    };
+    timer = window.setTimeout(() => void poll(), 600);
+    return () => {
+      disposed = true;
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [activeKey, applyJob, toast]);
 
   const add = async () => {
     const value = path.trim();
@@ -813,24 +897,58 @@ function FolderSourcesModal({
   };
 
   const sync = async (source: FolderSource) => {
-    setSyncingId(source.id);
     try {
-      const result = await api<FolderSyncResponse>(`/sources/${source.id}/sync`, {
+      const job = await api<FolderSyncJob>(`/sources/${source.id}/sync-jobs`, {
         method: 'POST',
       });
-      const summary = `新增 ${result.added}，更新 ${result.updated}，移除 ${result.removed}，跳过 ${result.skipped}`;
-      toast(
-        result.errors.length
-          ? `同步完成：${summary}；${result.errors.length} 个文件出错`
-          : `同步完成：${summary}`,
-        result.errors.length ? 'warn' : 'ok',
-      );
-      await load();
-      onChanged();
+      applyJob(job);
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 409) {
+        const latest = await api<FolderSyncJob>(`/sources/${source.id}/sync`).catch(() => null);
+        if (latest) applyJob(latest);
+        toast('该文件夹正在同步中，请等待完成或取消', 'warn');
+      } else {
+        toast(error instanceof Error ? error.message : String(error), 'err');
+      }
+    }
+  };
+
+  const cancelSync = async (source: FolderSource) => {
+    setCancellingId(source.id);
+    try {
+      const job = await api<FolderSyncJob>(`/sources/${source.id}/sync/cancel`, {
+        method: 'POST',
+      });
+      applyJob(job);
+      if (job.status === 'cancelled') {
+        toast('已取消同步', 'ok');
+        await load();
+        onChanged();
+      } else {
+        toast('正在取消同步…', 'ok');
+      }
     } catch (error) {
       toast(error instanceof Error ? error.message : String(error), 'err');
     } finally {
-      setSyncingId(null);
+      setCancellingId(null);
+    }
+  };
+
+  const toggleEnabled = async (source: FolderSource, enabled: boolean) => {
+    setTogglingId(source.id);
+    try {
+      const updated = await api<FolderSource>(`/sources/${source.id}`, {
+        method: 'PATCH',
+        json: { enabled },
+      });
+      setItems((current) =>
+        current.map((item) => (item.id === updated.id ? updated : item)),
+      );
+      toast(enabled ? '已启用启动时自动同步' : '已停用启动时自动同步', 'ok');
+    } catch (error) {
+      toast(error instanceof Error ? error.message : String(error), 'err');
+    } finally {
+      setTogglingId(null);
     }
   };
 
@@ -854,7 +972,7 @@ function FolderSourcesModal({
     <Modal
       title={`文件夹同步 · ${kb.name}`}
       onClose={onClose}
-      width={700}
+      width={720}
       footer={
         <button type="button" className="btn" onClick={onClose}>
           关闭
@@ -862,7 +980,7 @@ function FolderSourcesModal({
       }
     >
       <p className="muted modal-hint">
-        添加本地文件夹后，灯翎会递归扫描支持格式的文件并增量同步；点击同步会新增、更新变更文件并移除已删除文件，应用启动时也会自动同步。
+        添加本地文件夹后，灯翎会递归扫描支持格式的文件并增量同步；点击同步会在后台执行并显示进度，可随时取消；可展开查看全部错误详情。勾选「自动同步」后，应用启动时也会自动同步。
       </p>
       <form
         className="source-add"
@@ -892,35 +1010,117 @@ function FolderSourcesModal({
         <p className="faint">还没有同步文件夹</p>
       ) : (
         <div className="source-list">
-          {items.map((source) => (
-            <div className="source-row" key={source.id}>
-              <div className="source-main">
-                <div className="source-name">{source.name || source.path}</div>
-                <div className="source-path mono">{source.path}</div>
-                <div className="source-meta muted">
-                  {source.document_count} 篇文档 ·{' '}
-                  {source.last_scan_at ? `上次同步 ${fmtTime(source.last_scan_at)}` : '尚未同步'}
+          {items.map((source) => {
+            const job = jobs[source.id];
+            const active = isSyncJobActive(job);
+            const cancelling = cancellingId === source.id || Boolean(job?.cancel_requested);
+            return (
+              <div
+                className={`source-row${source.enabled ? '' : ' is-disabled'}`}
+                key={source.id}
+              >
+                <div className="source-main">
+                  <div className="source-name">
+                    {source.name || source.path}
+                    {!source.enabled ? <span className="pill">已停用</span> : null}
+                  </div>
+                  <div className="source-path mono">{source.path}</div>
+                  <div className="source-meta muted">
+                    {source.document_count} 篇文档 ·{' '}
+                    {source.last_scan_at
+                      ? `上次同步 ${fmtTime(source.last_scan_at)}`
+                      : '尚未同步'}
+                  </div>
+                  {active && job ? (
+                    <div
+                      className="source-progress"
+                      role="progressbar"
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                      aria-valuenow={job.progress}
+                    >
+                      <div className="doc-progress-track">
+                        <span style={{ width: `${Math.min(100, job.progress)}%` }} />
+                      </div>
+                      <span className="faint">
+                        {job.cancel_requested
+                          ? '正在取消…'
+                          : job.status === 'queued'
+                            ? '排队等待同步…'
+                            : `正在同步 ${job.processed}/${job.total}（${job.progress}%）`}
+                      </span>
+                    </div>
+                  ) : null}
+                  {!active && job && job.status === 'done' ? (
+                    <div className="source-meta muted">
+                      上次同步：新增 {job.added}，更新 {job.updated}，移除 {job.removed}，跳过{' '}
+                      {job.skipped}
+                    </div>
+                  ) : null}
+                  {!active && job && job.status === 'failed' ? (
+                    <div className="err-text source-error-line">
+                      同步失败：{job.error || '未知错误'}
+                    </div>
+                  ) : null}
+                  {!active && job && job.status === 'cancelled' ? (
+                    <div className="warn-text source-error-line">
+                      同步已取消（已处理 {job.processed}/{job.total}）
+                    </div>
+                  ) : null}
+                  {job && job.errors.length ? (
+                    <details className="source-errors">
+                      <summary>查看全部 {job.errors.length} 条同步错误</summary>
+                      <ul>
+                        {job.errors.map((message, index) => (
+                          <li key={`${index}-${message}`}>{message}</li>
+                        ))}
+                      </ul>
+                    </details>
+                  ) : null}
+                </div>
+                <div className="source-row-actions">
+                  <label
+                    className="source-toggle"
+                    title="启用后应用启动时会自动同步该文件夹"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={source.enabled}
+                      disabled={togglingId === source.id}
+                      onChange={(event) => void toggleEnabled(source, event.target.checked)}
+                    />
+                    <span>自动同步</span>
+                  </label>
+                  {active ? (
+                    <button
+                      type="button"
+                      className="btn sm"
+                      disabled={cancelling}
+                      onClick={() => void cancelSync(source)}
+                    >
+                      {cancelling ? '取消中…' : '取消同步'}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn sm"
+                      onClick={() => void sync(source)}
+                    >
+                      同步
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="link-btn danger"
+                    disabled={active}
+                    onClick={() => void remove(source)}
+                  >
+                    移除
+                  </button>
                 </div>
               </div>
-              <div className="source-row-actions">
-                <button
-                  type="button"
-                  className="btn sm"
-                  disabled={syncingId === source.id}
-                  onClick={() => void sync(source)}
-                >
-                  {syncingId === source.id ? '同步中…' : '同步'}
-                </button>
-                <button
-                  type="button"
-                  className="link-btn danger"
-                  onClick={() => void remove(source)}
-                >
-                  移除
-                </button>
-              </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
       {dialog}

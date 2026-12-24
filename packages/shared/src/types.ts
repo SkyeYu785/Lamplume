@@ -160,6 +160,29 @@ export type FolderSyncResponse = {
   removed: number;
   skipped: number;
   errors: string[];
+  total?: number;
+  cancelled?: boolean;
+};
+
+export type FolderSyncJobStatus = 'idle' | 'queued' | 'running' | 'done' | 'failed' | 'cancelled';
+
+export type FolderSyncJob = {
+  source_id: string;
+  kb_id: string;
+  status: FolderSyncJobStatus;
+  progress: number;
+  processed: number;
+  total: number;
+  added: number;
+  updated: number;
+  removed: number;
+  skipped: number;
+  errors: string[];
+  error: string | null;
+  cancel_requested: boolean;
+  started_at: string | null;
+  finished_at: string | null;
+  updated_at: string | null;
 };
 
 export type KnowledgeBaseImportResponse = {

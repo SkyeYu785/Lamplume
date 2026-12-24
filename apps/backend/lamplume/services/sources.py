@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import html
 import io
+import json
 import ipaddress
 import logging
 import os
@@ -287,13 +288,176 @@ def _is_hidden_relative(relative: Path) -> bool:
     return any(part.startswith(".") for part in relative.parts)
 
 
-def sync_folder_source(source_id: str) -> dict:
+def recover_interrupted_sync_jobs() -> int:
+    """Mark folder sync jobs interrupted by a restart as failed (retryable)."""
+    timestamp = db.now()
+    return db.execute(
+        "UPDATE folder_sync_jobs SET status = 'failed', error = ?, finished_at = ?,"
+        " updated_at = ? WHERE status IN ('queued', 'running')",
+        ("服务重启中断，可重试", timestamp, timestamp),
+    )
+
+
+def active_folder_sync_job(source_id: str) -> dict | None:
+    return db.query_one(
+        "SELECT * FROM folder_sync_jobs WHERE source_id = ?"
+        " AND status IN ('queued', 'running')"
+        " ORDER BY created_at DESC, rowid DESC LIMIT 1",
+        (source_id,),
+    )
+
+
+def latest_folder_sync_job(source_id: str) -> dict | None:
+    return db.query_one(
+        "SELECT * FROM folder_sync_jobs WHERE source_id = ?"
+        " ORDER BY created_at DESC, rowid DESC LIMIT 1",
+        (source_id,),
+    )
+
+
+def create_folder_sync_job(source_id: str) -> dict:
+    source = db.query_one("SELECT * FROM folder_sources WHERE id = ?", (source_id,))
+    if source is None:
+        raise KeyError(source_id)
+    job_id = uuid.uuid4().hex
+    timestamp = db.now()
+    db.execute(
+        """
+        INSERT INTO folder_sync_jobs
+            (id, source_id, kb_id, status, progress, processed, total, added, updated,
+             removed, skipped, errors, error, cancel_requested, started_at, finished_at,
+             created_at, updated_at)
+        VALUES (?, ?, ?, 'queued', 0, 0, 0, 0, 0, 0, 0, '[]', NULL, 0, NULL, NULL, ?, ?)
+        """,
+        (job_id, source_id, source["kb_id"], timestamp, timestamp),
+    )
+    row = db.query_one("SELECT * FROM folder_sync_jobs WHERE id = ?", (job_id,))
+    assert row is not None
+    return row
+
+
+def cancel_folder_sync_job(source_id: str) -> dict | None:
+    job = active_folder_sync_job(source_id)
+    if job is None:
+        return None
+    timestamp = db.now()
+    db.execute(
+        "UPDATE folder_sync_jobs SET cancel_requested = 1, updated_at = ? WHERE id = ?",
+        (timestamp, job["id"]),
+    )
+    # A job that has not started yet can be cancelled immediately.
+    db.execute(
+        "UPDATE folder_sync_jobs SET status = 'cancelled', finished_at = ?, updated_at = ?"
+        " WHERE id = ? AND status = 'queued'",
+        (timestamp, timestamp, job["id"]),
+    )
+    return db.query_one("SELECT * FROM folder_sync_jobs WHERE id = ?", (job["id"],))
+
+
+def _sync_job_cancel_requested(job_id: str) -> bool:
+    row = db.query_one(
+        "SELECT status, cancel_requested FROM folder_sync_jobs WHERE id = ?", (job_id,)
+    )
+    if row is None:
+        return True
+    return bool(row["cancel_requested"]) or row["status"] == "cancelled"
+
+
+def update_folder_source(
+    source_id: str, *, name: str | None = None, enabled: bool | None = None
+) -> dict | None:
+    existing = db.query_one("SELECT * FROM folder_sources WHERE id = ?", (source_id,))
+    if existing is None:
+        return None
+    updates: list[str] = []
+    params: list[object] = []
+    if name is not None:
+        cleaned = name.strip()
+        if not cleaned:
+            raise ValueError("名称不能为空")
+        updates.append("name = ?")
+        params.append(cleaned[:120])
+    if enabled is not None:
+        updates.append("enabled = ?")
+        params.append(1 if enabled else 0)
+    if updates:
+        updates.append("updated_at = ?")
+        params.append(db.now())
+        params.append(source_id)
+        db.execute(
+            f"UPDATE folder_sources SET {', '.join(updates)} WHERE id = ?", params
+        )
+    row = _source_row(source_id)
+    return source_payload(row) if row is not None else None
+
+
+def _finish_sync_job(
+    job_id: str | None,
+    status: str,
+    *,
+    processed: int,
+    total: int,
+    summary: dict,
+    error: str | None = None,
+) -> None:
+    if not job_id:
+        return
+    timestamp = db.now()
+    progress = 100 if status == "done" else (
+        int(processed * 100 / total) if total > 0 else 0
+    )
+    db.execute(
+        "UPDATE folder_sync_jobs SET status = ?, progress = ?, processed = ?, total = ?,"
+        " added = ?, updated = ?, removed = ?, skipped = ?, errors = ?, error = ?,"
+        " finished_at = ?, updated_at = ? WHERE id = ?",
+        (
+            status,
+            progress,
+            processed,
+            total,
+            summary["added"],
+            summary["updated"],
+            summary["removed"],
+            summary["skipped"],
+            json.dumps(summary["errors"], ensure_ascii=False),
+            error,
+            timestamp,
+            timestamp,
+            job_id,
+        ),
+    )
+
+
+def sync_folder_source(source_id: str, *, job_id: str | None = None) -> dict:
     source = db.query_one("SELECT * FROM folder_sources WHERE id = ?", (source_id,))
     if source is None:
         raise KeyError(source_id)
     root = Path(source["path"])
     if not root.is_dir():
         raise ValueError(f"文件夹不存在或无法访问：{source['path']}")
+
+    summary: dict = {
+        "added": 0,
+        "updated": 0,
+        "removed": 0,
+        "skipped": 0,
+        "errors": [],
+        "pending_ids": [],
+        "total": 0,
+        "cancelled": False,
+    }
+    if job_id:
+        timestamp = db.now()
+        claimed = db.execute(
+            "UPDATE folder_sync_jobs SET status = 'running', started_at = ?, updated_at = ?"
+            " WHERE id = ? AND status = 'queued'",
+            (timestamp, timestamp, job_id),
+        )
+        if not claimed:
+            summary["cancelled"] = True
+            row = _source_row(source_id)
+            summary["source"] = source_payload(row) if row is not None else None
+            return summary
 
     kb_id = source["kb_id"]
     settings = get_settings()
@@ -311,132 +475,208 @@ def sync_folder_source(source_id: str) -> dict:
             (kb_id,),
         )
     }
-
-    summary = {
-        "added": 0,
-        "updated": 0,
-        "removed": 0,
-        "skipped": 0,
-        "errors": [],
-        "pending_ids": [],
-    }
     seen: set[str] = set()
 
-    candidates: list[tuple[Path, Path]] = []
-    for path in sorted(root.rglob("*")):
-        if not path.is_file() or path.is_symlink():
-            continue
-        relative = path.relative_to(root)
-        if _is_hidden_relative(relative):
-            continue
-        if path.suffix.lower() not in SUPPORTED_EXTENSIONS:
-            continue
-        candidates.append((path, relative))
+    def cancelled() -> bool:
+        return bool(job_id and _sync_job_cancel_requested(job_id))
 
-    for path, relative in candidates:
-        rel = relative.as_posix()
-        seen.add(rel)
-        try:
-            if path.stat().st_size > max_bytes:
-                summary["skipped"] += 1
-                summary["errors"].append(f"{rel}: 超过大小限制（{settings.max_upload_mb}MB）")
-                continue
-            data = path.read_bytes()
-            if not data:
-                summary["skipped"] += 1
-                continue
-            ext = detect_extension_from_bytes(path.name, data)
-            if ext not in SUPPORTED_EXTENSIONS:
-                summary["skipped"] += 1
-                summary["errors"].append(f"{rel}: 不支持的文件类型")
-                continue
-            digest = hashlib.sha256(data).hexdigest()
-            existing = by_path.get(rel)
-            if existing is not None:
-                status = existing.get("status")
-                healthy = status == "ready" or (
-                    status in {"pending", "processing", "indexed"}
-                    and not existing.get("error")
-                )
-                if (
-                    existing.get("content_hash") == digest
-                    and existing.get("ext") == ext
-                    and healthy
-                ):
+    candidates: list[tuple[Path, Path]] = []
+    try:
+        for path in root.rglob("*"):
+            if cancelled():
+                summary["cancelled"] = True
+                break
+            try:
+                if not path.is_file() or path.is_symlink():
+                    continue
+                relative = path.relative_to(root)
+                if _is_hidden_relative(relative):
+                    continue
+                if path.suffix.lower() not in SUPPORTED_EXTENSIONS:
+                    continue
+                candidates.append((path, relative))
+            except OSError as exc:
+                summary["errors"].append(f"{path.name}: {exc}")
+    except OSError as exc:
+        summary["errors"].append(str(exc))
+
+    candidates.sort(key=lambda item: item[1].as_posix())
+    summary["total"] = len(candidates)
+    if job_id:
+        db.execute(
+            "UPDATE folder_sync_jobs SET total = ?, progress = 0, processed = 0,"
+            " updated_at = ? WHERE id = ?",
+            (len(candidates), db.now(), job_id),
+        )
+
+    processed = 0
+    if not summary["cancelled"]:
+        for index, (path, relative) in enumerate(candidates, start=1):
+            if cancelled():
+                summary["cancelled"] = True
+                break
+            processed = index
+            rel = relative.as_posix()
+            seen.add(rel)
+            try:
+                if path.stat().st_size > max_bytes:
+                    summary["skipped"] += 1
+                    summary["errors"].append(f"{rel}: 超过大小限制（{settings.max_upload_mb}MB）")
+                    continue
+                data = path.read_bytes()
+                if not data:
                     summary["skipped"] += 1
                     continue
-                doc_id = existing["id"]
+                ext = detect_extension_from_bytes(path.name, data)
+                if ext not in SUPPORTED_EXTENSIONS:
+                    summary["skipped"] += 1
+                    summary["errors"].append(f"{rel}: 不支持的文件类型")
+                    continue
+                digest = hashlib.sha256(data).hexdigest()
+                existing = by_path.get(rel)
+                if existing is not None:
+                    status = existing.get("status")
+                    healthy = status == "ready" or (
+                        status in {"pending", "processing", "indexed"}
+                        and not existing.get("error")
+                    )
+                    if (
+                        existing.get("content_hash") == digest
+                        and existing.get("ext") == ext
+                        and healthy
+                    ):
+                        summary["skipped"] += 1
+                        continue
+                    doc_id = existing["id"]
+                    target = settings.upload_dir / f"{doc_id}{ext}"
+                    if Path(existing["path"]) != target:
+                        Path(existing["path"]).unlink(missing_ok=True)
+                    target.write_bytes(data)
+                    db.execute(
+                        """
+                        UPDATE documents
+                        SET name = ?, path = ?, ext = ?, size = ?, content_hash = ?,
+                            status = 'pending', error = NULL, chunk_count = 0, char_count = 0,
+                            parser_version = '', progress = 0, stage = '排队中', updated_at = ?
+                        WHERE id = ?
+                        """,
+                        (rel, str(target), ext, len(data), digest, db.now(), doc_id),
+                    )
+                    old_hash = str(existing.get("content_hash") or "")
+                    if old_hash:
+                        hash_index.pop(old_hash, None)
+                    hash_index[digest] = existing
+                    summary["updated"] += 1
+                    summary["pending_ids"].append(doc_id)
+                    continue
+
+                other = hash_index.get(digest)
+                if other is not None and str(other.get("source_id") or "") != source_id:
+                    summary["skipped"] += 1
+                    continue
+
+                doc_id = uuid.uuid4().hex
                 target = settings.upload_dir / f"{doc_id}{ext}"
-                if Path(existing["path"]) != target:
-                    Path(existing["path"]).unlink(missing_ok=True)
                 target.write_bytes(data)
+                timestamp = db.now()
                 db.execute(
                     """
-                    UPDATE documents
-                    SET name = ?, path = ?, ext = ?, size = ?, content_hash = ?,
-                        status = 'pending', error = NULL, chunk_count = 0, char_count = 0,
-                        parser_version = '', progress = 0, stage = '排队中', updated_at = ?
-                    WHERE id = ?
+                    INSERT INTO documents
+                        (id, kb_id, name, path, ext, size, status, error, chunk_count, char_count,
+                         content_hash, progress, stage, source_id, source_path, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, 'pending', NULL, 0, 0, ?, 0, '排队中', ?, ?, ?, ?)
                     """,
-                    (rel, str(target), ext, len(data), digest, db.now(), doc_id),
+                    (
+                        doc_id,
+                        kb_id,
+                        rel,
+                        str(target),
+                        ext,
+                        len(data),
+                        digest,
+                        source_id,
+                        rel,
+                        timestamp,
+                        timestamp,
+                    ),
                 )
-                old_hash = str(existing.get("content_hash") or "")
-                if old_hash:
-                    hash_index.pop(old_hash, None)
-                hash_index[digest] = existing
-                summary["updated"] += 1
+                hash_index[digest] = {"id": doc_id, "name": rel, "content_hash": digest}
+                summary["added"] += 1
                 summary["pending_ids"].append(doc_id)
-                continue
+            except OSError as exc:
+                summary["errors"].append(f"{rel}: {exc}")
+            finally:
+                if job_id:
+                    total = len(candidates)
+                    progress = int(index * 100 / total) if total else 100
+                    db.execute(
+                        "UPDATE folder_sync_jobs SET processed = ?, progress = ?, added = ?,"
+                        " updated = ?, removed = ?, skipped = ?, errors = ?, updated_at = ?"
+                        " WHERE id = ?",
+                        (
+                            index,
+                            progress,
+                            summary["added"],
+                            summary["updated"],
+                            summary["removed"],
+                            summary["skipped"],
+                            json.dumps(summary["errors"], ensure_ascii=False),
+                            db.now(),
+                            job_id,
+                        ),
+                    )
 
-            other = hash_index.get(digest)
-            if other is not None and str(other.get("source_id") or "") != source_id:
-                summary["skipped"] += 1
-                continue
+    if not summary["cancelled"]:
+        for rel, doc in by_path.items():
+            if rel and rel not in seen:
+                if ingestion.delete_document(doc["id"]):
+                    summary["removed"] += 1
 
-            doc_id = uuid.uuid4().hex
-            target = settings.upload_dir / f"{doc_id}{ext}"
-            target.write_bytes(data)
-            timestamp = db.now()
-            db.execute(
-                """
-                INSERT INTO documents
-                    (id, kb_id, name, path, ext, size, status, error, chunk_count, char_count,
-                     content_hash, progress, stage, source_id, source_path, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, 'pending', NULL, 0, 0, ?, 0, '排队中', ?, ?, ?, ?)
-                """,
-                (
-                    doc_id,
-                    kb_id,
-                    rel,
-                    str(target),
-                    ext,
-                    len(data),
-                    digest,
-                    source_id,
-                    rel,
-                    timestamp,
-                    timestamp,
-                ),
-            )
-            hash_index[digest] = {"id": doc_id, "name": rel, "content_hash": digest}
-            summary["added"] += 1
-            summary["pending_ids"].append(doc_id)
-        except OSError as exc:
-            summary["errors"].append(f"{rel}: {exc}")
+        timestamp = db.now()
+        db.execute(
+            "UPDATE folder_sources SET last_scan_at = ?, updated_at = ? WHERE id = ?",
+            (timestamp, timestamp, source_id),
+        )
+        _finish_sync_job(
+            job_id,
+            "done",
+            processed=processed,
+            total=len(candidates),
+            summary=summary,
+        )
+    else:
+        _finish_sync_job(
+            job_id,
+            "cancelled",
+            processed=processed,
+            total=len(candidates),
+            summary=summary,
+            error="用户取消同步",
+        )
 
-    for rel, doc in by_path.items():
-        if rel and rel not in seen:
-            if ingestion.delete_document(doc["id"]):
-                summary["removed"] += 1
-
-    timestamp = db.now()
-    db.execute(
-        "UPDATE folder_sources SET last_scan_at = ?, updated_at = ? WHERE id = ?",
-        (timestamp, timestamp, source_id),
-    )
     row = _source_row(source_id)
     summary["source"] = source_payload(row) if row is not None else None
     return summary
+
+
+def run_folder_sync_job(source_id: str, job_id: str) -> None:
+    """Background runner for an asynchronous folder sync job."""
+    try:
+        summary = sync_folder_source(source_id, job_id=job_id)
+    except Exception as exc:  # noqa: BLE001 - surfaced on the job record
+        logger.warning("folder sync job %s failed: %s", job_id, exc)
+        timestamp = db.now()
+        db.execute(
+            "UPDATE folder_sync_jobs SET status = 'failed', error = ?, finished_at = ?,"
+            " updated_at = ? WHERE id = ? AND status IN ('queued', 'running')",
+            (str(exc)[:1000], timestamp, timestamp, job_id),
+        )
+        return
+    for doc_id in summary.get("pending_ids", []):
+        try:
+            ingestion.process_document(doc_id)
+        except Exception:  # noqa: BLE001
+            logger.warning("folder document processing failed for %s", doc_id, exc_info=True)
 
 
 _MAX_OCR_IMAGES = 6

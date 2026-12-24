@@ -275,6 +275,90 @@ def test_folder_source_sync_add_update_remove(client, kb, tmp_path: Path):
     assert client.get(f"/v1/knowledge-bases/{kb['id']}/sources").json()[0]["document_count"] == 0
 
 
+def test_folder_sync_job_progress_cancel_and_enabled_patch(client, kb, tmp_path: Path):
+    folder = tmp_path / "job-notes"
+    folder.mkdir()
+    (folder / "a.md").write_text("# 会议记录\n\n下周一讨论预算。", encoding="utf-8")
+
+    created = client.post(
+        f"/v1/knowledge-bases/{kb['id']}/sources",
+        json={"path": str(folder)},
+    )
+    assert created.status_code == 201, created.text
+    source = created.json()
+    assert source["enabled"] is True
+
+    # Idle before any job has been created for this source.
+    idle = client.get(f"/v1/sources/{source['id']}/sync").json()
+    assert idle["status"] == "idle"
+
+    (folder / "a.md").write_text("# 会议记录\n\n下周一讨论预算，新增采购计划。", encoding="utf-8")
+    started = client.post(f"/v1/sources/{source['id']}/sync-jobs")
+    assert started.status_code == 202, started.text
+    assert started.json()["status"] in {"queued", "running", "done"}
+
+    status = client.get(f"/v1/sources/{source['id']}/sync").json()
+    assert status["status"] == "done", status
+    assert status["progress"] == 100
+    assert status["total"] == 1
+    assert status["processed"] == 1
+    assert status["updated"] == 1
+    assert status["errors"] == []
+    assert client.get(f"/v1/sources/{source['id']}/sync/status").json()["status"] == "done"
+    docs = client.get(f"/v1/knowledge-bases/{kb['id']}/documents").json()
+    assert len(docs) == 1
+    chunks = client.get(f"/v1/documents/{docs[0]['id']}/chunks?limit=50").json()
+    assert any("新增采购计划" in item["text"] for item in chunks["items"])
+
+    # Disabled sources are skipped by the startup/scheduled sync sweep.
+    disabled = client.patch(f"/v1/sources/{source['id']}", json={"enabled": False})
+    assert disabled.status_code == 200, disabled.text
+    assert disabled.json()["enabled"] is False
+    # Partial PATCH keeps the existing name.
+    assert disabled.json()["name"] == source["name"]
+    (folder / "b.md").write_text("# 新文档\n\n停用期间新增的内容。", encoding="utf-8")
+    assert sources_service.sync_all_folder_sources() == []
+    assert len(client.get(f"/v1/knowledge-bases/{kb['id']}/documents").json()) == 1
+
+    enabled = client.patch(f"/v1/sources/{source['id']}", json={"enabled": True})
+    assert enabled.json()["enabled"] is True
+    restarted = client.post(f"/v1/sources/{source['id']}/sync-jobs")
+    assert restarted.status_code == 202
+    final = client.get(f"/v1/sources/{source['id']}/sync").json()
+    assert final["status"] == "done"
+    assert final["added"] == 1
+    assert len(client.get(f"/v1/knowledge-bases/{kb['id']}/documents").json()) == 2
+
+    # An active job blocks a second sync request and can be cancelled.
+    queued = sources_service.create_folder_sync_job(source["id"])
+    conflict = client.post(f"/v1/sources/{source['id']}/sync-jobs")
+    assert conflict.status_code == 409
+    cancelled = client.post(f"/v1/sources/{source['id']}/sync/cancel")
+    assert cancelled.status_code == 200, cancelled.text
+    assert cancelled.json()["source_id"] == source["id"]
+    assert cancelled.json()["status"] == "cancelled"
+    assert cancelled.json()["cancel_requested"] is True
+    assert db.query_one("SELECT status FROM folder_sync_jobs WHERE id = ?", (queued["id"],))[
+        "status"
+    ] == "cancelled"
+    assert client.patch("/v1/sources/missing", json={"enabled": False}).status_code == 404
+
+
+def test_recover_interrupted_sync_jobs(client, kb, tmp_path: Path):
+    folder = tmp_path / "recover-notes"
+    folder.mkdir()
+    (folder / "a.md").write_text("hello", encoding="utf-8")
+    source = client.post(
+        f"/v1/knowledge-bases/{kb['id']}/sources", json={"path": str(folder)}
+    ).json()
+    job = sources_service.create_folder_sync_job(source["id"])
+    db.execute("UPDATE folder_sync_jobs SET status = 'running' WHERE id = ?", (job["id"],))
+    assert sources_service.recover_interrupted_sync_jobs() >= 1
+    recovered = db.query_one("SELECT * FROM folder_sync_jobs WHERE id = ?", (job["id"],))
+    assert recovered["status"] == "failed"
+    assert "重启" in recovered["error"]
+
+
 def test_browse_directories_lists_subfolders(client, tmp_path: Path):
     folder = tmp_path / "library"
     (folder / "beta").mkdir(parents=True)
