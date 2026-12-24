@@ -72,6 +72,30 @@ function isDocFailed(doc: DocumentOut): boolean {
 }
 
 const DOC_PAGE_SIZES = [20, 50, 100];
+const BATCH_CONCURRENCY = 4;
+
+/** Run async tasks with a small concurrency limit; returns indices that failed. */
+async function runWithConcurrency<T>(
+  items: T[],
+  limit: number,
+  task: (item: T, index: number) => Promise<void>,
+): Promise<number[]> {
+  const failed: number[] = [];
+  let next = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) {
+      const index = next;
+      next += 1;
+      try {
+        await task(items[index], index);
+      } catch {
+        failed.push(index);
+      }
+    }
+  });
+  await Promise.all(workers);
+  return failed;
+}
 
 type DroppedEntry = {
   isFile: boolean;
@@ -1834,10 +1858,10 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
     if (!ok) return;
     setBatchBusy(true);
     try {
-      const results = await Promise.allSettled(
-        ids.map((id) => api(`/documents/${id}/reindex`, { method: 'POST' })),
-      );
-      const failed = results.filter((result) => result.status === 'rejected').length;
+      const failedIndexes = await runWithConcurrency(ids, BATCH_CONCURRENCY, async (id) => {
+        await api(`/documents/${id}/reindex`, { method: 'POST' });
+      });
+      const failed = failedIndexes.length;
       if (failed) toast(`${ids.length - failed} 个已开始重新解析，${failed} 个提交失败`, 'warn');
       else toast(`已开始重新解析 ${ids.length} 个文档`, 'ok');
       await loadDocs();
@@ -1859,10 +1883,10 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
     if (!ok) return;
     setBatchBusy(true);
     try {
-      const results = await Promise.allSettled(
-        ids.map((id) => api(`/documents/${id}/reindex`, { method: 'POST' })),
-      );
-      const failed = results.filter((result) => result.status === 'rejected').length;
+      const failedIndexes = await runWithConcurrency(ids, BATCH_CONCURRENCY, async (id) => {
+        await api(`/documents/${id}/reindex`, { method: 'POST' });
+      });
+      const failed = failedIndexes.length;
       if (failed) toast(`${ids.length - failed} 篇已开始重新解析，${failed} 篇提交失败`, 'warn');
       else toast(`已开始重新解析 ${ids.length} 篇文档`, 'ok');
       await loadDocs();
@@ -1887,11 +1911,12 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
     if (!ok) return;
     setBatchBusy(true);
     try {
-      const results = await Promise.allSettled(
-        ids.map((id) => api(`/documents/${id}`, { method: 'DELETE' })),
-      );
-      const removed = new Set(ids.filter((_, index) => results[index].status === 'fulfilled'));
-      const failed = ids.length - removed.size;
+      const failedIndexes = await runWithConcurrency(ids, BATCH_CONCURRENCY, async (id) => {
+        await api(`/documents/${id}`, { method: 'DELETE' });
+      });
+      const failedSet = new Set(failedIndexes);
+      const removed = new Set(ids.filter((_, index) => !failedSet.has(index)));
+      const failed = failedSet.size;
       setSelectedDocIds((current) => new Set([...current].filter((id) => !removed.has(id))));
       await loadDocs();
       await refreshKbs();
