@@ -767,6 +767,12 @@ table.table {
   white-space: nowrap;
 }
 
+.table .row-actions .link-btn {
+  display: inline-flex;
+  align-items: center;
+  vertical-align: middle;
+}
+
 .doc-name {
   display: flex;
   align-items: center;
