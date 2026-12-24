@@ -48,10 +48,12 @@ def test_markdown_front_matter_and_tables(tmp_path):
     parsed = parse_file(path)
     text = "\n".join(section.text for section in parsed.sections)
     assert "tags: 巡检、设备" in text
-    assert "巡检周期为每周一次。" in text
-    assert "https://example.com" not in text
+    assert "巡检周期为每周一次 (https://example.com)。" in text
     assert parsed.meta["format"] == "markdown"
     assert parsed.meta["front_matter"] == ["tags", "title"]
+    assert parsed.meta["title"] == "设备巡检"
+    assert parsed.meta["tags"] == ["巡检", "设备"]
+    assert parsed.meta["front_matter_data"]["title"] == "设备巡检"
 
     tables = [section.table for section in parsed.sections if section.table is not None]
     assert len(tables) == 1
@@ -61,6 +63,107 @@ def test_markdown_front_matter_and_tables(tmp_path):
     chunks = chunk_sections(parsed.sections, child_tokens=80, parent_tokens=300)
     child_text = "\n".join(chunk.text for chunk in chunks if chunk.level == "child")
     assert "型号: E-201；压力: 0.8MPa；库存: 12" in child_text
+
+
+def test_markdown_wikilinks_and_obsidian_tags(tmp_path):
+    path = tmp_path / "note.md"
+    path.write_text(
+        "---\ntitle: 笔记\n---\n\n# 笔记\n\n参见 [[项目计划|计划书]] 与 #工作/复盘，嵌入 ![[示意图.png]]。\n",
+        encoding="utf-8",
+    )
+    parsed = parse_file(path)
+    text = "\n".join(section.text for section in parsed.sections if section.text)
+    assert "计划书" in text
+    assert "[[项目计划" not in text
+    assert "[图片: 示意图.png]" in text
+    assert "工作/复盘" in parsed.meta["tags"]
+
+
+def test_html_charset_ordered_list_links_and_distinct_main(tmp_path):
+    html_bytes = (
+        '<html><head><meta charset="gbk"><title>测试</title></head><body>'
+        "<main><h1>正文</h1><ol><li>第一步</li><li>第二步</li></ol>"
+        '<p><a href="https://example.com/doc">资料链接</a></p></main>'
+        "<main><h2>附录</h2><p>独立的附录内容。</p></main>"
+        '<div class="cookie-banner">Cookie 提示不应入库</div>'
+        "</body></html>"
+    ).encode("gbk")
+    path = tmp_path / "page.html"
+    path.write_bytes(html_bytes)
+
+    parsed = parse_file(path)
+    text = "\n".join(section.text for section in parsed.sections if section.text)
+    assert "# 正文" in text
+    assert "1. 第一步" in text and "2. 第二步" in text
+    assert "https://example.com/doc" in text
+    assert "独立的附录内容" in text
+    assert "Cookie 提示" not in text
+
+
+def test_html_same_main_duplicates_are_deduplicated(tmp_path):
+    markup = (
+        "<html><body>"
+        "<main><p>桌面端正文内容一致。</p></main>"
+        "<main><p>桌面端正文内容一致。</p></main>"
+        "</body></html>"
+    )
+    path = tmp_path / "dup.html"
+    path.write_text(markup, encoding="utf-8")
+    parsed = parse_file(path)
+    text = "\n".join(section.text for section in parsed.sections if section.text)
+    assert text.count("桌面端正文内容一致") == 1
+
+
+def test_table_chunks_keep_headers_and_rows(tmp_path):
+    path = tmp_path / "table.md"
+    path.write_text("| 型号 | 压力 |\n| --- | --- |\n| E-201 | 0.8MPa |\n", encoding="utf-8")
+    parsed = parse_file(path)
+    chunks = chunk_sections(parsed.sections, child_tokens=80, parent_tokens=300)
+    child = next(chunk for chunk in chunks if chunk.level == "child" and "E-201" in chunk.text)
+    assert child.meta["table_headers"] == ["型号", "压力"]
+    assert child.meta["table_rows"] == [["E-201", "0.8MPa"]]
+    assert child.meta["row_start"] == 1
+
+
+def test_ofd_text_extraction(tmp_path):
+    import zipfile
+
+    path = tmp_path / "invoice.ofd"
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr(
+            "Doc_0/Pages/Page_0/Content.xml",
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<ofd:Page xmlns:ofd="http://www.ofdspec.org/2016">'
+            "<ofd:TextObject><ofd:TextCode>发票号码 12345678</ofd:TextCode></ofd:TextObject>"
+            "</ofd:Page>",
+        )
+    parsed = parse_file(path)
+    text = "\n".join(section.text for section in parsed.sections if section.text)
+    assert "发票号码 12345678" in text
+    assert parsed.meta["engine"] == "ofd"
+
+
+def test_eml_attachment_is_parsed(tmp_path):
+    from email.message import EmailMessage
+
+    message = EmailMessage()
+    message["Subject"] = "带附件的邮件"
+    message["From"] = "a@example.com"
+    message["To"] = "b@example.com"
+    message.set_content("正文内容。")
+    message.add_attachment(
+        "附件笔记：巡检记录。".encode("utf-8"),
+        maintype="text",
+        subtype="plain",
+        filename="note.md",
+    )
+    path = tmp_path / "mail.eml"
+    path.write_bytes(message.as_bytes())
+    parsed = parse_file(path)
+    text = "\n".join(section.text for section in parsed.sections if section.text)
+    assert "# 附件：note.md" in text
+    assert "附件笔记：巡检记录" in text
+    assert parsed.meta["attachments_parsed"] == 1
 
 
 def test_markdown_horizontal_rules_are_not_front_matter(tmp_path):
