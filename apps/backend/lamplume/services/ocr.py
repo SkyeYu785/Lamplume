@@ -241,6 +241,16 @@ def parse_image(path: Path) -> ParsedDocument:
     if not status.get("available"):
         raise ParseError(f"图片需要 OCR 才能提取文字。{_INSTALL_HINT}")
 
+    if path.suffix.lower() in {".heic", ".heif", ".avif"}:
+        try:
+            import pillow_heif
+
+            pillow_heif.register_heif_opener()
+        except ImportError as exc:
+            raise ParseError(
+                "解析 HEIC/AVIF 图片需要安装 pillow-heif：pip install pillow-heif"
+            ) from exc
+
     try:
         with Image.open(path) as image:
             width, height = image.size

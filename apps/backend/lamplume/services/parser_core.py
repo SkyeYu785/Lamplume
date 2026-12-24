@@ -162,7 +162,18 @@ def _image_extension(head: bytes) -> str:
         return ".tif"
     if head.startswith(b"RIFF") and head[8:12] == b"WEBP":
         return ".webp"
+    if len(head) >= 12 and head[4:8] == b"ftyp":
+        brand = head[8:12].lower()
+        if brand in {b"heic", b"heix", b"hevc", b"hevx", b"mif1", b"msf1"}:
+            return ".heic"
+        if brand in {b"avif", b"avis"}:
+            return ".avif"
     return ""
+
+
+def _looks_like_svg(head: bytes) -> bool:
+    sample = head.lstrip().lower()
+    return sample.startswith((b"<svg", b"<?xml")) and b"<svg" in sample[:4096]
 
 
 def _looks_like_email(head: bytes) -> bool:
@@ -221,6 +232,8 @@ def _sniff_text_spec(head: bytes, suffix: str) -> str:
     subtitle = _looks_like_subtitle(head)
     if subtitle:
         return subtitle
+    if _looks_like_svg(head):
+        return ".svg"
     if _looks_like_html(head):
         return ".html"
     if _looks_like_email(head):

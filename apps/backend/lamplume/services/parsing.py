@@ -18,6 +18,9 @@ import csv
 import io
 import logging
 import re
+import shutil
+import subprocess
+import tempfile
 from collections import Counter
 from datetime import date, datetime
 from email import policy as email_policy
@@ -1494,6 +1497,20 @@ def _strip_quoted(text: str) -> str:
     return "\n".join(lines).strip()
 
 
+def _attachment_parts(message):
+    parts = message.walk() if message.is_multipart() else [message]
+    for part in parts:
+        filename = part.get_filename()
+        if not filename:
+            continue
+        try:
+            payload = part.get_payload(decode=True)
+        except Exception:  # noqa: BLE001 - broken attachment
+            payload = None
+        if isinstance(payload, bytes) and payload:
+            yield filename, payload
+
+
 def _parse_eml(path: Path) -> ParsedDocument:
     message = BytesParser(policy=email_policy.default).parsebytes(path.read_bytes())
 
@@ -1515,12 +1532,87 @@ def _parse_eml(path: Path) -> ParsedDocument:
     if attachments:
         parts.append("附件: " + "、".join(attachments))
     text = normalize("\n\n".join(part for part in parts if part))
-    if not text:
+    sections: list[Section] = [Section(text=text)] if text else []
+
+    parsed_attachments = 0
+    max_bytes = get_settings().max_upload_mb * 1024 * 1024
+    with tempfile.TemporaryDirectory(prefix="lamplume-eml-") as tmp:
+        for index, (filename, payload) in enumerate(_attachment_parts(message)):
+            if index >= 10 or len(payload) > max_bytes:
+                continue
+            safe_name = Path(filename).name
+            ext = detect_extension_from_bytes(safe_name, payload)
+            if ext not in SUPPORTED_EXTENSIONS:
+                continue
+            attachment_path = Path(tmp) / f"{index}{ext}"
+            attachment_path.write_bytes(payload)
+            try:
+                parsed = parse_file(attachment_path, ext)
+            except Exception as exc:  # noqa: BLE001 - keep the email readable
+                sections.append(
+                    Section(text=f"# 附件：{safe_name}\n\n（附件未能解析：{exc}）")
+                )
+                continue
+            parsed_attachments += 1
+            sections.append(Section(text=f"# 附件：{safe_name}"))
+            sections.extend(parsed.sections)
+
+    if not sections:
         raise ParseError("EML 中没有可提取的内容")
     return ParsedDocument(
-        sections=[Section(text=text)],
-        meta={"engine": "eml", "attachments": len(attachments)},
+        sections=sections,
+        meta={
+            "engine": "eml",
+            "attachments": len(attachments),
+            "attachments_parsed": parsed_attachments,
+        },
     )
+
+
+def _libreoffice_convert(path: Path, target_ext: str) -> ParsedDocument:
+    binary = shutil.which("soffice") or shutil.which("libreoffice")
+    if not binary:
+        raise ParseError(
+            "解析旧版 Office / WPS 文件需要安装 LibreOffice，并将 soffice 加入 PATH"
+        )
+    with tempfile.TemporaryDirectory(prefix="lamplume-lo-") as tmp:
+        outdir = Path(tmp) / "out"
+        outdir.mkdir()
+        try:
+            subprocess.run(
+                [
+                    binary,
+                    "--headless",
+                    "--convert-to",
+                    target_ext.lstrip("."),
+                    "--outdir",
+                    str(outdir),
+                    str(path),
+                ],
+                capture_output=True,
+                timeout=120,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise ParseError(f"LibreOffice 转换失败：{exc}") from exc
+        converted = list(outdir.glob(f"*{target_ext}"))
+        if not converted:
+            raise ParseError("LibreOffice 未能转换该文件，可能文件已损坏或格式不受支持")
+        parsed = parse_file(converted[0], target_ext)
+        parsed.meta["engine"] = "libreoffice"
+        return parsed
+
+
+def _parse_doc(path: Path) -> ParsedDocument:
+    return _libreoffice_convert(path, ".docx")
+
+
+def _parse_xls(path: Path) -> ParsedDocument:
+    return _libreoffice_convert(path, ".xlsx")
+
+
+def _parse_ppt(path: Path) -> ParsedDocument:
+    return _libreoffice_convert(path, ".pptx")
 
 
 # --------------------------------------------------------------------------- #
@@ -1532,7 +1624,13 @@ register_parser(ParserSpec("xlsx", (".xlsx",), _parse_xlsx, "Excel 工作簿"))
 register_parser(ParserSpec("pptx", (".pptx",), _parse_pptx, "PowerPoint 演示文稿"))
 register_parser(ParserSpec("csv", (".csv", ".tsv", ".tab"), _parse_csv, "CSV / TSV 表格"))
 register_parser(ParserSpec("html", (".html", ".htm", ".xhtml"), _parse_html, "HTML 网页"))
-register_parser(ParserSpec("eml", (".eml",), _parse_eml, "邮件"))
+register_parser(ParserSpec("eml", (".eml",), _parse_eml, "邮件（含附件）"))
+register_parser(ParserSpec("doc", (".doc",), _parse_doc, "旧版 Word（需 LibreOffice）"))
+register_parser(ParserSpec("xls", (".xls",), _parse_xls, "旧版 Excel（需 LibreOffice）"))
+register_parser(ParserSpec("ppt", (".ppt",), _parse_ppt, "旧版 PowerPoint（需 LibreOffice）"))
+register_parser(ParserSpec("wps", (".wps",), _parse_doc, "WPS 文字（需 LibreOffice）"))
+register_parser(ParserSpec("et", (".et",), _parse_xls, "WPS 表格（需 LibreOffice）"))
+register_parser(ParserSpec("dps", (".dps",), _parse_ppt, "WPS 演示（需 LibreOffice）"))
 register_parser(ParserSpec("text", (".txt", ".log"), _parse_text, "纯文本 / 日志"))
 register_parser(
     ParserSpec("markdown", (".md", ".markdown", ".mdx"), _parse_markdown, "Markdown 笔记")

@@ -10,6 +10,8 @@ from __future__ import annotations
 import html
 import re
 import zipfile
+from email import policy as email_policy
+from email.parser import BytesParser
 from pathlib import Path
 from urllib.parse import unquote
 from xml.etree import ElementTree as ET
@@ -184,6 +186,128 @@ def parse_vtt(path: Path) -> ParsedDocument:
     return parse_subtitle(path, "vtt")
 
 
+def parse_mhtml(path: Path) -> ParsedDocument:
+    message = BytesParser(policy=email_policy.default).parsebytes(path.read_bytes())
+    html_parts: list[str] = []
+    plain_parts: list[str] = []
+    parts = message.walk() if message.is_multipart() else [message]
+    for part in parts:
+        if str(part.get("Content-Disposition") or "").lower().startswith("attachment"):
+            continue
+        content_type = part.get_content_type()
+        if content_type not in {"text/html", "text/plain"}:
+            continue
+        try:
+            payload = part.get_content()
+        except Exception:  # noqa: BLE001
+            continue
+        if isinstance(payload, str):
+            (html_parts if content_type == "text/html" else plain_parts).append(payload)
+    if html_parts:
+        return parse_html_text("\n".join(html_parts), engine="mhtml", source=path.name)
+    text = normalize("\n\n".join(plain_parts))
+    if not text:
+        raise ParseError("MHTML 中没有可提取的内容")
+    return ParsedDocument(sections=[Section(text=text)], meta={"engine": "mhtml"})
+
+
+def parse_ofd(path: Path) -> ParsedDocument:
+    try:
+        with zipfile.ZipFile(path) as archive:
+            xml_names = sorted(
+                name
+                for name in archive.namelist()
+                if name.lower().endswith(".xml")
+                and ("page" in name.lower() or "content" in name.lower())
+            )
+            pages: list[str] = []
+            for name in xml_names:
+                try:
+                    root = ET.fromstring(archive.read(name))
+                except (KeyError, ET.ParseError):
+                    continue
+                texts = [
+                    (element.text or "").strip()
+                    for element in root.iter()
+                    if _local(element.tag) in {"TextCode", "Text"}
+                    and (element.text or "").strip()
+                ]
+                if texts:
+                    pages.append("\n".join(texts))
+    except zipfile.BadZipFile as exc:
+        raise ParseError("OFD 文件已损坏") from exc
+    if not pages:
+        raise ParseError("OFD 中没有可提取的文本")
+    return ParsedDocument(
+        sections=[Section(text=normalize(page)) for page in pages if normalize(page)],
+        meta={"engine": "ofd", "pages": len(pages)},
+    )
+
+
+def parse_svg(path: Path) -> ParsedDocument:
+    try:
+        root = ET.fromstring(path.read_bytes())
+    except ET.ParseError as exc:
+        raise ParseError("SVG 文件解析失败") from exc
+    texts: list[str] = []
+    for element in root.iter():
+        if _local(element.tag) in {"text", "tspan", "title", "desc"}:
+            value = "".join(element.itertext()).strip()
+            if value:
+                texts.append(value)
+    text = normalize("\n".join(texts))
+    if not text:
+        raise ParseError("SVG 中没有可提取的文字（纯图形 SVG 请截图后使用 OCR）")
+    return ParsedDocument(
+        sections=[Section(text=text)],
+        meta={"engine": "svg"},
+    )
+
+
+def parse_msg(path: Path) -> ParsedDocument:
+    try:
+        import extract_msg
+    except ImportError as exc:
+        raise ParseError("解析 .msg 需要安装 extract-msg 依赖") from exc
+    try:
+        message = extract_msg.Message(str(path))
+        parts = [
+            message.subject or "",
+            message.sender or "",
+            message.date or "",
+            message.body or "",
+        ]
+    except Exception as exc:  # noqa: BLE001
+        raise ParseError(f"MSG 解析失败：{exc}") from exc
+    text = normalize("\n\n".join(str(part) for part in parts if part))
+    if not text:
+        raise ParseError("MSG 中没有可提取的内容")
+    return ParsedDocument(sections=[Section(text=text)], meta={"engine": "msg"})
+
+
+def parse_caj(path: Path) -> ParsedDocument:
+    data = path.read_bytes()
+    if data.lstrip().startswith(b"%PDF"):
+        from .parsing import _parse_pdf
+
+        return _parse_pdf(path)
+    candidates: list[str] = []
+    for encoding in ("utf-16le", "gb18030"):
+        try:
+            decoded = data.decode(encoding, errors="ignore")
+        except Exception:  # noqa: BLE001
+            continue
+        runs = re.findall(r"[\u4e00-\u9fffA-Za-z0-9，。；：、（）《》%\-—\s]{12,}", decoded)
+        candidates.extend(run.strip() for run in runs if len(run.strip()) >= 12)
+    text = normalize("\n".join(candidates))
+    if len(text) < 20:
+        raise ParseError("CAJ/KDH 为专有格式，无法直接提取文本，请先转换为 PDF 后再导入")
+    return ParsedDocument(
+        sections=[Section(text=text)],
+        meta={"engine": "caj", "best_effort": True},
+    )
+
+
 # --------------------------------------------------------------------------- #
 # registry
 # --------------------------------------------------------------------------- #
@@ -198,10 +322,27 @@ def register_all() -> None:
     register_parser(ParserSpec("ipynb", (".ipynb",), parse_ipynb, "Jupyter Notebook"))
     register_parser(ParserSpec("srt", (".srt",), parse_srt, "SRT 字幕 / 转写"))
     register_parser(ParserSpec("vtt", (".vtt",), parse_vtt, "WebVTT 字幕 / 转写"))
+    register_parser(ParserSpec("mhtml", (".mht", ".mhtml"), parse_mhtml, "MHTML 网页归档"))
+    register_parser(ParserSpec("ofd", (".ofd",), parse_ofd, "OFD 电子发票 / 公文"))
+    register_parser(ParserSpec("svg", (".svg",), parse_svg, "SVG 矢量图文字"))
+    register_parser(ParserSpec("msg", (".msg",), parse_msg, "Outlook 邮件（需 extract-msg）"))
+    register_parser(ParserSpec("caj", (".caj", ".kdh"), parse_caj, "CAJ / KDH 论文（尽力提取）"))
     register_parser(
         ParserSpec(
             "image",
-            (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".tif", ".tiff"),
+            (
+                ".png",
+                ".jpg",
+                ".jpeg",
+                ".webp",
+                ".bmp",
+                ".gif",
+                ".tif",
+                ".tiff",
+                ".heic",
+                ".heif",
+                ".avif",
+            ),
             parse_image,
             "图片（OCR）",
         )
