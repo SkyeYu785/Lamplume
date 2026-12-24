@@ -27,8 +27,10 @@ export default function OverviewPanel({
   onOpenRun: (runId: string) => void;
   onOpenAnswerRun: (runId: string) => void;
 }) {
-  const latestRun = runs[0] ?? null;
-  const latestAnswerRun = answerRuns[0] ?? null;
+  // 最新一次运行可能仍在进行或已失败，此时回退到最近一次已完成的有效结果。
+  const latestRun = runs.find((run) => run.status === 'done') ?? runs[0] ?? null;
+  const latestAnswerRun =
+    answerRuns.find((run) => run.status === 'done') ?? answerRuns[0] ?? null;
   const runMetrics = latestRun?.metrics ?? {};
   const answerMetrics = latestAnswerRun?.metrics ?? {};
   const runK = Number(runMetrics.k) || Number(latestRun?.config?.top_k) || 5;
