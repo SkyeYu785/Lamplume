@@ -1,12 +1,24 @@
-import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { api } from '@shared/api';
 import type { KnowledgeBase, RetrievalHit, RetrievalMode, SearchResponse } from '@shared/types';
-import { EmptyState, useToast } from '@shared/ui';
+import { EmptyState } from '@shared/ui';
 
-const MODES: Array<{ value: RetrievalMode; label: string }> = [
-  { value: 'hybrid', label: '智能' },
-  { value: 'keyword', label: '关键词' },
-  { value: 'vector', label: '语义' },
+const MODES: Array<{ value: RetrievalMode; label: string; description: string }> = [
+  {
+    value: 'hybrid',
+    label: '智能',
+    description: '综合关键词与语义检索，兼顾精确匹配和同义理解（推荐）',
+  },
+  {
+    value: 'keyword',
+    label: '关键词',
+    description: '按字面关键词匹配，适合型号、编号、日期等精确查找',
+  },
+  {
+    value: 'vector',
+    label: '语义',
+    description: '按语义相似度检索，适合用自然语言描述问题',
+  },
 ];
 
 function Highlighted({ text, highlights }: { text: string; highlights: number[][] }) {
@@ -40,36 +52,44 @@ export default function SearchPanel({
   active?: boolean;
   onOpenHit: (hit: RetrievalHit) => void;
 }) {
-  const toast = useToast();
   const [query, setQuery] = useState('');
   const [mode, setMode] = useState<RetrievalMode>('hybrid');
   const [hits, setHits] = useState<RetrievalHit[]>([]);
   const [loading, setLoading] = useState(false);
   const [searched, setSearched] = useState(false);
   const [latency, setLatency] = useState(0);
+  const [error, setError] = useState('');
+  const lastAttempt = useRef<{ query: string; mode: RetrievalMode } | null>(null);
 
   useEffect(() => {
     setQuery('');
     setHits([]);
     setSearched(false);
     setLatency(0);
+    setError('');
+    lastAttempt.current = null;
   }, [kb.id]);
 
-  const runSearch = async (event?: FormEvent) => {
+  const runSearch = async (event?: FormEvent, retry?: { query: string; mode: RetrievalMode }) => {
     event?.preventDefault();
-    const value = query.trim();
+    const value = (retry?.query ?? query).trim();
+    const searchMode = retry?.mode ?? mode;
     if (!value || loading || !hasDocuments) return;
+    lastAttempt.current = { query: value, mode: searchMode };
     setLoading(true);
+    setError('');
     try {
       const result = await api<SearchResponse>('/search', {
         method: 'POST',
-        json: { kb_id: kb.id, query: value, mode, limit: 20 },
+        json: { kb_id: kb.id, query: value, mode: searchMode, limit: 20 },
       });
       setHits(result.hits);
       setSearched(true);
       setLatency(result.latency_ms);
-    } catch (error) {
-      toast(error instanceof Error ? error.message : String(error), 'err');
+    } catch (err) {
+      setHits([]);
+      setSearched(false);
+      setError(err instanceof Error ? err.message : String(err));
     } finally {
       setLoading(false);
     }
@@ -99,6 +119,7 @@ export default function SearchPanel({
               type="button"
               className={`btn sm ${mode === item.value ? 'primary' : ''}`}
               aria-pressed={mode === item.value}
+              title={item.description}
               disabled={loading}
               onClick={() => setMode(item.value)}
             >
@@ -121,12 +142,26 @@ export default function SearchPanel({
           title="知识库还没有文档"
           text="先到文档管理上传文档并等待解析完成，再回来搜索。"
         />
-      ) : !searched && !loading ? (
+      ) : !searched && !loading && !error ? (
         <EmptyState
           icon="⌕"
           title="搜索你的资料"
           text="输入条款、型号、编号、日期或一句问题，结果会显示命中片段和来源位置。"
         />
+      ) : null}
+
+      {error && !loading ? (
+        <div className="search-error" role="alert">
+          <span>搜索失败：{error}</span>
+          <button
+            type="button"
+            className="btn sm"
+            disabled={loading}
+            onClick={() => void runSearch(undefined, lastAttempt.current ?? undefined)}
+          >
+            重试
+          </button>
+        </div>
       ) : null}
 
       {searched && !loading ? (
@@ -136,7 +171,11 @@ export default function SearchPanel({
         </div>
       ) : null}
 
-      <div className="search-body" aria-busy={loading}>
+      <div
+        className="search-body"
+        aria-busy={loading}
+        style={{ opacity: loading && hits.length ? 0.55 : 1 }}
+      >
         {hits.map((hit, index) => {
           const meta = hit.meta || {};
           const rowStart = typeof meta.row_start === 'number' ? meta.row_start : null;
@@ -148,7 +187,10 @@ export default function SearchPanel({
                 <button
                   type="button"
                   className="link-btn search-doc-link"
-                  onClick={() => onOpenHit(hit)}
+                  disabled={loading}
+                  onClick={() => {
+                    if (!loading) onOpenHit(hit);
+                  }}
                 >
                   {hit.doc_name}
                 </button>
@@ -166,7 +208,10 @@ export default function SearchPanel({
               <button
                 type="button"
                 className="hit-text search-hit-text"
-                onClick={() => onOpenHit(hit)}
+                disabled={loading}
+                onClick={() => {
+                  if (!loading) onOpenHit(hit);
+                }}
               >
                 <Highlighted text={hit.snippet || hit.text} highlights={hit.highlights || []} />
               </button>

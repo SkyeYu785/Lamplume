@@ -349,16 +349,20 @@ function ChunkPreviewModal({
     setEditOriginal('');
   };
 
-  const requestPage = async (nextOffset: number) => {
-    if (nextOffset === offset) return;
-    if (!(await confirmDiscard())) return;
+  const requestPage = async (nextOffset: number): Promise<boolean> => {
+    if (nextOffset === offset) return true;
+    if (!(await confirmDiscard())) return false;
     clearEdit();
     onPage(nextOffset);
+    return true;
   };
 
   const requestSearch = async (value: string) => {
     const next = value.trim();
-    if (next === query.trim()) return;
+    if (next === query.trim()) {
+      setSearchText(query);
+      return;
+    }
     if (!(await confirmDiscard())) {
       setSearchText(query);
       return;
@@ -455,7 +459,7 @@ function ChunkPreviewModal({
     focusRef.current?.scrollIntoView({ block: 'center', behavior: 'smooth' });
   }, [loading, focusId, page]);
 
-  const submitJump = (event: FormEvent) => {
+  const submitJump = async (event: FormEvent) => {
     event.preventDefault();
     const parsed = Number(jump);
     if (!Number.isFinite(parsed) || parsed < 1) {
@@ -463,8 +467,8 @@ function ChunkPreviewModal({
       return;
     }
     const target = Math.min(pageCount, Math.max(1, Math.floor(parsed)));
-    if ((target - 1) * 20 !== offset) void requestPage((target - 1) * 20);
-    setJump(String(target));
+    const ok = await requestPage((target - 1) * 20);
+    setJump(ok ? String(target) : String(currentPage));
   };
 
   return (
@@ -482,7 +486,7 @@ function ChunkPreviewModal({
                   : `${total ? offset + 1 : 0}–${Math.min(offset + 20, total)} / ${total}`}
               </span>
               <div className="pager-controls">
-                <form className="pager-jump" onSubmit={submitJump}>
+                <form className="pager-jump" onSubmit={(event) => void submitJump(event)}>
                   <span className="muted">第</span>
                   <input
                     type="number"
@@ -575,7 +579,7 @@ function ChunkPreviewModal({
             搜索
           </button>
         </form>
-      <div
+        <div
           className="search-body"
           style={{ marginTop: 0, gap: 8, opacity: loading && page ? 0.55 : 1 }}
           aria-busy={loading}
@@ -1381,6 +1385,7 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
   const [tab, setTab] = useState<KbTab>(() => initialHash.tab ?? 'docs');
   const [convId, setConvId] = useState<string | null>(() => initialHash.conv ?? null);
   const [chatMounted, setChatMounted] = useState(() => initialHash.tab === 'chat');
+  const [searchMounted, setSearchMounted] = useState(() => initialHash.tab === 'search');
   const [actionsOpen, setActionsOpen] = useState(false);
   const uploadQueue = useUploadQueue();
   const uploading = uploadQueue.state.active;
@@ -1734,6 +1739,7 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
 
   useEffect(() => {
     if (tab === 'chat') setChatMounted(true);
+    if (tab === 'search') setSearchMounted(true);
   }, [tab]);
 
   useEffect(() => {
@@ -3052,14 +3058,16 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                 </>
               ) : null}
 
-              {tab === 'search' ? (
-                <SearchPanel
-                  key={kb.id}
-                  kb={kb}
-                  hasDocuments={kbHasDocs}
-                  active={tab === 'search'}
-                  onOpenHit={openSearchHit}
-                />
+              {searchMounted ? (
+                <div className="search-tab-panel" hidden={tab !== 'search'}>
+                  <SearchPanel
+                    key={kb.id}
+                    kb={kb}
+                    hasDocuments={kbHasDocs}
+                    active={tab === 'search'}
+                    onOpenHit={openSearchHit}
+                  />
+                </div>
               ) : null}
 
               {chatMounted ? (
