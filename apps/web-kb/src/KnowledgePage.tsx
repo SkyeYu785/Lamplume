@@ -43,6 +43,16 @@ import {
 } from '@shared/parse';
 
 type DocStatusFilter = 'all' | 'ready' | 'busy' | 'failed';
+type DocSourceFilter = 'all' | 'upload' | 'folder' | 'web';
+type DocSort = 'updated_desc' | 'name_asc' | 'size_desc' | 'status';
+
+function docSourceKind(doc: DocumentOut): Exclude<DocSourceFilter, 'all'> {
+  if (doc.source_id) return 'folder';
+  if (/^https?:\/\//i.test(doc.source_path || '')) return 'web';
+  return 'upload';
+}
+
+
 
 // ``indexed`` means parsing succeeded but vector sync is still pending (`error`
 // is set when that sync failed and needs a retry).
@@ -59,6 +69,63 @@ function isDocFailed(doc: DocumentOut): boolean {
 }
 
 const DOC_PAGE_SIZES = [20, 50, 100];
+
+type DroppedEntry = {
+  isFile: boolean;
+  isDirectory: boolean;
+  file?: (success: (file: File) => void, error?: () => void) => void;
+  createReader?: () => {
+    readEntries: (success: (entries: DroppedEntry[]) => void, error?: () => void) => void;
+  };
+};
+
+async function collectDroppedFiles(dataTransfer: DataTransfer): Promise<File[]> {
+  const items = [...(dataTransfer.items || [])];
+  const entries = items
+    .map((item) => {
+      const getter = (item as unknown as { webkitGetAsEntry?: () => DroppedEntry | null })
+        .webkitGetAsEntry;
+      return typeof getter === 'function' ? getter.call(item) : null;
+    })
+    .filter((entry): entry is DroppedEntry => Boolean(entry));
+  if (!entries.length) return [...(dataTransfer.files || [])];
+
+  const files: File[] = [];
+  const readFile = (entry: DroppedEntry) =>
+    new Promise<void>((resolve) => {
+      if (!entry.file) {
+        resolve();
+        return;
+      }
+      entry.file(
+        (file) => {
+          files.push(file);
+          resolve();
+        },
+        () => resolve(),
+      );
+    });
+  const readDirectory = async (entry: DroppedEntry) => {
+    if (!entry.createReader) return;
+    const reader = entry.createReader();
+    while (true) {
+      const batch = await new Promise<DroppedEntry[]>((resolve) => {
+        reader.readEntries((entriesBatch) => resolve(entriesBatch), () => resolve([]));
+      });
+      if (!batch.length) break;
+      await Promise.all(batch.map(walk));
+    }
+  };
+  const walk = async (entry: DroppedEntry): Promise<void> => {
+    if (entry.isFile) {
+      await readFile(entry);
+    } else if (entry.isDirectory) {
+      await readDirectory(entry);
+    }
+  };
+  await Promise.all(entries.map(walk));
+  return files;
+}
 
 function pageWindow(current: number, total: number): Array<number | 'ellipsis'> {
   if (total <= 7) return Array.from({ length: total }, (_, index) => index + 1);
@@ -820,6 +887,9 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
   const importInputRef = useRef<HTMLInputElement>(null);
   const [docQuery, setDocQuery] = useState('');
   const [docStatus, setDocStatus] = useState<DocStatusFilter>('all');
+  const [docExt, setDocExt] = useState('all');
+  const [docSource, setDocSource] = useState<DocSourceFilter>('all');
+  const [docSort, setDocSort] = useState<DocSort>('updated_desc');
   const [docPage, setDocPage] = useState(1);
   const [docPageSize, setDocPageSize] = useState(DOC_PAGE_SIZES[0]);
   const [selectedDocIds, setSelectedDocIds] = useState<Set<string>>(() => new Set());
@@ -833,6 +903,7 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
     right: number;
   } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const folderInputRef = useRef<HTMLInputElement>(null);
   const docTableRef = useRef<HTMLDivElement>(null);
   const actionsRef = useRef<HTMLDivElement>(null);
   const rebuildTimerRef = useRef<number | null>(null);
@@ -908,6 +979,9 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
     setDocs([]);
     setDocQuery('');
     setDocStatus('all');
+    setDocExt('all');
+    setDocSource('all');
+    setDocSort('updated_desc');
     setDocPage(1);
     setSelectedDocIds(new Set());
     setBatchMode(false);
@@ -972,19 +1046,39 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
   const failedDocsCount = docs.filter(isDocFailed).length;
   const outdatedDocs = useMemo(() => docs.filter((doc) => doc.parser_outdated), [docs]);
 
+  const docExts = useMemo(
+    () =>
+      [...new Set(docs.map((doc) => (doc.ext || '').toLowerCase()).filter(Boolean))].sort(),
+    [docs],
+  );
+
   const filteredDocs = useMemo(() => {
     const query = docQuery.trim().toLowerCase();
-    return docs.filter((doc) => {
+    const filtered = docs.filter((doc) => {
       if (docStatus === 'ready' && doc.status !== 'ready') return false;
       if (docStatus === 'failed' && !isDocFailed(doc)) return false;
       if (docStatus === 'busy' && !isDocBusy(doc)) return false;
+      if (docExt !== 'all' && (doc.ext || '').toLowerCase() !== docExt) return false;
+      if (docSource !== 'all' && docSourceKind(doc) !== docSource) return false;
       if (!query) return true;
       return (
         doc.name.toLowerCase().includes(query) ||
         (doc.error || '').toLowerCase().includes(query)
       );
     });
-  }, [docs, docQuery, docStatus]);
+    const sorted = [...filtered];
+    sorted.sort((left, right) => {
+      if (docSort === 'name_asc') return left.name.localeCompare(right.name, 'zh-CN');
+      if (docSort === 'size_desc') return right.size - left.size;
+      if (docSort === 'status') {
+        return left.status.localeCompare(right.status) || left.name.localeCompare(right.name, 'zh-CN');
+      }
+      return (right.updated_at || '').localeCompare(left.updated_at || '');
+    });
+    return sorted;
+  }, [docs, docQuery, docStatus, docExt, docSource, docSort]);
+
+  const totalDocSize = useMemo(() => docs.reduce((sum, doc) => sum + (doc.size || 0), 0), [docs]);
 
   const docPageCount = Math.max(1, Math.ceil(filteredDocs.length / docPageSize));
   const currentDocPage = Math.min(docPage, docPageCount);
@@ -1010,7 +1104,12 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
     );
   }, [kbs, kbQuery]);
 
-  const filterActive = Boolean(docQuery.trim()) || docStatus !== 'all';
+  const filterActive =
+    Boolean(docQuery.trim()) ||
+    docStatus !== 'all' ||
+    docExt !== 'all' ||
+    docSource !== 'all' ||
+    docSort !== 'updated_desc';
   const allVisibleSelected =
     pagedDocs.length > 0 && pagedDocs.every((doc) => selectedDocIds.has(doc.id));
   const someVisibleSelected = pagedDocs.some((doc) => selectedDocIds.has(doc.id));
@@ -1082,20 +1181,32 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
     if (!kb) return;
     const list = [...(files || [])];
     if (!list.length) return;
-    const form = new FormData();
-    list.forEach((file) => form.append('files', file));
     setUploading(true);
     try {
-      const result = await api<{
-        accepted: DocumentOut[];
-        rejected: { name: string; reason: string }[];
-      }>(`/knowledge-bases/${kb.id}/documents`, { method: 'POST', form });
-      if (result.rejected?.length) {
-        const reasons = result.rejected.map((item) => `${item.name}（${item.reason}）`).join('；');
-        toast(`已跳过 ${result.rejected.length} 个文件：${reasons}`, 'warn');
+      const accepted: DocumentOut[] = [];
+      const rejected: { name: string; reason: string }[] = [];
+      for (let start = 0; start < list.length; start += 20) {
+        const form = new FormData();
+        list.slice(start, start + 20).forEach((file) => form.append('files', file));
+        const result = await api<{
+          accepted: DocumentOut[];
+          rejected: { name: string; reason: string }[];
+        }>(`/knowledge-bases/${kb.id}/documents`, { method: 'POST', form });
+        accepted.push(...(result.accepted || []));
+        rejected.push(...(result.rejected || []));
       }
-      if (result.accepted?.length) {
-        toast(`已接收 ${result.accepted.length} 个文件，正在后台解析`, 'ok');
+      if (rejected.length) {
+        const reasons = rejected
+          .slice(0, 5)
+          .map((item) => `${item.name}（${item.reason}）`)
+          .join('；');
+        toast(
+          `已跳过 ${rejected.length} 个文件：${reasons}${rejected.length > 5 ? ' 等' : ''}`,
+          'warn',
+        );
+      }
+      if (accepted.length) {
+        toast(`已接收 ${accepted.length} 个文件，正在后台解析`, 'ok');
       }
       await loadDocs();
       await refreshKbs();
@@ -1105,6 +1216,45 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
       setUploading(false);
     }
   };
+
+  useEffect(() => {
+    if (!kb || tab !== 'docs') return;
+    const onPaste = (event: ClipboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      const tag = target?.tagName?.toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || target?.isContentEditable)
+        return;
+      const files: File[] = [];
+      const items = event.clipboardData?.items;
+      if (items) {
+        for (const item of [...items]) {
+          if (item.kind === 'file' && item.type.startsWith('image/')) {
+            const file = item.getAsFile();
+            if (file) {
+              const ext = item.type.split('/')[1]?.split('+')[0] || 'png';
+              const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+              files.push(new File([file], `剪贴板截图-${stamp}.${ext}`, { type: file.type }));
+            }
+          }
+        }
+      }
+      if (!files.length) {
+        const text = event.clipboardData?.getData('text/plain')?.trim();
+        if (text) {
+          const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+          files.push(
+            new File([text], `剪贴板文本-${stamp}.txt`, { type: 'text/plain;charset=utf-8' }),
+          );
+        }
+      }
+      if (files.length) {
+        event.preventDefault();
+        void uploadFiles(files);
+      }
+    };
+    document.addEventListener('paste', onPaste);
+    return () => document.removeEventListener('paste', onPaste);
+  }, [kb, tab]);
 
   const openChunks = async (
     doc: DocumentOut,
@@ -1184,6 +1334,9 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
   const clearDocFilters = () => {
     setDocQuery('');
     setDocStatus('all');
+    setDocExt('all');
+    setDocSource('all');
+    setDocSort('updated_desc');
     setDocPage(1);
   };
 
@@ -1286,6 +1439,16 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
     try {
       await api(`/documents/${doc.id}/reindex`, { method: 'POST' });
       toast('已开始重新解析，完成后分块会更新', 'ok');
+      await loadDocs();
+    } catch (error) {
+      toast(error instanceof Error ? error.message : String(error), 'err');
+    }
+  };
+
+  const cancelDocument = async (doc: DocumentOut) => {
+    try {
+      await api(`/documents/${doc.id}/cancel`, { method: 'POST' });
+      toast('已取消处理', 'ok');
       await loadDocs();
     } catch (error) {
       toast(error instanceof Error ? error.message : String(error), 'err');
@@ -1603,6 +1766,7 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                   <p className="sub">
                     {kb.description ? `${kb.description} · ` : ''}
                     {kb.document_count} 文档 · {kb.chunk_count} 分块
+                    {totalDocSize ? ` · 占用 ${fmtBytes(totalDocSize)}` : ''}
                   </p>
                 </div>
                 <div className="actions">
@@ -1741,7 +1905,9 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                     onDrop={(event) => {
                       event.preventDefault();
                       setDragging(false);
-                      void uploadFiles(event.dataTransfer.files);
+                      void collectDroppedFiles(event.dataTransfer).then((files) =>
+                        uploadFiles(files),
+                      );
                     }}
                   >
                     <input
@@ -1756,15 +1922,27 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                         void uploadFiles(files);
                       }}
                     />
+                    <input
+                      ref={folderInputRef}
+                      type="file"
+                      multiple
+                      hidden
+                      {...({ webkitdirectory: '' } as Record<string, string>)}
+                      onChange={(event) => {
+                        const files = event.target.files ? [...event.target.files] : [];
+                        event.target.value = '';
+                        void uploadFiles(files);
+                      }}
+                    />
                     <div className="dz-icon">⇪</div>
                     <div className="dz-copy">
                       <div className="dz-title">
-                        {uploading ? '正在上传…' : '拖拽文档到此处，或点击选择'}
+                        {uploading ? '正在上传…' : '拖拽文档或文件夹到此处，或点击选择'}
                       </div>
                       <div className="dz-hint">
                         {formatHint(health)}
                         {health?.ocr?.available ? ' · OCR 已启用' : ''} · 单文件 ≤{' '}
-                        {health?.max_upload_mb ?? 50}MB
+                        {health?.max_upload_mb ?? 50}MB · 支持 Ctrl+V 粘贴截图/文本
                       </div>
                     </div>
                     <span className="btn sm dz-action">{uploading ? '上传中…' : '选择文件'}</span>
@@ -1774,11 +1952,18 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                     <button type="button" className="btn sm" onClick={() => setUrlOpen(true)}>
                       ＋ 导入网页
                     </button>
+                    <button
+                      type="button"
+                      className="btn sm"
+                      onClick={() => folderInputRef.current?.click()}
+                    >
+                      导入文件夹
+                    </button>
                     <button type="button" className="btn sm" onClick={() => setSourcesOpen(true)}>
                       文件夹同步
                     </button>
                     <span className="muted source-bar-hint">
-                      支持增量同步本地文件夹，或输入网址抓取网页正文
+                      支持整文件夹导入、增量同步，或输入网址抓取网页正文；页面内可直接粘贴截图/文本
                     </span>
                   </div>
 
@@ -1810,7 +1995,7 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                         ) : null}
                       </div>
                     </div>
-                    {docs.length > 6 || filterActive ? (
+                    {docs.length > 0 || filterActive ? (
                       <div className="doc-toolbar">
                         <input
                           type="search"
@@ -1836,6 +2021,49 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                             { value: 'failed', label: `失败 (${failedDocsCount})` },
                           ]}
                           title="按状态筛选文档"
+                        />
+                        <Select
+                          value={docExt}
+                          onChange={(value) => {
+                            setDocExt(value);
+                            setDocPage(1);
+                          }}
+                          options={[
+                            { value: 'all', label: '全部类型' },
+                            ...docExts.map((ext) => ({
+                              value: ext,
+                              label: ext.replace('.', '').toUpperCase(),
+                            })),
+                          ]}
+                          title="按文件类型筛选"
+                        />
+                        <Select
+                          value={docSource}
+                          onChange={(value) => {
+                            setDocSource(value as DocSourceFilter);
+                            setDocPage(1);
+                          }}
+                          options={[
+                            { value: 'all', label: '全部来源' },
+                            { value: 'upload', label: '本地上传' },
+                            { value: 'folder', label: '文件夹同步' },
+                            { value: 'web', label: '网页导入' },
+                          ]}
+                          title="按来源筛选"
+                        />
+                        <Select
+                          value={docSort}
+                          onChange={(value) => {
+                            setDocSort(value as DocSort);
+                            setDocPage(1);
+                          }}
+                          options={[
+                            { value: 'updated_desc', label: '最近更新' },
+                            { value: 'name_asc', label: '名称 A-Z' },
+                            { value: 'size_desc', label: '文件大小' },
+                            { value: 'status', label: '处理状态' },
+                          ]}
+                          title="排序方式"
                         />
                         {filterActive ? (
                           <>
@@ -2052,14 +2280,24 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                                   <td className="num">{fmtBytes(doc.size)}</td>
                                   <td className="muted">{fmtTime(doc.updated_at)}</td>
                                   <td className="row-actions">
-                                    <button
-                                      type="button"
-                                      className="link-btn"
-                                      disabled={doc.status !== 'ready'}
-                                      onClick={() => void openChunks(doc, 0)}
-                                    >
-                                      分块
-                                    </button>
+                                    {isDocBusy(doc) ? (
+                                      <button
+                                        type="button"
+                                        className="link-btn"
+                                        onClick={() => void cancelDocument(doc)}
+                                      >
+                                        取消
+                                      </button>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        className="link-btn"
+                                        disabled={doc.status !== 'ready'}
+                                        onClick={() => void openChunks(doc, 0)}
+                                      >
+                                        分块
+                                      </button>
+                                    )}
                                     <button
                                       type="button"
                                       className="icon-btn row-more"

@@ -97,6 +97,26 @@ def _embed_with_progress(
         return matrix
 
 
+_CANCEL_EVENTS: dict[str, threading.Event] = {}
+
+
+def cancel_document(doc_id: str) -> bool:
+    row = db.query_one("SELECT status FROM documents WHERE id = ?", (doc_id,))
+    if row is None:
+        return False
+    if row["status"] not in {"pending", "processing"}:
+        return False
+    event = _CANCEL_EVENTS.get(doc_id)
+    if event is not None:
+        event.set()
+    db.execute(
+        "UPDATE documents SET status = 'failed', error = '已取消处理', progress = 0,"
+        " stage = '', updated_at = ? WHERE id = ?",
+        (db.now(), doc_id),
+    )
+    return True
+
+
 def process_document(doc_id: str) -> None:
     """Parse, chunk and embed one document. Safe to call from a worker thread."""
     document = db.query_one("SELECT * FROM documents WHERE id = ?", (doc_id,))
@@ -105,6 +125,12 @@ def process_document(doc_id: str) -> None:
 
     kb_id = document["kb_id"]
     settings = get_settings()
+    cancel_event = threading.Event()
+    _CANCEL_EVENTS[doc_id] = cancel_event
+
+    def check_cancelled() -> None:
+        if cancel_event.is_set():
+            raise ParseError("已取消处理")
     db.execute(
         "UPDATE documents SET status = 'processing', error = NULL, progress = 0,"
         " stage = '解析中', updated_at = ? WHERE id = ?",
@@ -117,6 +143,7 @@ def process_document(doc_id: str) -> None:
             raise ParseError("文件不存在，可能已被删除")
 
         parsed = parse_file(path, document["ext"])
+        check_cancelled()
         _set_progress(doc_id, 8, "分块中")
         chunks = chunk_sections(
             parsed.sections,
@@ -139,6 +166,7 @@ def process_document(doc_id: str) -> None:
         _set_progress(doc_id, 15, "向量化中")
 
         def on_embed_progress(done: int, total: int) -> None:
+            check_cancelled()
             ratio = (done / total) if total else 1.0
             _set_progress(doc_id, 15 + int(ratio * 70), "向量化中")
 
@@ -196,6 +224,7 @@ def process_document(doc_id: str) -> None:
                 )
             )
 
+        check_cancelled()
         quality = _quality_report(parsed, children)
         _set_progress(doc_id, 90, "写入索引")
 
@@ -277,6 +306,8 @@ def process_document(doc_id: str) -> None:
             " stage = '', updated_at = ? WHERE id = ?",
             (str(exc)[:1000], db.now(), doc_id),
         )
+    finally:
+        _CANCEL_EVENTS.pop(doc_id, None)
 
 
 def _chunk_row(

@@ -164,6 +164,15 @@ def regenerate_eval_dataset(doc_id: str, background: BackgroundTasks) -> dict:
     return {"status": "queued"}
 
 
+@router.post("/documents/{doc_id}/cancel")
+def cancel_document(doc_id: str) -> dict:
+    if db.query_one("SELECT id FROM documents WHERE id = ?", (doc_id,)) is None:
+        raise HTTPException(status_code=404, detail="文档不存在")
+    if not ingestion.cancel_document(doc_id):
+        raise HTTPException(status_code=409, detail="文档当前不在处理中，无法取消")
+    return {"status": "cancelled", "doc_id": doc_id}
+
+
 @router.delete("/documents/{doc_id}", status_code=204)
 def delete_document(doc_id: str) -> None:
     if not ingestion.delete_document(doc_id):
