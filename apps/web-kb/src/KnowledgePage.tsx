@@ -1910,30 +1910,6 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                       );
                     }}
                   >
-                    <input
-                      ref={fileInputRef}
-                      type="file"
-                      multiple
-                      hidden
-                      accept={acceptFromHealth(health)}
-                      onChange={(event) => {
-                        const files = event.target.files ? [...event.target.files] : [];
-                        event.target.value = '';
-                        void uploadFiles(files);
-                      }}
-                    />
-                    <input
-                      ref={folderInputRef}
-                      type="file"
-                      multiple
-                      hidden
-                      {...({ webkitdirectory: '' } as Record<string, string>)}
-                      onChange={(event) => {
-                        const files = event.target.files ? [...event.target.files] : [];
-                        event.target.value = '';
-                        void uploadFiles(files);
-                      }}
-                    />
                     <div className="dz-icon">⇪</div>
                     <div className="dz-copy">
                       <div className="dz-title">
@@ -1947,6 +1923,31 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                     </div>
                     <span className="btn sm dz-action">{uploading ? '上传中…' : '选择文件'}</span>
                   </div>
+
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    multiple
+                    hidden
+                    accept={acceptFromHealth(health)}
+                    onChange={(event) => {
+                      const files = event.target.files ? [...event.target.files] : [];
+                      event.target.value = '';
+                      void uploadFiles(files);
+                    }}
+                  />
+                  <input
+                    ref={folderInputRef}
+                    type="file"
+                    multiple
+                    hidden
+                    {...({ webkitdirectory: '' } as Record<string, string>)}
+                    onChange={(event) => {
+                      const files = event.target.files ? [...event.target.files] : [];
+                      event.target.value = '';
+                      void uploadFiles(files);
+                    }}
+                  />
 
                   <div className="source-bar">
                     <button type="button" className="btn sm" onClick={() => setUrlOpen(true)}>
