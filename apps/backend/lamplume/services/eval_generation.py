@@ -216,6 +216,15 @@ def _set_status(doc_id: str, status: str, error: str | None = None) -> None:
     )
 
 
+def recover_interrupted_generations() -> int:
+    """Mark dataset generations interrupted by a restart as failed (retryable)."""
+    return db.execute(
+        "UPDATE documents SET eval_status = 'failed', eval_error = ?, updated_at = ?"
+        " WHERE eval_status IN ('pending', 'generating')",
+        ("服务重启中断，可重试", db.now()),
+    )
+
+
 def _delete_auto_dataset(doc_id: str) -> None:
     db.execute("DELETE FROM eval_datasets WHERE document_id = ?", (doc_id,))
 

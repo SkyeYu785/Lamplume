@@ -24,7 +24,16 @@ from .api import (
     system,
 )
 from .config import get_settings
-from .services import embedding, ingestion, llm, rerank, sources as sources_service
+from .services import (
+    answer_eval,
+    embedding,
+    eval_generation,
+    evaluation as evaluation_service,
+    ingestion,
+    llm,
+    rerank,
+    sources as sources_service,
+)
 from .services import vector_store as vector_store_service
 from .services.ocr import ocr_status
 from .services.parser_core import PARSER_VERSION
@@ -53,13 +62,31 @@ async def lifespan(_: FastAPI):
             logger.info("startup reconciliation: %s", summary)
     except Exception:  # noqa: BLE001 - /health/ready reports a broken vector store
         logger.warning("startup vector reconciliation failed", exc_info=True)
+    interrupted: list[str] = []
     try:
         interrupted = ingestion.recover_interrupted_documents()
-        if interrupted:
-            logger.info("resuming %d interrupted document(s)", len(interrupted))
-            ingestion.start_background_processing(interrupted)
     except Exception:  # noqa: BLE001 - never block startup on recovery
         logger.warning("startup document recovery failed", exc_info=True)
+    try:
+        generations = eval_generation.recover_interrupted_generations()
+        if generations:
+            logger.info("marked %d interrupted eval generation(s) as failed", generations)
+    except Exception:  # noqa: BLE001 - never block startup on recovery
+        logger.warning("startup eval generation recovery failed", exc_info=True)
+    try:
+        retrieval_runs = evaluation_service.recover_interrupted_runs()
+        answer_runs = answer_eval.recover_interrupted_runs()
+        if retrieval_runs or answer_runs:
+            logger.info(
+                "marked %d retrieval and %d answer eval run(s) as interrupted",
+                retrieval_runs,
+                answer_runs,
+            )
+    except Exception:  # noqa: BLE001 - never block startup on recovery
+        logger.warning("startup evaluation run recovery failed", exc_info=True)
+    if interrupted:
+        logger.info("resuming %d interrupted document(s)", len(interrupted))
+        ingestion.start_background_processing(interrupted)
     try:
         sources_service.start_startup_folder_sync()
     except Exception:  # noqa: BLE001 - never block startup on folder sync

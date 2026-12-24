@@ -203,6 +203,15 @@ _ANSWER_METRIC_KEYS = (
 )
 
 
+def recover_interrupted_runs() -> int:
+    """Mark answer evaluation runs interrupted by a restart as failed (retryable)."""
+    return db.execute(
+        "UPDATE answer_eval_runs SET status = 'failed', error = ?, finished_at = ?"
+        " WHERE status IN ('pending', 'running')",
+        ("服务重启中断，可重试", db.now()),
+    )
+
+
 def execute_answer_run(run_id: str) -> None:
     """Run an answer-level evaluation job in the background."""
     run = db.query_one("SELECT * FROM answer_eval_runs WHERE id = ?", (run_id,))

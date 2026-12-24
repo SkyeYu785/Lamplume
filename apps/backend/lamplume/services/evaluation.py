@@ -158,6 +158,15 @@ def _case_metrics(
     return metrics, flags
 
 
+def recover_interrupted_runs() -> int:
+    """Mark retrieval evaluation runs interrupted by a restart as failed (retryable)."""
+    return db.execute(
+        "UPDATE eval_runs SET status = 'failed', error = ?, finished_at = ?"
+        " WHERE status IN ('pending', 'running')",
+        ("服务重启中断，可重试", db.now()),
+    )
+
+
 def execute_run(run_id: str) -> None:
     """Run an evaluation job. Meant to be executed in a background thread."""
     run = db.query_one("SELECT * FROM eval_runs WHERE id = ?", (run_id,))
