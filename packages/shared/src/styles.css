@@ -731,8 +731,6 @@ summary:focus-visible,
 
 .dropzone.compact .dz-icon {
   margin: 0;
-  font-size: 18px;
-  line-height: 1;
 }
 
 .dropzone.compact .dz-copy {
@@ -813,7 +811,7 @@ summary:focus-visible,
   font-size: var(--fs-note);
 }
 
-.upload-auth-error {
+.err-text.upload-auth-error {
   margin-top: 6px;
   font-size: var(--fs-body);
 }
@@ -1944,7 +1942,7 @@ textarea {
   font-size: var(--fs-note);
 }
 
-.table-empty {
+.table tbody td.table-empty {
   padding: 22px;
   text-align: center;
 }

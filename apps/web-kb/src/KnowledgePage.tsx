@@ -2464,7 +2464,7 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                     {...dropzoneHandlers}
                   >
                     <div className="dz-icon">
-                      <Icon name="upload" size={22} />
+                      <Icon name="upload" size={18} />
                     </div>
                     <div className="dz-copy">
                       <div className="dz-title">
