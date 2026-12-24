@@ -34,6 +34,7 @@ from .parser_core import (
     MAX_TABLE_ROWS,
     ParseError,
     ParserSpec,
+    decode_html_bytes,
     detect_extension,
     detect_extension_from_bytes,
     format_catalog,
@@ -121,7 +122,9 @@ def _parse_csv(path: Path) -> ParsedDocument:
 
 
 def _parse_html(path: Path) -> ParsedDocument:
-    return parse_html_text(_read_text(path), engine="html", source=path.name)
+    return parse_html_text(
+        decode_html_bytes(path.read_bytes()), engine="html", source=path.name
+    )
 
 
 # --------------------------------------------------------------------------- #

@@ -22,8 +22,10 @@ _TABLE_SEP = re.compile(
     r"^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$"
 )
 _IMAGE = re.compile(r"!\[([^\]]*)\]\([^)]*\)")
-_LINK = re.compile(r"\[([^\]]+)\]\((?:[^()]|\([^)]*\))*\)")
+_LINK = re.compile(r"\[([^\]]+)\]\(((?:[^()]|\([^)]*\))*)\)")
 _REF_LINK = re.compile(r"\[([^\]]+)\]\[[^\]]*\]")
+_WIKILINK = re.compile(r"(!?)\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|([^\]]+))?\]\]")
+_OBSIDIAN_TAG = re.compile(r"(?<!\w)#([\w\u4e00-\u9fff/-]+)")
 _INLINE_CODE = re.compile(r"`([^`]+)`")
 _BOLD = re.compile(r"\*\*(.+?)\*\*|__(.+?)__")
 _ITALIC = re.compile(r"(?<![\w*])\*([^*\n]+)\*(?![\w*])|(?<![\w_])_([^_\n]+)_(?![\w_])")
@@ -31,9 +33,27 @@ _STRIKE = re.compile(r"~~(.+?)~~")
 _HTML_TAG = re.compile(r"</?[a-zA-Z][^>]*>")
 
 
+def _wikilink_replacement(match: re.Match[str]) -> str:
+    embed, target, alias = match.group(1), match.group(2).strip(), match.group(3)
+    label = (alias or target).strip()
+    if embed:
+        if target.lower().endswith((".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg")):
+            return f"[图片: {label}]"
+        return f"[嵌入: {label}]"
+    return label
+
+
+def _link_replacement(match: re.Match[str]) -> str:
+    label, url = match.group(1).strip(), match.group(2).strip()
+    if url.lower().startswith(("http://", "https://")) and url not in label:
+        return f"{label} ({url})"
+    return label
+
+
 def _clean_inline(text: str) -> str:
     text = _IMAGE.sub(lambda m: f"[图片: {m.group(1).strip()}]" if m.group(1).strip() else "[图片]", text)
-    text = _LINK.sub(r"\1", text)
+    text = _WIKILINK.sub(_wikilink_replacement, text)
+    text = _LINK.sub(_link_replacement, text)
     text = _REF_LINK.sub(r"\1", text)
     text = _INLINE_CODE.sub(r"\1", text)
     text = _BOLD.sub(lambda m: m.group(1) or m.group(2) or "", text)
@@ -291,6 +311,24 @@ def parse_markdown_text(text: str, *, stem: str = "", engine: str = "text") -> P
         if match:
             title = match.group(1).strip()
             break
+    front_title = front_matter.get("title")
+    if isinstance(front_title, str) and front_title.strip():
+        title = front_title.strip()
+    tags: list[str] = []
+    raw_tags = front_matter.get("tags") or front_matter.get("tag")
+    if isinstance(raw_tags, list):
+        tags.extend(str(item).strip() for item in raw_tags if str(item).strip())
+    elif isinstance(raw_tags, str) and raw_tags.strip():
+        tags.extend(
+            item.strip()
+            for item in re.split(r"[,，、\s]+", raw_tags)
+            if item.strip()
+        )
+    for section in sections:
+        if section.text and not section.text.lstrip().startswith("```"):
+            for tag in _OBSIDIAN_TAG.findall(section.text):
+                if tag and tag not in tags and not tag.isdigit():
+                    tags.append(tag)
     return ParsedDocument(
         sections=sections,
         meta={
@@ -298,6 +336,8 @@ def parse_markdown_text(text: str, *, stem: str = "", engine: str = "text") -> P
             "format": "markdown",
             "title": title or stem,
             "front_matter": sorted(front_matter),
+            "front_matter_data": front_matter,
+            "tags": tags,
         },
     )
 

@@ -26,7 +26,7 @@ import httpx
 from .. import db
 from ..config import get_settings
 from . import ingestion
-from .parser_core import decode_text
+from .parser_core import decode_html_bytes, decode_text
 from .parsing import SUPPORTED_EXTENSIONS, detect_extension_from_bytes
 
 logger = logging.getLogger(__name__)
@@ -589,7 +589,7 @@ def _static_html_text_length(data: bytes) -> int:
     from .html_doc import parse_html_text
 
     try:
-        parsed = parse_html_text(decode_text(data))
+        parsed = parse_html_text(decode_html_bytes(data))
     except Exception:  # noqa: BLE001 - only used as a fallback heuristic
         return 0
     chars = 0

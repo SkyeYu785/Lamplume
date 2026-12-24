@@ -23,7 +23,7 @@ from .text import normalize
 
 # Bump whenever parsing behaviour changes so stored documents can be flagged
 # as outdated and re-parsed after an upgrade.
-PARSER_VERSION = "2026.12.3"
+PARSER_VERSION = "2026.12.4"
 
 # Safety ceiling for very large spreadsheets. Hitting it is always reported in
 # the parse quality report so data is never dropped silently.
@@ -365,6 +365,32 @@ def decode_text(data: bytes) -> str:
 
 def read_text(path: Path) -> str:
     return decode_text(Path(path).read_bytes())
+
+
+_META_CHARSET_RE = re.compile(
+    rb"""<meta[^>]+charset\s*=\s*["']?\s*([A-Za-z0-9_\-]+)""", re.IGNORECASE
+)
+
+
+def decode_html_bytes(data: bytes) -> str:
+    """Decode HTML bytes, honouring <meta charset> before the generic fallback."""
+    for bom, encoding in _BOMS:
+        if data.startswith(bom):
+            try:
+                return data.decode(encoding)
+            except (UnicodeDecodeError, UnicodeError):
+                break
+    match = _META_CHARSET_RE.search(data[:4096])
+    if match:
+        declared = match.group(1).decode("ascii", errors="ignore").strip().lower()
+        aliases = {"gb2312": "gb18030", "gbk": "gb18030"}
+        declared = aliases.get(declared, declared)
+        if declared and declared not in {"utf-8", "utf8"}:
+            try:
+                return data.decode(declared)
+            except (LookupError, UnicodeDecodeError):
+                pass
+    return decode_text(data)
 
 
 def split_header(rows: list[list[str]], prefix: str = "列") -> Table | None:

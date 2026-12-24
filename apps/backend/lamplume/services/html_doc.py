@@ -96,13 +96,25 @@ _HIDDEN_STYLE_RE = re.compile(r"(?:display\s*:\s*none|visibility\s*:\s*hidden)",
 _NO_SPACE_BEFORE = set("，。、；：！？,.;:!?)]}）】》」』\"'")
 
 
+_NOISE_ATTR_RE = re.compile(
+    r"(?:^|[\s_-])(?:cookie|consent|advert|sponsor|breadcrumb|share|social|popup|modal)(?:$|[\s_-])",
+    re.IGNORECASE,
+)
+_NOISE_ROLES = {"navigation", "banner", "contentinfo", "complementary", "search"}
+
+
 def _is_hidden(attrs: list[tuple[str, str | None]]) -> bool:
     values = dict(attrs)
     if "hidden" in values:
         return True
     if str(values.get("aria-hidden") or "").strip().lower() == "true":
         return True
-    return bool(_HIDDEN_STYLE_RE.search(values.get("style") or ""))
+    if str(values.get("role") or "").strip().lower() in _NOISE_ROLES:
+        return True
+    marker = f"{values.get('class') or ''} {values.get('id') or ''}"
+    return bool(_NOISE_ATTR_RE.search(marker)) or bool(
+        _HIDDEN_STYLE_RE.search(values.get("style") or "")
+    )
 
 
 def _compact(text: str) -> str:
@@ -128,8 +140,23 @@ def _section_score(section: Section) -> int:
     return score
 
 
+def _main_text(entries: list[tuple[int | None, Section]], key: int) -> str:
+    parts: list[str] = []
+    for entry_key, section in entries:
+        if entry_key != key:
+            continue
+        if section.table is not None:
+            parts.append(section.table.title)
+            parts.extend(section.table.headers)
+            for row in section.table.rows:
+                parts.extend(row)
+        elif section.text:
+            parts.append(section.text)
+    return _compact("\n".join(parts))
+
+
 def _select_sections(entries: list[tuple[int | None, Section]]) -> list[Section]:
-    """Keep the richest layout when a page ships desktop/mobile duplicates."""
+    """Drop responsive duplicates but keep genuinely distinct main regions."""
     main_ids = sorted({key for key, _ in entries if key is not None})
     if len(main_ids) <= 1:
         return [section for _, section in entries]
@@ -138,7 +165,23 @@ def _select_sections(entries: list[tuple[int | None, Section]]) -> list[Section]
         if key is not None:
             scores[key] += _section_score(section)
     best = max(main_ids, key=lambda key: scores[key])
-    return [section for key, section in entries if key is None or key == best]
+    best_text = _main_text(entries, best)
+    keep = {best}
+    for key in main_ids:
+        if key == best:
+            continue
+        text = _main_text(entries, key)
+        if not text or not best_text:
+            keep.add(key)
+            continue
+        shorter, longer = sorted((len(text), len(best_text)))
+        similar = (
+            shorter / longer >= 0.6
+            and SequenceMatcher(None, text, best_text).ratio() >= 0.85
+        )
+        if not similar:
+            keep.add(key)
+    return [section for key, section in entries if key is None or key in keep]
 
 
 def _similar_alt(left: str, right: str) -> bool:
@@ -363,6 +406,8 @@ class HTMLDocumentParser(HTMLParser):
         self._heading: list[str] = []
         self._last_heading = ""
         self._list_depth = 0
+        self._list_stack: list[list[object]] = []
+        self._link_stack: list[str] = []
         self._in_title = False
         self._pre_depth = 0
         self._pre_text: list[str] = []
@@ -457,6 +502,13 @@ class HTMLDocumentParser(HTMLParser):
         if tag == "hr":
             self._newline()
             return
+        if tag == "a":
+            values = dict(attrs)
+            href = (values.get("href") or "").strip()
+            self._link_stack.append(
+                href if href.lower().startswith(("http://", "https://")) else ""
+            )
+            return
         if tag == "img":
             values = dict(attrs)
             ocr_text = normalize(values.get("data-lamplume-ocr") or "").strip()
@@ -520,12 +572,17 @@ class HTMLDocumentParser(HTMLParser):
 
         if tag in {"ul", "ol"}:
             self._list_depth += 1
+            self._list_stack.append([tag, 0])
             self._newline()
             return
         if tag == "li":
             indent = "  " * max(0, self._list_depth - 1)
             self._newline()
-            self._text.append(f"{indent}- ")
+            prefix = "- "
+            if self._list_stack and self._list_stack[-1][0] == "ol":
+                self._list_stack[-1][1] = int(self._list_stack[-1][1]) + 1
+                prefix = f"{self._list_stack[-1][1]}. "
+            self._text.append(f"{indent}{prefix}")
             return
         if tag == "pre":
             self._flush_text()
@@ -597,8 +654,16 @@ class HTMLDocumentParser(HTMLParser):
                 self._text.append("\n" + "#" * level + " " + heading + "\n")
             return
 
+        if tag == "a":
+            href = self._link_stack.pop() if self._link_stack else ""
+            if href:
+                self._append(f" ({href})")
+            self._inline_gap = True
+            return
         if tag in {"ul", "ol"}:
             self._list_depth = max(0, self._list_depth - 1)
+            if self._list_stack:
+                self._list_stack.pop()
             self._newline()
             return
         if tag == "li":
