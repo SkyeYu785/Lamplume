@@ -116,6 +116,8 @@ CREATE TABLE IF NOT EXISTS eval_runs (
     config        TEXT NOT NULL DEFAULT '{}',
     metrics       TEXT NOT NULL DEFAULT '{}',
     error         TEXT,
+    total_count   INTEGER NOT NULL DEFAULT 0,
+    done_count    INTEGER NOT NULL DEFAULT 0,
     created_at    TEXT NOT NULL,
     finished_at   TEXT
 );
@@ -131,6 +133,8 @@ CREATE TABLE IF NOT EXISTS answer_eval_runs (
     results       TEXT NOT NULL DEFAULT '[]',
     refusals      TEXT NOT NULL DEFAULT '[]',
     case_count    INTEGER NOT NULL DEFAULT 0,
+    total_count   INTEGER NOT NULL DEFAULT 0,
+    done_count    INTEGER NOT NULL DEFAULT 0,
     error         TEXT,
     created_at    TEXT NOT NULL,
     finished_at   TEXT
@@ -189,6 +193,14 @@ _COLUMN_MIGRATIONS: dict[str, dict[str, str]] = {
     },
     "eval_datasets": {
         "document_id": "TEXT REFERENCES documents(id) ON DELETE CASCADE",
+    },
+    "eval_runs": {
+        "total_count": "INTEGER NOT NULL DEFAULT 0",
+        "done_count": "INTEGER NOT NULL DEFAULT 0",
+    },
+    "answer_eval_runs": {
+        "total_count": "INTEGER NOT NULL DEFAULT 0",
+        "done_count": "INTEGER NOT NULL DEFAULT 0",
     },
     "documents": {
         "quality": "TEXT NOT NULL DEFAULT '{}'",

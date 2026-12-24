@@ -332,17 +332,22 @@ export type EvalResult = {
   hits: EvalHit[];
 };
 
+export type EvalRunStatus = 'pending' | 'running' | 'done' | 'failed' | 'cancelled';
+
 export type EvalRun = {
   id: string;
   dataset_id: string;
   kb_id: string;
-  status: 'pending' | 'running' | 'done' | 'failed';
+  status: EvalRunStatus;
   config: RunConfig;
   metrics: Record<string, number>;
   error: string | null;
   created_at: string;
   finished_at: string | null;
   case_count: number;
+  total_count: number;
+  done_count: number;
+  progress: number;
   results: EvalResult[] | null;
 };
 
@@ -377,13 +382,16 @@ export type AnswerRun = {
   id: string;
   dataset_id: string;
   kb_id: string;
-  status: 'pending' | 'running' | 'done' | 'failed';
+  status: EvalRunStatus;
   config: AnswerRunConfig;
   metrics: Record<string, number>;
   error: string | null;
   created_at: string;
   finished_at: string | null;
   case_count: number;
+  total_count: number;
+  done_count: number;
+  progress: number;
   results: AnswerRunResult[] | null;
   refusals: AnswerRunRefusal[] | null;
 };

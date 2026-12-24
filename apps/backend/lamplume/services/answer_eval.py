@@ -11,6 +11,7 @@ import json
 import logging
 import re
 import time
+from collections.abc import Callable
 from typing import Any
 
 from .. import db
@@ -18,6 +19,11 @@ from .answer import answer_question
 from .llm import LLMClient, get_llm
 
 logger = logging.getLogger(__name__)
+
+
+class RunCancelled(Exception):
+    """Raised inside a running job when the user cancels it."""
+
 
 JUDGE_SYSTEM = "你是严格的 RAG 答案评审员。只输出 JSON，不要解释。"
 
@@ -95,6 +101,8 @@ def evaluate_dataset(
     top_k: int = 5,
     mode: str = "hybrid",
     llm: LLMClient | None = None,
+    on_progress: Callable[[int, int], None] | None = None,
+    should_cancel: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
     dataset = db.query_one("SELECT * FROM eval_datasets WHERE id = ?", (dataset_id,))
     if dataset is None:
@@ -111,8 +119,11 @@ def evaluate_dataset(
     answerable: list[dict] = []
     no_answer: list[dict] = []
     latencies: list[float] = []
+    total = len(cases)
 
-    for case in cases:
+    for index, case in enumerate(cases, start=1):
+        if should_cancel and should_cancel():
+            raise RunCancelled()
         expect_no_answer = bool(case.get("expect_no_answer"))
         started = time.perf_counter()
         result = answer_question(
@@ -135,35 +146,36 @@ def evaluate_dataset(
                     "latency_ms": latency_ms,
                 }
             )
-            continue
-
-        if result["refused"]:
-            judgement = {
-                "correct": 0,
-                "faithful": 0,
-                "cited": 0,
-                "reason": "模型拒答",
-            }
         else:
-            judgement = judge(
-                client,
-                case["question"],
-                case.get("expected_answer") or "",
-                result["answer"],
-                result.get("sources", []),
-            )
+            if result["refused"]:
+                judgement = {
+                    "correct": 0,
+                    "faithful": 0,
+                    "cited": 0,
+                    "reason": "模型拒答",
+                }
+            else:
+                judgement = judge(
+                    client,
+                    case["question"],
+                    case.get("expected_answer") or "",
+                    result["answer"],
+                    result.get("sources", []),
+                )
 
-        answerable.append(
-            {
-                "question": case["question"],
-                "answer": result["answer"][:300],
-                "expected": (case.get("expected_answer") or "")[:200],
-                "citations": [cite["index"] for cite in result["citations"]],
-                "refused": bool(result["refused"]),
-                "latency_ms": latency_ms,
-                **judgement,
-            }
-        )
+            answerable.append(
+                {
+                    "question": case["question"],
+                    "answer": result["answer"][:300],
+                    "expected": (case.get("expected_answer") or "")[:200],
+                    "citations": [cite["index"] for cite in result["citations"]],
+                    "refused": bool(result["refused"]),
+                    "latency_ms": latency_ms,
+                    **judgement,
+                }
+            )
+        if on_progress:
+            on_progress(index, total)
 
     def mean(items: list[dict], key: str) -> float:
         if not items:
@@ -212,12 +224,24 @@ def recover_interrupted_runs() -> int:
     )
 
 
+def _should_cancel(run_id: str) -> bool:
+    row = db.query_one("SELECT status FROM answer_eval_runs WHERE id = ?", (run_id,))
+    return row is None or row["status"] == "cancelled"
+
+
 def execute_answer_run(run_id: str) -> None:
     """Run an answer-level evaluation job in the background."""
     run = db.query_one("SELECT * FROM answer_eval_runs WHERE id = ?", (run_id,))
     if run is None:
         return
-    db.execute("UPDATE answer_eval_runs SET status = 'running', error = NULL WHERE id = ?", (run_id,))
+    claimed = db.execute(
+        "UPDATE answer_eval_runs SET status = 'running', error = NULL, done_count = 0"
+        " WHERE id = ? AND status = 'pending'",
+        (run_id,),
+    )
+    if not claimed:
+        # Already cancelled (or picked up) before the job started.
+        return
     try:
         dataset = db.query_one("SELECT * FROM eval_datasets WHERE id = ?", (run["dataset_id"],))
         if dataset is None:
@@ -233,27 +257,62 @@ def execute_answer_run(run_id: str) -> None:
         limit = int(raw_limit) if raw_limit else None
         top_k = int(config.get("top_k", 5))
         mode = str(config.get("mode", "hybrid"))
-        report = evaluate_dataset(dataset["id"], limit=limit, top_k=top_k, mode=mode)
+        available = int(count_row["n"])
+        total_count = min(available, limit) if limit else available
+        db.execute(
+            "UPDATE answer_eval_runs SET total_count = ?, done_count = 0 WHERE id = ?",
+            (total_count, run_id),
+        )
+
+        def on_progress(done: int, total: int) -> None:
+            db.execute(
+                "UPDATE answer_eval_runs SET done_count = ?, total_count = ? WHERE id = ?",
+                (done, total, run_id),
+            )
+
+        report = evaluate_dataset(
+            dataset["id"],
+            limit=limit,
+            top_k=top_k,
+            mode=mode,
+            on_progress=on_progress,
+            should_cancel=lambda: _should_cancel(run_id),
+        )
         metrics = {key: float(report.get(key, 0.0) or 0.0) for key in _ANSWER_METRIC_KEYS}
         results = report.get("results", [])
         refusals = report.get("refusals", [])
+        cases = int(report.get("cases", 0))
         with db.transaction() as conn:
-            conn.execute(
+            updated = conn.execute(
                 "UPDATE answer_eval_runs SET status = 'done', metrics = ?, results = ?,"
-                " refusals = ?, case_count = ?, error = NULL, finished_at = ? WHERE id = ?",
+                " refusals = ?, case_count = ?, total_count = ?, done_count = ?,"
+                " error = NULL, finished_at = ? WHERE id = ? AND status = 'running'",
                 (
                     json.dumps(metrics),
                     json.dumps(results, ensure_ascii=False),
                     json.dumps(refusals, ensure_ascii=False),
-                    int(report.get("cases", 0)),
+                    cases,
+                    cases,
+                    cases,
                     db.now(),
                     run_id,
                 ),
             )
+            if updated.rowcount == 0:
+                logger.info("answer eval run %s was cancelled before completion", run_id)
+                return
         logger.info("answer eval run %s finished: %s", run_id, metrics)
+    except RunCancelled:
+        logger.info("answer eval run %s cancelled", run_id)
+        db.execute(
+            "UPDATE answer_eval_runs SET finished_at = COALESCE(finished_at, ?)"
+            " WHERE id = ? AND status = 'cancelled'",
+            (db.now(), run_id),
+        )
     except Exception as exc:  # noqa: BLE001 - reported through the run record
         logger.warning("answer eval run %s failed: %s", run_id, exc)
         db.execute(
-            "UPDATE answer_eval_runs SET status = 'failed', error = ?, finished_at = ? WHERE id = ?",
+            "UPDATE answer_eval_runs SET status = 'failed', error = ?, finished_at = ?"
+            " WHERE id = ? AND status = 'running'",
             (str(exc)[:1000], db.now(), run_id),
         )

@@ -281,13 +281,16 @@ class RunOut(BaseModel):
     id: str
     dataset_id: str
     kb_id: str
-    status: Literal["pending", "running", "done", "failed"]
+    status: Literal["pending", "running", "done", "failed", "cancelled"]
     config: dict[str, Any] = Field(default_factory=dict)
     metrics: dict[str, float] = Field(default_factory=dict)
     error: str | None = None
     created_at: str
     finished_at: str | None = None
     case_count: int = 0
+    total_count: int = 0
+    done_count: int = 0
+    progress: float = 0.0
     results: list[CaseResult] | None = None
 
 
@@ -301,13 +304,16 @@ class AnswerRunOut(BaseModel):
     id: str
     dataset_id: str
     kb_id: str
-    status: Literal["pending", "running", "done", "failed"]
+    status: Literal["pending", "running", "done", "failed", "cancelled"]
     config: dict[str, Any] = Field(default_factory=dict)
     metrics: dict[str, float] = Field(default_factory=dict)
     error: str | None = None
     created_at: str
     finished_at: str | None = None
     case_count: int = 0
+    total_count: int = 0
+    done_count: int = 0
+    progress: float = 0.0
     results: list[dict[str, Any]] | None = None
     refusals: list[dict[str, Any]] | None = None
 

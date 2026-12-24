@@ -42,6 +42,151 @@ type EvalTab = 'overview' | 'docs' | 'datasets' | 'retrieval' | 'answer';
 
 const EVAL_TABS: EvalTab[] = ['overview', 'docs', 'datasets', 'retrieval', 'answer'];
 
+const POLL_BASE_MS = 1000;
+const POLL_MAX_MS = 15000;
+
+function isRunActive(status: string): boolean {
+  return status === 'pending' || status === 'running';
+}
+
+function useRunPolling<T extends { id: string; status: string }>(
+  run: T | null,
+  pathPrefix: string,
+  onUpdate: (run: T) => void,
+  onFailureStreak: (message: string) => void,
+) {
+  const runId = run?.id ?? null;
+  const active = !!run && isRunActive(run.status);
+  const [failures, setFailures] = useState(0);
+  const [error, setError] = useState('');
+  const [retryToken, setRetryToken] = useState(0);
+  const streakRef = useRef({ runId: '', count: 0 });
+  const updateRef = useRef(onUpdate);
+  updateRef.current = onUpdate;
+  const failureRef = useRef(onFailureStreak);
+  failureRef.current = onFailureStreak;
+  const pathRef = useRef(pathPrefix);
+  pathRef.current = pathPrefix;
+  const immediateRef = useRef(false);
+
+  useEffect(() => {
+    if (streakRef.current.runId !== (runId ?? '')) {
+      streakRef.current = { runId: runId ?? '', count: 0 };
+      setFailures(0);
+      setError('');
+    }
+  }, [runId]);
+
+  useEffect(() => {
+    if (!runId || !active) return;
+    let disposed = false;
+    let timer: number | undefined;
+
+    const schedule = (delay: number) => {
+      timer = window.setTimeout(() => void poll(), delay);
+    };
+
+    const poll = async () => {
+      try {
+        const next = await api<T>(`${pathRef.current}/${runId}`);
+        if (disposed) return;
+        streakRef.current.count = 0;
+        setFailures(0);
+        setError('');
+        updateRef.current(next);
+        if (isRunActive(next.status)) schedule(POLL_BASE_MS);
+      } catch (err) {
+        if (disposed) return;
+        const count = streakRef.current.count + 1;
+        streakRef.current.count = count;
+        const message = err instanceof Error ? err.message : String(err);
+        setFailures(count);
+        setError(message);
+        // Only notify once per outage; later failures stay in the inline banner.
+        if (count === 1) failureRef.current(message);
+        schedule(Math.min(POLL_BASE_MS * 2 ** Math.min(count, 4), POLL_MAX_MS));
+      }
+    };
+
+    const delay = immediateRef.current ? 0 : POLL_BASE_MS;
+    immediateRef.current = false;
+    schedule(delay);
+    return () => {
+      disposed = true;
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [runId, active, retryToken]);
+
+  const retryNow = useCallback(() => {
+    immediateRef.current = true;
+    setRetryToken((value) => value + 1);
+  }, []);
+
+  return {
+    failures,
+    error: active ? error : '',
+    retryNow,
+  };
+}
+
+function RunProgress({
+  run,
+  activity,
+  onCancel,
+  cancelling,
+  pollError,
+  pollFailures,
+  onRetry,
+}: {
+  run: EvalRun | AnswerRun;
+  activity: string;
+  onCancel: () => void;
+  cancelling: boolean;
+  pollError: string;
+  pollFailures: number;
+  onRetry: () => void;
+}) {
+  const total = run.total_count || run.case_count || 0;
+  const done = total > 0 ? Math.min(run.done_count ?? 0, total) : (run.done_count ?? 0);
+  const ratio = total > 0 ? Math.min(1, Math.max(0, run.progress || done / total)) : 0;
+  const pct = Math.round(ratio * 100);
+  return (
+    <div className="card section">
+      <div className="run-card-head">
+        <div className="row">
+          <StatusPill status={run.status} />
+          <span className="muted">{run.status === 'pending' ? '排队中…' : activity}</span>
+        </div>
+        <button type="button" className="btn sm" disabled={cancelling} onClick={onCancel}>
+          {cancelling ? '取消中…' : '取消评测'}
+        </button>
+      </div>
+      <div
+        className="run-progress"
+        role="progressbar"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={pct}
+      >
+        <div className="run-progress-bar" style={{ width: `${pct}%` }} />
+      </div>
+      <div className="run-progress-meta muted">
+        {total > 0 ? `已完成 ${done} / ${total} 条（${pct}%）` : '正在准备用例…'}
+      </div>
+      {pollError ? (
+        <div className="notice run-poll-error">
+          <span>
+            进度同步失败（连续 {pollFailures} 次），正在自动重试：{pollError}
+          </span>
+          <button type="button" className="link-btn" onClick={onRetry}>
+            立即重试
+          </button>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 type HashState = { tab?: EvalTab; kb?: string; ds?: string; run?: string };
 
 function readHash(): HashState {
@@ -459,7 +604,25 @@ function CaseResult({ item }: { item: EvalResult }) {
   );
 }
 
-function RunDetail({ run }: { run: EvalRun | null }) {
+function RunDetail({
+  run,
+  pollError,
+  pollFailures,
+  onRetry,
+  onCancel,
+  cancelling,
+  onDelete,
+  deleting,
+}: {
+  run: EvalRun | null;
+  pollError: string;
+  pollFailures: number;
+  onRetry: () => void;
+  onCancel: () => void;
+  cancelling: boolean;
+  onDelete: () => void;
+  deleting: boolean;
+}) {
   if (!run) {
     return (
       <div className="card section">
@@ -469,24 +632,48 @@ function RunDetail({ run }: { run: EvalRun | null }) {
       </div>
     );
   }
-  if (run.status === 'pending' || run.status === 'running') {
+  if (isRunActive(run.status)) {
+    return (
+      <RunProgress
+        run={run}
+        activity={`正在对 ${run.total_count || run.case_count || '…'} 条用例执行检索`}
+        onCancel={onCancel}
+        cancelling={cancelling}
+        pollError={pollError}
+        pollFailures={pollFailures}
+        onRetry={onRetry}
+      />
+    );
+  }
+  if (run.status === 'cancelled') {
     return (
       <div className="card section">
-        <div className="row">
-          <StatusPill status={run.status} />
-          <span className="muted">正在对 {run.case_count || '…'} 条用例执行检索</span>
+        <div className="run-card-head">
+          <div className="row">
+            <StatusPill status="cancelled" />
+            <span className="muted">评测已取消</span>
+          </div>
+          <button type="button" className="btn sm" disabled={deleting} onClick={onDelete}>
+            {deleting ? '删除中…' : '删除记录'}
+          </button>
         </div>
-        <div className="skeleton" style={{ marginTop: 14, width: '70%' }} />
-        <div className="skeleton" style={{ marginTop: 8, width: '40%' }} />
+        <p className="faint" style={{ marginTop: 8, fontSize: 12.5 }}>
+          已处理 {run.done_count ?? 0} / {run.total_count || run.case_count || 0} 条用例，未生成完整指标。
+        </p>
       </div>
     );
   }
   if (run.status === 'failed') {
     return (
       <div className="card section">
-        <div className="row">
-          <StatusPill status="failed" />
-          <span className="muted">评测失败</span>
+        <div className="run-card-head">
+          <div className="row">
+            <StatusPill status="failed" />
+            <span className="muted">评测失败</span>
+          </div>
+          <button type="button" className="btn sm" disabled={deleting} onClick={onDelete}>
+            {deleting ? '删除中…' : '删除记录'}
+          </button>
         </div>
         <p className="err-text" style={{ marginTop: 8, fontSize: 12.5 }}>
           {run.error || '未知错误'}
@@ -521,9 +708,14 @@ function RunDetail({ run }: { run: EvalRun | null }) {
       <div className="card section">
         <div className="section-head">
           <h3>评测结果</h3>
-          <span className="muted">
-            {run.config?.mode ?? 'hybrid'} · Top {k} · {metrics.cases ?? 0} 条有效用例{labelNote}
-          </span>
+          <div className="row" style={{ gap: 10 }}>
+            <span className="muted">
+              {run.config?.mode ?? 'hybrid'} · Top {k} · {metrics.cases ?? 0} 条有效用例{labelNote}
+            </span>
+            <button type="button" className="link-btn danger" disabled={deleting} onClick={onDelete}>
+              {deleting ? '删除中…' : '删除记录'}
+            </button>
+          </div>
         </div>
         <div className="metric-grid">
           <MetricCard
@@ -600,7 +792,25 @@ function RunDetail({ run }: { run: EvalRun | null }) {
   );
 }
 
-function AnswerRunDetail({ run }: { run: AnswerRun | null }) {
+function AnswerRunDetail({
+  run,
+  pollError,
+  pollFailures,
+  onRetry,
+  onCancel,
+  cancelling,
+  onDelete,
+  deleting,
+}: {
+  run: AnswerRun | null;
+  pollError: string;
+  pollFailures: number;
+  onRetry: () => void;
+  onCancel: () => void;
+  cancelling: boolean;
+  onDelete: () => void;
+  deleting: boolean;
+}) {
   if (!run) {
     return (
       <div className="card section">
@@ -610,26 +820,49 @@ function AnswerRunDetail({ run }: { run: AnswerRun | null }) {
       </div>
     );
   }
-  if (run.status === 'pending' || run.status === 'running') {
+  if (isRunActive(run.status)) {
+    const total = run.total_count || run.case_count || run.config?.limit || '…';
+    return (
+      <RunProgress
+        run={run}
+        activity={`正在对 ${total} 条用例执行回答与 LLM 评审`}
+        onCancel={onCancel}
+        cancelling={cancelling}
+        pollError={pollError}
+        pollFailures={pollFailures}
+        onRetry={onRetry}
+      />
+    );
+  }
+  if (run.status === 'cancelled') {
     return (
       <div className="card section">
-        <div className="row">
-          <StatusPill status={run.status} />
-          <span className="muted">
-            正在对 {run.case_count || run.config?.limit || '…'} 条用例执行回答与 LLM 评审
-          </span>
+        <div className="run-card-head">
+          <div className="row">
+            <StatusPill status="cancelled" />
+            <span className="muted">答案评测已取消</span>
+          </div>
+          <button type="button" className="btn sm" disabled={deleting} onClick={onDelete}>
+            {deleting ? '删除中…' : '删除记录'}
+          </button>
         </div>
-        <div className="skeleton" style={{ marginTop: 14, width: '70%' }} />
-        <div className="skeleton" style={{ marginTop: 8, width: '40%' }} />
+        <p className="faint" style={{ marginTop: 8, fontSize: 12.5 }}>
+          已处理 {run.done_count ?? 0} / {run.total_count || run.config?.limit || 0} 条用例，未生成完整指标。
+        </p>
       </div>
     );
   }
   if (run.status === 'failed') {
     return (
       <div className="card section">
-        <div className="row">
-          <StatusPill status="failed" />
-          <span className="muted">答案评测失败</span>
+        <div className="run-card-head">
+          <div className="row">
+            <StatusPill status="failed" />
+            <span className="muted">答案评测失败</span>
+          </div>
+          <button type="button" className="btn sm" disabled={deleting} onClick={onDelete}>
+            {deleting ? '删除中…' : '删除记录'}
+          </button>
         </div>
         <p className="err-text" style={{ marginTop: 8, fontSize: 12.5 }}>
           {run.error || '未知错误'}
@@ -652,7 +885,12 @@ function AnswerRunDetail({ run }: { run: AnswerRun | null }) {
       <div className="card section">
         <div className="section-head">
           <h3>答案评测结果</h3>
-          <span className="muted">{scope}</span>
+          <div className="row" style={{ gap: 10 }}>
+            <span className="muted">{scope}</span>
+            <button type="button" className="link-btn danger" disabled={deleting} onClick={onDelete}>
+              {deleting ? '删除中…' : '删除记录'}
+            </button>
+          </div>
         </div>
         <div className="metric-grid">
           <MetricCard
@@ -815,8 +1053,36 @@ export default function EvalPage({ config, health }: { config: Config; health: H
   const [retrievalCompare, setRetrievalCompare] = useState<[EvalRun, EvalRun] | null>(null);
   const [answerCompare, setAnswerCompare] = useState<[AnswerRun, AnswerRun] | null>(null);
   const [compareLoading, setCompareLoading] = useState(false);
+  const [cancellingId, setCancellingId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const retrievalDetailRef = useRef<HTMLDivElement>(null);
   const answerDetailRef = useRef<HTMLDivElement>(null);
+
+  const retrievalPoll = useRunPolling<EvalRun>(
+    selectedRun,
+    '/eval/runs',
+    (run) => {
+      setSelectedRun((current) => (current?.id === run.id ? run : current));
+      setRuns((current) =>
+        current.map((item) => (item.id === run.id ? { ...item, ...run, results: null } : item)),
+      );
+    },
+    (message) => toast(`进度同步失败，正在自动重试：${message}`, 'warn'),
+  );
+
+  const answerPoll = useRunPolling<AnswerRun>(
+    selectedAnswerRun,
+    '/eval/answer-runs',
+    (run) => {
+      setSelectedAnswerRun((current) => (current?.id === run.id ? run : current));
+      setAnswerRuns((current) =>
+        current.map((item) =>
+          item.id === run.id ? { ...item, ...run, results: null, refusals: null } : item,
+        ),
+      );
+    },
+    (message) => toast(`进度同步失败，正在自动重试：${message}`, 'warn'),
+  );
 
   const revealDetail = (ref: typeof retrievalDetailRef) => {
     window.requestAnimationFrame(() => {
@@ -957,43 +1223,66 @@ export default function EvalPage({ config, health }: { config: Config; health: H
     };
   }, [datasetId, toast]);
 
-  useEffect(() => {
-    if (!selectedRun || !['pending', 'running'].includes(selectedRun.status)) return;
-    const runId = selectedRun.id;
-    const timer = window.setTimeout(async () => {
-      try {
-        const run = await api<EvalRun>(`/eval/runs/${runId}`);
-        setSelectedRun((current) => (current?.id === runId ? run : current));
+  const cancelRun = async (kind: 'retrieval' | 'answer', runId: string) => {
+    setCancellingId(runId);
+    try {
+      if (kind === 'retrieval') {
+        const updated = await api<EvalRun>(`/eval/runs/${runId}/cancel`, { method: 'POST' });
         setRuns((current) =>
           current.map((item) =>
-            item.id === runId ? { ...item, ...run, results: null } : item,
+            item.id === runId ? { ...item, ...updated, results: null } : item,
           ),
         );
-      } catch (error) {
-        toast(error instanceof Error ? error.message : String(error), 'err');
-      }
-    }, 800);
-    return () => window.clearTimeout(timer);
-  }, [selectedRun, toast]);
-
-  useEffect(() => {
-    if (!selectedAnswerRun || !['pending', 'running'].includes(selectedAnswerRun.status)) return;
-    const runId = selectedAnswerRun.id;
-    const timer = window.setTimeout(async () => {
-      try {
-        const run = await api<AnswerRun>(`/eval/answer-runs/${runId}`);
-        setSelectedAnswerRun((current) => (current?.id === runId ? run : current));
+        setSelectedRun((current) => (current?.id === runId ? updated : current));
+      } else {
+        const updated = await api<AnswerRun>(`/eval/answer-runs/${runId}/cancel`, {
+          method: 'POST',
+        });
         setAnswerRuns((current) =>
           current.map((item) =>
-            item.id === runId ? { ...item, ...run, results: null, refusals: null } : item,
+            item.id === runId ? { ...item, ...updated, results: null, refusals: null } : item,
           ),
         );
-      } catch (error) {
-        toast(error instanceof Error ? error.message : String(error), 'err');
+        setSelectedAnswerRun((current) => (current?.id === runId ? updated : current));
       }
-    }, 800);
-    return () => window.clearTimeout(timer);
-  }, [selectedAnswerRun, toast]);
+      toast('已取消评测', 'ok');
+    } catch (error) {
+      toast(error instanceof Error ? error.message : String(error), 'err');
+    } finally {
+      setCancellingId(null);
+    }
+  };
+
+  const deleteRun = async (kind: 'retrieval' | 'answer', runId: string) => {
+    const ok = await confirm({
+      title: '删除评测记录',
+      message: '确定删除这条评测记录吗？删除后无法恢复。',
+    });
+    if (!ok) return;
+    setDeletingId(runId);
+    try {
+      if (kind === 'retrieval') {
+        await api(`/eval/runs/${runId}`, { method: 'DELETE' });
+        setRuns((current) => current.filter((item) => item.id !== runId));
+        setSelectedRun((current) => (current?.id === runId ? null : current));
+        setRetrievalCompare((current) =>
+          current && (current[0].id === runId || current[1].id === runId) ? null : current,
+        );
+      } else {
+        await api(`/eval/answer-runs/${runId}`, { method: 'DELETE' });
+        setAnswerRuns((current) => current.filter((item) => item.id !== runId));
+        setSelectedAnswerRun((current) => (current?.id === runId ? null : current));
+        setAnswerCompare((current) =>
+          current && (current[0].id === runId || current[1].id === runId) ? null : current,
+        );
+      }
+      toast('评测记录已删除', 'ok');
+    } catch (error) {
+      toast(error instanceof Error ? error.message : String(error), 'err');
+    } finally {
+      setDeletingId(null);
+    }
+  };
 
   const openRun = async (runId: string) => {
     try {
@@ -1722,6 +2011,13 @@ export default function EvalPage({ config, health }: { config: Config; health: H
                               typeof metrics.hit_rate === 'number'
                                 ? `Hit ${fmtPct(metrics.hit_rate)}`
                                 : '';
+                            const active = isRunActive(run.status);
+                            const total = run.total_count || run.case_count || 0;
+                            const sub = active
+                              ? total > 0
+                                ? `进行中 ${Math.min(run.done_count ?? 0, total)} / ${total} 条`
+                                : '正在准备用例…'
+                              : `${run.case_count ?? 0} 条用例`;
                             return (
                               <button
                                 type="button"
@@ -1734,7 +2030,7 @@ export default function EvalPage({ config, health }: { config: Config; health: H
                                     {fmtTime(run.created_at)} · {run.config?.mode ?? 'hybrid'} · Top{' '}
                                     {run.config?.top_k ?? 5}
                                   </span>
-                                  <span className="run-sub">{run.case_count ?? 0} 条用例</span>
+                                  <span className="run-sub">{sub}</span>
                                 </span>
                                 {score ? <span className="run-score">{score}</span> : null}
                                 <StatusPill status={run.status} />
@@ -1755,7 +2051,20 @@ export default function EvalPage({ config, health }: { config: Config; health: H
                           <RunCompare a={retrievalCompare[0]} b={retrievalCompare[1]} />
                         </>
                       ) : (
-                        <RunDetail run={selectedRun} />
+                        <RunDetail
+                          run={selectedRun}
+                          pollError={retrievalPoll.error}
+                          pollFailures={retrievalPoll.failures}
+                          onRetry={retrievalPoll.retryNow}
+                          onCancel={() => {
+                            if (selectedRun) void cancelRun('retrieval', selectedRun.id);
+                          }}
+                          cancelling={!!selectedRun && cancellingId === selectedRun.id}
+                          onDelete={() => {
+                            if (selectedRun) void deleteRun('retrieval', selectedRun.id);
+                          }}
+                          deleting={!!selectedRun && deletingId === selectedRun.id}
+                        />
                       )}
                     </div>
                   </div>
@@ -1837,6 +2146,13 @@ export default function EvalPage({ config, health }: { config: Config; health: H
                               typeof metrics.answer_correctness === 'number' && answerable > 0
                                 ? `正确率 ${fmtPct(metrics.answer_correctness)}`
                                 : '';
+                            const active = isRunActive(run.status);
+                            const total = run.total_count || run.case_count || 0;
+                            const sub = active
+                              ? total > 0
+                                ? `进行中 ${Math.min(run.done_count ?? 0, total)} / ${total} 条`
+                                : '正在准备用例…'
+                              : `${run.case_count ?? 0} 条用例`;
                             return (
                               <button
                                 type="button"
@@ -1850,7 +2166,7 @@ export default function EvalPage({ config, health }: { config: Config; health: H
                                     {run.config?.top_k ?? 5}
                                     {run.config?.limit ? ` · 前 ${run.config.limit} 条` : ''}
                                   </span>
-                                  <span className="run-sub">{run.case_count ?? 0} 条用例</span>
+                                  <span className="run-sub">{sub}</span>
                                 </span>
                                 {score ? <span className="run-score">{score}</span> : null}
                                 <StatusPill status={run.status} />
@@ -1871,7 +2187,26 @@ export default function EvalPage({ config, health }: { config: Config; health: H
                           <AnswerRunCompare a={answerCompare[0]} b={answerCompare[1]} />
                         </>
                       ) : (
-                        <AnswerRunDetail run={selectedAnswerRun} />
+                        <AnswerRunDetail
+                          run={selectedAnswerRun}
+                          pollError={answerPoll.error}
+                          pollFailures={answerPoll.failures}
+                          onRetry={answerPoll.retryNow}
+                          onCancel={() => {
+                            if (selectedAnswerRun) {
+                              void cancelRun('answer', selectedAnswerRun.id);
+                            }
+                          }}
+                          cancelling={
+                            !!selectedAnswerRun && cancellingId === selectedAnswerRun.id
+                          }
+                          onDelete={() => {
+                            if (selectedAnswerRun) {
+                              void deleteRun('answer', selectedAnswerRun.id);
+                            }
+                          }}
+                          deleting={!!selectedAnswerRun && deletingId === selectedAnswerRun.id}
+                        />
                       )}
                     </div>
                   </div>

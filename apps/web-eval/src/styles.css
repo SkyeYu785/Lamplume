@@ -294,6 +294,43 @@
   letter-spacing: 0.03em;
 }
 
+.run-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.run-progress {
+  height: 8px;
+  margin-top: 14px;
+  border-radius: 999px;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+
+.run-progress-bar {
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+  transition: width 0.3s ease;
+}
+
+.run-progress-meta {
+  margin-top: 8px;
+  font-size: 12.5px;
+}
+
+.run-poll-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
 .eval-detail {
   display: flex;
   flex-direction: column;

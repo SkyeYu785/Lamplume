@@ -167,14 +167,34 @@ def recover_interrupted_runs() -> int:
     )
 
 
+def _is_cancelled(run_id: str) -> bool:
+    row = db.query_one("SELECT status FROM eval_runs WHERE id = ?", (run_id,))
+    return row is None or row["status"] == "cancelled"
+
+
+def _mark_cancelled(run_id: str) -> None:
+    db.execute(
+        "UPDATE eval_runs SET finished_at = COALESCE(finished_at, ?)"
+        " WHERE id = ? AND status = 'cancelled'",
+        (db.now(), run_id),
+    )
+
+
 def execute_run(run_id: str) -> None:
     """Run an evaluation job. Meant to be executed in a background thread."""
     run = db.query_one("SELECT * FROM eval_runs WHERE id = ?", (run_id,))
     if run is None:
         return
+    claimed = db.execute(
+        "UPDATE eval_runs SET status = 'running', error = NULL, done_count = 0"
+        " WHERE id = ? AND status = 'pending'",
+        (run_id,),
+    )
+    if not claimed:
+        # Already cancelled (or picked up) before the job started.
+        return
 
     dataset = db.query_one("SELECT * FROM eval_datasets WHERE id = ?", (run["dataset_id"],))
-    db.execute("UPDATE eval_runs SET status = 'running' WHERE id = ?", (run_id,))
 
     try:
         if dataset is None:
@@ -186,6 +206,10 @@ def execute_run(run_id: str) -> None:
         )
         if not cases:
             raise RuntimeError("评测集中还没有用例")
+        db.execute(
+            "UPDATE eval_runs SET total_count = ?, done_count = 0 WHERE id = ?",
+            (len(cases), run_id),
+        )
 
         config = db.loads(run["config"], {})
         top_k = int(config.get("top_k", 5))
@@ -218,8 +242,21 @@ def execute_run(run_id: str) -> None:
         doc_labeled = 0
         keyword_labeled = 0
         stale_chunk_refs = 0
+        done_count = 0
+
+        def tick() -> None:
+            nonlocal done_count
+            done_count += 1
+            db.execute(
+                "UPDATE eval_runs SET done_count = ? WHERE id = ?",
+                (done_count, run_id),
+            )
 
         for case in cases:
+            if _is_cancelled(run_id):
+                logger.info("eval run %s cancelled", run_id)
+                _mark_cancelled(run_id)
+                return
             references = set(db.loads(case["reference_docs"], []))
             reference_chunks = set(db.loads(case.get("reference_chunks"), []))
             keywords = db.loads(case["keywords"], [])
@@ -229,6 +266,7 @@ def execute_run(run_id: str) -> None:
 
             if not expect_no_answer and not references and not reference_chunks and not keywords:
                 skipped += 1
+                tick()
                 continue
 
             if expect_no_answer:
@@ -274,6 +312,7 @@ def execute_run(run_id: str) -> None:
                         latency_ms,
                     )
                 )
+                tick()
                 continue
 
             chunk_labeled += 1 if reference_chunks else 0
@@ -364,6 +403,12 @@ def execute_run(run_id: str) -> None:
                     latency_ms,
                 )
             )
+            tick()
+
+        if _is_cancelled(run_id):
+            logger.info("eval run %s cancelled", run_id)
+            _mark_cancelled(run_id)
+            return
 
         retrieval_scored = [item for item in scored if "hit" in item]
         if not retrieval_scored and not refusals:
@@ -426,6 +471,14 @@ def execute_run(run_id: str) -> None:
                 metrics_payload["rerank_lift"] = round(float(np.mean(lifts)), 4)
 
         with db.transaction() as conn:
+            finished = conn.execute(
+                "UPDATE eval_runs SET status = 'done', metrics = ?, done_count = ?,"
+                " total_count = ?, finished_at = ? WHERE id = ? AND status = 'running'",
+                (json.dumps(metrics_payload), len(cases), len(cases), db.now(), run_id),
+            )
+            if finished.rowcount == 0:
+                logger.info("eval run %s was cancelled before completion", run_id)
+                return
             conn.execute("DELETE FROM eval_results WHERE run_id = ?", (run_id,))
             conn.executemany(
                 """
@@ -434,15 +487,12 @@ def execute_run(run_id: str) -> None:
                 """,
                 rows,
             )
-            conn.execute(
-                "UPDATE eval_runs SET status = 'done', metrics = ?, finished_at = ? WHERE id = ?",
-                (json.dumps(metrics_payload), db.now(), run_id),
-            )
         logger.info("eval run %s finished: %s", run_id, metrics_payload)
 
     except Exception as exc:  # noqa: BLE001 - reported through the run record
         logger.warning("eval run %s failed: %s", run_id, exc)
         db.execute(
-            "UPDATE eval_runs SET status = 'failed', error = ?, finished_at = ? WHERE id = ?",
+            "UPDATE eval_runs SET status = 'failed', error = ?, finished_at = ?"
+            " WHERE id = ? AND status = 'running'",
             (str(exc)[:1000], db.now(), run_id),
         )

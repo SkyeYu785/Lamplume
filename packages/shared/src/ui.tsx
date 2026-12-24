@@ -322,6 +322,7 @@ const STATUS: Record<string, [string, string]> = {
   failed: ['失败', 'err'],
   running: ['运行中', 'info'],
   done: ['已完成', 'ok'],
+  cancelled: ['已取消', 'warn'],
 };
 
 export function StatusPill({ status }: { status: string }) {

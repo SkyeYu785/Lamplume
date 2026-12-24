@@ -42,7 +42,15 @@ def _get_dataset(dataset_id: str) -> dict:
     return row
 
 
+def _progress(done_count: int, total_count: int) -> float:
+    if total_count <= 0:
+        return 0.0
+    return round(min(max(done_count / total_count, 0.0), 1.0), 4)
+
+
 def _run_payload(row: dict, include_results: bool = False) -> dict:
+    total_count = int(row.get("total_count") or 0)
+    done_count = int(row.get("done_count") or 0)
     payload = {
         "id": row["id"],
         "dataset_id": row["dataset_id"],
@@ -54,6 +62,9 @@ def _run_payload(row: dict, include_results: bool = False) -> dict:
         "created_at": row["created_at"],
         "finished_at": row.get("finished_at"),
         "case_count": row.get("case_count", 0),
+        "total_count": total_count,
+        "done_count": done_count,
+        "progress": _progress(done_count, total_count),
         "results": None,
     }
     if include_results:
@@ -74,6 +85,8 @@ def _run_payload(row: dict, include_results: bool = False) -> dict:
 
 
 def _answer_run_payload(row: dict, include_results: bool = False) -> dict:
+    total_count = int(row.get("total_count") or 0)
+    done_count = int(row.get("done_count") or 0)
     payload = {
         "id": row["id"],
         "dataset_id": row["dataset_id"],
@@ -85,6 +98,9 @@ def _answer_run_payload(row: dict, include_results: bool = False) -> dict:
         "created_at": row["created_at"],
         "finished_at": row.get("finished_at"),
         "case_count": row.get("case_count", 0),
+        "total_count": total_count,
+        "done_count": done_count,
+        "progress": _progress(done_count, total_count),
         "results": None,
         "refusals": None,
     }
@@ -210,9 +226,14 @@ def delete_case(case_id: str) -> None:
 def create_run(dataset_id: str, payload: RunCreate, background: BackgroundTasks) -> dict:
     dataset = _get_dataset(dataset_id)
     run_id = uuid.uuid4().hex
+    count_row = db.query_one(
+        "SELECT COUNT(*) AS n FROM eval_cases WHERE dataset_id = ?", (dataset_id,)
+    )
+    total_count = int(count_row["n"]) if count_row else 0
     db.execute(
-        "INSERT INTO eval_runs (id, dataset_id, kb_id, status, config, metrics, created_at)"
-        " VALUES (?, ?, ?, 'pending', ?, '{}', ?)",
+        "INSERT INTO eval_runs"
+        " (id, dataset_id, kb_id, status, config, metrics, total_count, done_count, created_at)"
+        " VALUES (?, ?, ?, 'pending', ?, '{}', ?, 0, ?)",
         (
             run_id,
             dataset_id,
@@ -228,6 +249,7 @@ def create_run(dataset_id: str, payload: RunCreate, background: BackgroundTasks)
                     "relative_cutoff": payload.relative_cutoff,
                 }
             ),
+            total_count,
             db.now(),
         ),
     )
@@ -254,6 +276,34 @@ def get_run(run_id: str) -> dict:
     return _run_payload(row, include_results=True)
 
 
+@router.post("/runs/{run_id}/cancel", response_model=RunOut)
+def cancel_run(run_id: str) -> dict:
+    changed = db.execute(
+        "UPDATE eval_runs SET status = 'cancelled', finished_at = ?"
+        " WHERE id = ? AND status IN ('pending', 'running')",
+        (db.now(), run_id),
+    )
+    if not changed:
+        row = db.query_one("SELECT status FROM eval_runs WHERE id = ?", (run_id,))
+        if row is None:
+            raise HTTPException(status_code=404, detail="评测记录不存在")
+        if row["status"] != "cancelled":
+            raise HTTPException(status_code=409, detail="评测已结束，无法取消")
+    return _run_payload(
+        db.query_one(_RUN_SQL + " WHERE r.id = ?", (run_id,)), include_results=True
+    )
+
+
+@router.delete("/runs/{run_id}", status_code=204)
+def delete_run(run_id: str) -> None:
+    row = db.query_one("SELECT status FROM eval_runs WHERE id = ?", (run_id,))
+    if row is None:
+        raise HTTPException(status_code=404, detail="评测记录不存在")
+    if row["status"] in ("pending", "running"):
+        raise HTTPException(status_code=409, detail="评测仍在运行，请先取消")
+    db.execute("DELETE FROM eval_runs WHERE id = ?", (run_id,))
+
+
 # --------------------------------------------------------------------------- #
 # answer-level evaluation runs (LLM judge, stateless with respect to chat)
 # --------------------------------------------------------------------------- #
@@ -266,11 +316,17 @@ def create_answer_run(
         raise HTTPException(status_code=400, detail="未配置 LLM，无法进行答案评测")
     run_id = uuid.uuid4().hex
     config = {"limit": payload.limit, "top_k": payload.top_k, "mode": payload.mode}
+    count_row = db.query_one(
+        "SELECT COUNT(*) AS n FROM eval_cases WHERE dataset_id = ?", (dataset_id,)
+    )
+    available = int(count_row["n"]) if count_row else 0
+    total_count = min(available, payload.limit) if payload.limit else available
     db.execute(
         "INSERT INTO answer_eval_runs"
-        " (id, dataset_id, kb_id, status, config, metrics, results, refusals, case_count, created_at)"
-        " VALUES (?, ?, ?, 'pending', ?, '{}', '[]', '[]', 0, ?)",
-        (run_id, dataset_id, dataset["kb_id"], json.dumps(config), db.now()),
+        " (id, dataset_id, kb_id, status, config, metrics, results, refusals, case_count,"
+        "  total_count, done_count, created_at)"
+        " VALUES (?, ?, ?, 'pending', ?, '{}', '[]', '[]', 0, ?, 0, ?)",
+        (run_id, dataset_id, dataset["kb_id"], json.dumps(config), total_count, db.now()),
     )
     background.add_task(answer_eval.execute_answer_run, run_id)
     return _answer_run_payload(
@@ -299,3 +355,32 @@ def get_answer_run(run_id: str) -> dict:
     if row is None:
         raise HTTPException(status_code=404, detail="答案评测记录不存在")
     return _answer_run_payload(row, include_results=True)
+
+
+@router.post("/answer-runs/{run_id}/cancel", response_model=AnswerRunOut)
+def cancel_answer_run(run_id: str) -> dict:
+    changed = db.execute(
+        "UPDATE answer_eval_runs SET status = 'cancelled', finished_at = ?"
+        " WHERE id = ? AND status IN ('pending', 'running')",
+        (db.now(), run_id),
+    )
+    if not changed:
+        row = db.query_one("SELECT status FROM answer_eval_runs WHERE id = ?", (run_id,))
+        if row is None:
+            raise HTTPException(status_code=404, detail="答案评测记录不存在")
+        if row["status"] != "cancelled":
+            raise HTTPException(status_code=409, detail="评测已结束，无法取消")
+    return _answer_run_payload(
+        db.query_one("SELECT * FROM answer_eval_runs WHERE id = ?", (run_id,)),
+        include_results=True,
+    )
+
+
+@router.delete("/answer-runs/{run_id}", status_code=204)
+def delete_answer_run(run_id: str) -> None:
+    row = db.query_one("SELECT status FROM answer_eval_runs WHERE id = ?", (run_id,))
+    if row is None:
+        raise HTTPException(status_code=404, detail="答案评测记录不存在")
+    if row["status"] in ("pending", "running"):
+        raise HTTPException(status_code=409, detail="评测仍在运行，请先取消")
+    db.execute("DELETE FROM answer_eval_runs WHERE id = ?", (run_id,))
