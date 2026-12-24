@@ -30,6 +30,7 @@ async function* readEvents(response: Response): AsyncGenerator<ChatStreamEvent> 
       const { value, done } = await reader.read();
       if (done) break;
       buffer += decoder.decode(value, { stream: true });
+      buffer = buffer.replace(/\r\n/g, '\n');
       let boundary = buffer.indexOf('\n\n');
       while (boundary >= 0) {
         const block = buffer.slice(0, boundary);
@@ -40,7 +41,19 @@ async function* readEvents(response: Response): AsyncGenerator<ChatStreamEvent> 
           .map((line) => line.slice(5).trimStart())
           .join('\n');
         if (data) {
-          yield JSON.parse(data) as ChatStreamEvent;
+          try {
+            const parsed: unknown = JSON.parse(data);
+            if (
+              parsed &&
+              typeof parsed === 'object' &&
+              typeof (parsed as { type?: unknown }).type === 'string'
+            ) {
+              yield parsed as ChatStreamEvent;
+            }
+          } catch {
+            // Ignore malformed keep-alive / partial SSE blocks instead of
+            // surfacing a raw JSON.parse error to the user.
+          }
         }
         boundary = buffer.indexOf('\n\n');
       }
@@ -352,6 +365,7 @@ export default function ChatPanel({
         const created = await api<Conversation>('/conversations', {
           method: 'POST',
           json: { kb_id: kb.id },
+          signal: controller.signal,
         });
         conversationId = created.id;
         createdId = created.id;
@@ -380,8 +394,13 @@ export default function ChatPanel({
         setDraft('');
       });
     } catch (error) {
-      if (error instanceof DOMException && error.name === 'AbortError') {
-        toast('已停止生成', 'warn');
+      if (
+        (error instanceof DOMException && error.name === 'AbortError') ||
+        (typeof error === 'object' &&
+          error !== null &&
+          (error as { name?: unknown }).name === 'AbortError')
+      ) {
+        toast('已停止，本轮内容未保存', 'warn');
       } else {
         toast(error instanceof Error ? error.message : String(error), 'err');
       }
@@ -438,8 +457,13 @@ export default function ChatPanel({
         );
       });
     } catch (error) {
-      if (error instanceof DOMException && error.name === 'AbortError') {
-        toast('已停止生成', 'warn');
+      if (
+        (error instanceof DOMException && error.name === 'AbortError') ||
+        (typeof error === 'object' &&
+          error !== null &&
+          (error as { name?: unknown }).name === 'AbortError')
+      ) {
+        toast('已停止，本轮内容未保存', 'warn');
       } else {
         toast(error instanceof Error ? error.message : String(error), 'err');
       }
