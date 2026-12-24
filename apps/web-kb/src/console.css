@@ -1003,6 +1003,21 @@
   background: var(--panel-2);
 }
 
+.folder-picker-error {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  height: 100%;
+  padding: 16px;
+  text-align: center;
+}
+
+.folder-picker-error p {
+  margin: 0;
+}
+
 .folder-picker-row {
   display: flex;
   align-items: center;

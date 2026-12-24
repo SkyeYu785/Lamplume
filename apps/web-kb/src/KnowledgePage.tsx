@@ -621,21 +621,25 @@ function FolderPickerModal({
   const toast = useToast();
   const [listing, setListing] = useState<DirectoryListing | null>(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
   const requestId = useRef(0);
 
   const browse = useCallback(
     async (target: string, options?: { silent?: boolean }) => {
       const id = ++requestId.current;
       setLoading(true);
+      setError('');
       try {
         const query = target ? `?path=${encodeURIComponent(target)}` : '';
         const next = await api<DirectoryListing>(`/fs/directories${query}`);
         if (id !== requestId.current) return false;
         setListing(next);
         return true;
-      } catch (error) {
-        if (id === requestId.current && !options?.silent) {
-          toast(error instanceof Error ? error.message : String(error), 'err');
+      } catch (err) {
+        if (id === requestId.current) {
+          const message = err instanceof Error ? err.message : String(err);
+          setError(message);
+          if (!options?.silent) toast(message, 'err');
         }
         return false;
       } finally {
@@ -645,13 +649,15 @@ function FolderPickerModal({
     [toast],
   );
 
-  useEffect(() => {
+  const loadInitial = useCallback(async () => {
     const start = initialPath.trim();
-    void (async () => {
-      if (start && (await browse(start, { silent: true }))) return;
-      await browse('');
-    })();
+    if (start && (await browse(start, { silent: true }))) return;
+    await browse('');
   }, [browse, initialPath]);
+
+  useEffect(() => {
+    void loadInitial();
+  }, [loadInitial]);
 
   return (
     <Modal
@@ -713,7 +719,14 @@ function FolderPickerModal({
         </div>
       ) : null}
       <div className="folder-picker-list" role="listbox" aria-label="子文件夹">
-        {!listing ? (
+        {!listing && error ? (
+          <div className="folder-picker-error">
+            <p className="faint">{error}</p>
+            <button type="button" className="btn sm" onClick={() => void loadInitial()}>
+              重试
+            </button>
+          </div>
+        ) : !listing ? (
           <p className="faint">加载中…</p>
         ) : !listing.directories.length ? (
           <p className="faint">没有子文件夹，可直接选择当前文件夹</p>
