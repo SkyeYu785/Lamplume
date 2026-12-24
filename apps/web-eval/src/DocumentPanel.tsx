@@ -281,21 +281,33 @@ export default function DocumentPanel({
     const list = [...(files || [])];
     if (!list.length) return;
     const targetKbId = kb.id;
-    const form = new FormData();
-    list.forEach((file) => form.append('files', file));
     setUploading(true);
     try {
-      const result = await api<{
-        accepted: DocumentOut[];
-        rejected: { name: string; reason: string }[];
-      }>(`/knowledge-bases/${targetKbId}/documents`, { method: 'POST', form });
-      if (kbIdRef.current !== targetKbId) return;
-      if (result.rejected?.length) {
-        const reasons = result.rejected.map((item) => `${item.name}（${item.reason}）`).join('；');
-        toast(`已跳过 ${result.rejected.length} 个文件：${reasons}`, 'warn');
+      const accepted: DocumentOut[] = [];
+      const rejected: { name: string; reason: string }[] = [];
+      for (let start = 0; start < list.length; start += 20) {
+        const form = new FormData();
+        list.slice(start, start + 20).forEach((file) => form.append('files', file));
+        const result = await api<{
+          accepted: DocumentOut[];
+          rejected: { name: string; reason: string }[];
+        }>(`/knowledge-bases/${targetKbId}/documents`, { method: 'POST', form });
+        accepted.push(...(result.accepted || []));
+        rejected.push(...(result.rejected || []));
       }
-      if (result.accepted?.length) {
-        toast(`已接收 ${result.accepted.length} 个文件，正在解析并生成评测集`, 'ok');
+      if (kbIdRef.current !== targetKbId) return;
+      if (rejected.length) {
+        const reasons = rejected
+          .slice(0, 5)
+          .map((item) => `${item.name}（${item.reason}）`)
+          .join('；');
+        toast(
+          `已跳过 ${rejected.length} 个文件：${reasons}${rejected.length > 5 ? ' 等' : ''}`,
+          'warn',
+        );
+      }
+      if (accepted.length) {
+        toast(`已接收 ${accepted.length} 个文件，正在解析并生成评测集`, 'ok');
       }
       await loadDocs();
       if (kbIdRef.current !== targetKbId) return;
