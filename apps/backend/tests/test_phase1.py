@@ -444,6 +444,59 @@ def test_rebuild_kb_vectors_keeps_vectors_in_chroma(client, kb):
     assert hits
 
 
+def test_rebuild_vectors_job_status_conflict_and_failure(client, kb, monkeypatch):
+    upload(client, kb["id"], "E-201.md", SAMPLE)
+
+    idle = client.get(f"/v1/knowledge-bases/{kb['id']}/rebuild-vectors").json()
+    assert idle["status"] == "idle"
+    assert idle["active"] is False
+
+    started = client.post(f"/v1/knowledge-bases/{kb['id']}/rebuild-vectors")
+    assert started.status_code == 202
+    assert started.json()["status"] == "queued"
+    job_id = started.json()["id"]
+
+    status = client.get(f"/v1/knowledge-bases/{kb['id']}/rebuild-vectors").json()
+    assert status["id"] == job_id
+    assert status["status"] == "done", status
+    assert status["active"] is False
+    assert status["progress"] == 1.0
+    assert status["total_count"] == 1
+    assert status["done_count"] == 1
+    assert status["failed_count"] == 0
+    assert status["errors"] == []
+    assert status["finished_at"]
+    assert client.get(f"/v1/knowledge-bases/{kb['id']}/rebuild-vectors/status").json()["id"] == job_id
+
+    # One active job per knowledge base; a recovered/settled job can be retried.
+    blocked = ingestion.create_vector_rebuild_job(kb["id"])
+    conflict = client.post(f"/v1/knowledge-bases/{kb['id']}/rebuild-vectors")
+    assert conflict.status_code == 409
+    db.execute(
+        "UPDATE vector_rebuild_jobs SET status = 'running' WHERE id = ?", (blocked["id"],)
+    )
+    assert ingestion.recover_interrupted_vector_rebuilds() >= 1
+    recovered = db.query_one("SELECT * FROM vector_rebuild_jobs WHERE id = ?", (blocked["id"],))
+    assert recovered["status"] == "failed"
+    assert "重启" in recovered["error"]
+
+    # Failed documents are reported in the job payload and progress completes.
+    fake = FailingChromaLikeStore()
+    monkeypatch.setattr("lamplume.services.ingestion.get_vector_store", lambda *_: fake)
+    retried = client.post(f"/v1/knowledge-bases/{kb['id']}/rebuild-vectors")
+    assert retried.status_code == 202
+    failed_job = client.get(f"/v1/knowledge-bases/{kb['id']}/rebuild-vectors").json()
+    assert failed_job["status"] == "done", failed_job
+    assert failed_job["done_count"] == 1
+    assert failed_job["failed_count"] == 1
+    assert failed_job["progress"] == 1.0
+    assert failed_job["errors"]
+    assert "chroma write boom" in failed_job["errors"][0]
+    docs = client.get(f"/v1/knowledge-bases/{kb['id']}/documents").json()
+    assert docs[0]["status"] == "indexed"
+    assert "向量重建失败" in (docs[0]["error"] or "")
+
+
 class ConversationLLM:
     model = "fake-llm"
 

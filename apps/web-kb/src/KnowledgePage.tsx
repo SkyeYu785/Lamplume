@@ -25,6 +25,7 @@ import type {
   KnowledgeBase,
   KnowledgeBaseImportResponse,
   RetrievalHit,
+  VectorRebuildJob,
 } from '@shared/types';
 import {
   EmptyState,
@@ -1276,6 +1277,7 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
   const [batchMode, setBatchMode] = useState(false);
   const [batchBusy, setBatchBusy] = useState(false);
   const [rebuilding, setRebuilding] = useState(false);
+  const [rebuildJob, setRebuildJob] = useState<VectorRebuildJob | null>(null);
   const [kbQuery, setKbQuery] = useState('');
   const [docMenu, setDocMenu] = useState<{
     doc: DocumentOut;
@@ -1287,10 +1289,12 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
   const docTableRef = useRef<HTMLDivElement>(null);
   const actionsRef = useRef<HTMLDivElement>(null);
   const rebuildTimerRef = useRef<number | null>(null);
+  const rebuildGenerationRef = useRef(0);
   const kbIdRef = useRef<string | null>(kbId);
   kbIdRef.current = kbId;
 
   const stopRebuildPolling = useCallback(() => {
+    rebuildGenerationRef.current += 1;
     if (rebuildTimerRef.current !== null) {
       window.clearTimeout(rebuildTimerRef.current);
       rebuildTimerRef.current = null;
@@ -1300,12 +1304,99 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
 
   useEffect(
     () => () => {
+      rebuildGenerationRef.current += 1;
       if (rebuildTimerRef.current !== null) {
         window.clearTimeout(rebuildTimerRef.current);
         rebuildTimerRef.current = null;
       }
     },
     [],
+  );
+
+  const refreshAfterRebuild = useCallback(async (targetKbId: string) => {
+    try {
+      const [items, list] = await Promise.all([
+        api<DocumentOut[]>(`/knowledge-bases/${targetKbId}/documents`),
+        api<KnowledgeBase[]>('/knowledge-bases'),
+      ]);
+      if (kbIdRef.current !== targetKbId) return;
+      setDocs(items);
+      setKbs(list);
+    } catch {
+      // Best effort: the list can also be refreshed by the document poller.
+    }
+  }, []);
+
+  const startRebuildPolling = useCallback(
+    (targetKbId: string) => {
+      rebuildGenerationRef.current += 1;
+      const generation = rebuildGenerationRef.current;
+      if (rebuildTimerRef.current !== null) {
+        window.clearTimeout(rebuildTimerRef.current);
+        rebuildTimerRef.current = null;
+      }
+      let failures = 0;
+      setRebuilding(true);
+      const poll = async () => {
+        rebuildTimerRef.current = null;
+        if (generation !== rebuildGenerationRef.current || kbIdRef.current !== targetKbId) return;
+        try {
+          const job = await api<VectorRebuildJob>(
+            `/knowledge-bases/${targetKbId}/rebuild-vectors`,
+          );
+          if (generation !== rebuildGenerationRef.current || kbIdRef.current !== targetKbId) {
+            return;
+          }
+          failures = 0;
+          setRebuildJob(job);
+          if (job.active) {
+            setRebuilding(true);
+            rebuildTimerRef.current = window.setTimeout(() => void poll(), 900);
+            return;
+          }
+          stopRebuildPolling();
+          await refreshAfterRebuild(targetKbId);
+          if (kbIdRef.current !== targetKbId) return;
+          if (job.status === 'done') {
+            if (job.failed_count > 0 || job.errors.length) {
+              toast(
+                `向量索引重建完成，${
+                  job.failed_count || job.errors.length
+                } 个文档失败，可在文档列表查看错误详情`,
+                'warn',
+              );
+            } else {
+              toast('向量索引重建完成，索引已刷新', 'ok');
+            }
+          } else if (job.status === 'failed') {
+            toast(`向量索引重建失败：${job.error || '未知错误'}`, 'err');
+          } else {
+            toast('向量索引重建结束', 'warn');
+          }
+        } catch (error) {
+          if (generation !== rebuildGenerationRef.current || kbIdRef.current !== targetKbId) {
+            return;
+          }
+          failures += 1;
+          if (failures >= 5) {
+            stopRebuildPolling();
+            toast(
+              `无法获取向量索引重建状态：${
+                error instanceof Error ? error.message : String(error)
+              }`,
+              'err',
+            );
+            return;
+          }
+          rebuildTimerRef.current = window.setTimeout(
+            () => void poll(),
+            Math.min(1000 * failures, 4000),
+          );
+        }
+      };
+      void poll();
+    },
+    [refreshAfterRebuild, stopRebuildPolling, toast],
   );
 
   const refreshKbs = useCallback(async (): Promise<KnowledgeBase[]> => {
@@ -1367,6 +1458,8 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
     setBatchMode(false);
     setBatchBusy(false);
     stopRebuildPolling();
+    setRebuildJob(null);
+    uploadQueue.cancel();
     setChunkModal(null);
     setDocMenu(null);
     setSourcesOpen(false);
@@ -1384,10 +1477,19 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
       .finally(() => {
         if (!cancelled) setDocsLoading(false);
       });
+    api<VectorRebuildJob>(`/knowledge-bases/${kbId}/rebuild-vectors`)
+      .then((job) => {
+        if (cancelled) return;
+        setRebuildJob(job.status === 'idle' ? null : job);
+        if (job.active) startRebuildPolling(kbId);
+      })
+      .catch(() => {
+        // Non-critical: the user can still trigger a rebuild manually.
+      });
     return () => {
       cancelled = true;
     };
-  }, [kbId, stopRebuildPolling, toast]);
+  }, [kbId, startRebuildPolling, stopRebuildPolling, toast, uploadQueue.cancel]);
 
   useEffect(() => {
     setSelectedDocIds((current) => {
@@ -1558,7 +1660,7 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
   }, [docMenu]);
 
   const uploadFiles = async (files: FileList | File[] | null) => {
-    if (!kb) return;
+    if (!kb || rebuilding) return;
     const list = [...(files || [])];
     if (!list.length) return;
     const targetKbId = kb.id;
@@ -1591,6 +1693,7 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
   useEffect(() => {
     if (!kb || tab !== 'docs') return;
     const onPaste = (event: ClipboardEvent) => {
+      if (rebuilding) return;
       const target = event.target as HTMLElement | null;
       const tag = target?.tagName?.toLowerCase();
       if (tag === 'input' || tag === 'textarea' || tag === 'select' || target?.isContentEditable)
@@ -1625,7 +1728,7 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
     };
     document.addEventListener('paste', onPaste);
     return () => document.removeEventListener('paste', onPaste);
-  }, [kb, tab]);
+  }, [kb, tab, rebuilding]);
 
   const openChunks = async (
     doc: DocumentOut,
@@ -1720,7 +1823,7 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
   };
 
   const batchReindex = async () => {
-    if (!selectedDocIds.size || batchBusy) return;
+    if (!selectedDocIds.size || batchBusy || rebuilding) return;
     const ids = [...selectedDocIds];
     const ok = await confirm({
       title: '批量重新解析文档',
@@ -1745,7 +1848,7 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
   };
 
   const reindexOutdated = async () => {
-    if (!outdatedDocs.length || batchBusy) return;
+    if (!outdatedDocs.length || batchBusy || rebuilding) return;
     const ids = outdatedDocs.map((doc) => doc.id);
     const ok = await confirm({
       title: '重新解析旧版文档',
@@ -1770,7 +1873,7 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
   };
 
   const batchDelete = async () => {
-    if (!selectedDocIds.size || batchBusy) return;
+    if (!selectedDocIds.size || batchBusy || rebuilding) return;
     const ids = [...selectedDocIds];
     const names = docs.filter((doc) => selectedDocIds.has(doc.id)).map((doc) => doc.name);
     const ok = await confirm({
@@ -1800,6 +1903,10 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
   };
 
   const reindexDocument = async (doc: DocumentOut) => {
+    if (rebuilding) {
+      toast('向量索引重建进行中，暂不能重新解析文档', 'warn');
+      return;
+    }
     const ok = await confirm({
       title: '重新解析文档',
       message: `确定重新解析「${doc.name}」吗？会重新读取原文件、重新分块并重算向量；分块 ID 会变化，基于旧分块的引用将失效。`,
@@ -1827,6 +1934,10 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
   };
 
   const deleteDocument = async (doc: DocumentOut) => {
+    if (rebuilding) {
+      toast('向量索引重建进行中，暂不能删除文档', 'warn');
+      return;
+    }
     const ok = await confirm({
       title: '删除文档',
       message: `确定删除「${doc.name}」及其全部分块与向量数据吗？`,
@@ -1843,7 +1954,7 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
   };
 
   const deleteKb = async () => {
-    if (!kb) return;
+    if (!kb || rebuilding || batchBusy) return;
     const ok = await confirm({
       title: '删除知识库',
       message: `确定删除「${kb.name}」吗？其中的文档、分块和会话都会被删除，且无法恢复。`,
@@ -1907,7 +2018,11 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
   };
 
   const rebuildVectors = async () => {
-    if (!kb || rebuilding) return;
+    if (!kb || rebuilding || batchBusy) return;
+    if (busyDocsCount > 0) {
+      toast('有文档正在处理中，请等待处理完成后再重建向量索引', 'warn');
+      return;
+    }
     const readyCount = docs.filter((doc) => doc.status === 'ready').length;
     const ok = await confirm({
       title: '重建向量索引',
@@ -1917,78 +2032,15 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
     });
     if (!ok) return;
     const targetKbId = kb.id;
-    const beforeSig = kb.embedding_sig || '';
-    const beforeDocs = new Map(
-      docs.map((doc) => [doc.id, `${doc.status}|${doc.error || ''}|${doc.updated_at}`]),
-    );
-    const hadDocs = docs.length > 0;
     try {
-      await api(`/knowledge-bases/${targetKbId}/rebuild-vectors`, { method: 'POST' });
-      toast('已开始重建向量索引，正在等待索引更新…');
-      stopRebuildPolling();
-      setRebuilding(true);
-      let attempts = 0;
-      const maxAttempts = 12;
-      const poll = async () => {
-        rebuildTimerRef.current = null;
-        attempts += 1;
-        if (kbIdRef.current !== targetKbId) {
-          stopRebuildPolling();
-          return;
-        }
-        let done = false;
-        try {
-          const [items, list] = await Promise.all([
-            api<DocumentOut[]>(`/knowledge-bases/${targetKbId}/documents`),
-            api<KnowledgeBase[]>('/knowledge-bases'),
-          ]);
-          if (kbIdRef.current !== targetKbId) {
-            stopRebuildPolling();
-            return;
-          }
-          setDocs(items);
-          setKbs(list);
-          const nextKb = list.find((item) => item.id === targetKbId);
-          const nextSig = nextKb?.embedding_sig || '';
-          const failedDocs = items.filter(isDocFailed);
-          const changed =
-            items.some(
-              (doc) =>
-                beforeDocs.get(doc.id) !== `${doc.status}|${doc.error || ''}|${doc.updated_at}`,
-            ) || items.length !== beforeDocs.size;
-          done = Boolean(
-            (nextSig && nextSig !== beforeSig) ||
-              changed ||
-              (!hadDocs && attempts >= 2) ||
-              (hadDocs && nextSig === beforeSig && attempts >= maxAttempts && !changed),
-          );
-          if (done) {
-            stopRebuildPolling();
-            if (failedDocs.length) {
-              toast(
-                `向量索引重建结束，${failedDocs.length} 个文档失败：${
-                  failedDocs[0].error || '未知错误'
-                }`,
-                'warn',
-              );
-            } else if (changed || nextSig !== beforeSig) {
-              toast('向量索引重建完成，索引已刷新', 'ok');
-            } else {
-              toast('已触发向量索引重建，列表稍后会自动刷新');
-            }
-            return;
-          }
-        } catch {
-          // transient polling error: retry until the attempt budget is exhausted
-        }
-        if (attempts >= maxAttempts) {
-          stopRebuildPolling();
-          toast('向量索引重建仍在进行，列表稍后会自动刷新');
-          return;
-        }
-        rebuildTimerRef.current = window.setTimeout(() => void poll(), 1200);
-      };
-      rebuildTimerRef.current = window.setTimeout(() => void poll(), 1200);
+      const job = await api<VectorRebuildJob>(
+        `/knowledge-bases/${targetKbId}/rebuild-vectors`,
+        { method: 'POST' },
+      );
+      if (kbIdRef.current !== targetKbId) return;
+      setRebuildJob(job);
+      toast('已开始重建向量索引');
+      startRebuildPolling(targetKbId);
     } catch (error) {
       toast(error instanceof Error ? error.message : String(error), 'err');
     }
@@ -2148,8 +2200,15 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                     </span>
                   ) : null}
                   {rebuilding ? (
-                    <span className="pill info" title="正在后台重建知识库向量索引，期间检索结果可能暂时不完整">
-                      向量索引重建中…
+                    <span
+                      className="pill info"
+                      title="正在后台重建知识库向量索引，期间检索结果可能暂时不完整"
+                    >
+                      向量索引重建中
+                      {rebuildJob && rebuildJob.total_count > 0
+                        ? ` ${rebuildJob.done_count}/${rebuildJob.total_count}`
+                        : ''}
+                      {rebuildJob ? ` · ${Math.round((rebuildJob.progress || 0) * 100)}%` : '…'}
                     </span>
                   ) : null}
                   <button
@@ -2175,15 +2234,23 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                           type="button"
                           role="menuitem"
                           className="more-item"
-                          disabled={rebuilding}
-                          title="用当前 embedding 模型重新计算向量，可切换向量模型；不重新解析或重新分块，分块内容与引用保持不变"
+                          disabled={rebuilding || batchBusy || busyDocsCount > 0}
+                          title={
+                            rebuilding
+                              ? '向量索引重建正在进行中'
+                              : busyDocsCount > 0
+                                ? '有文档正在处理，请等待处理完成后再重建'
+                                : '用当前 embedding 模型重新计算向量，可切换向量模型；不重新解析或重新分块，分块内容与引用保持不变'
+                          }
                           onClick={() => {
                             setActionsOpen(false);
                             void rebuildVectors();
                           }}
                         >
                           {rebuilding
-                            ? '正在重建向量索引…'
+                            ? `正在重建向量索引${
+                                rebuildJob ? ` ${Math.round((rebuildJob.progress || 0) * 100)}%` : '…'
+                              }`
                             : kb.embedding_sig
                               ? '重建向量索引'
                               : '建立向量索引'}
@@ -2205,6 +2272,12 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                           type="button"
                           role="menuitem"
                           className="more-item danger"
+                          disabled={rebuilding || batchBusy}
+                          title={
+                            rebuilding
+                              ? '向量索引重建进行中，暂不能删除知识库'
+                              : '删除知识库及其文档、分块和会话'
+                          }
                           onClick={() => {
                             setActionsOpen(false);
                             void deleteKb();
@@ -2251,24 +2324,37 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
               {tab === 'docs' ? (
                 <>
                   <div
-                    className={`dropzone compact ${dragging ? 'dragover' : ''}`}
+                    className={`dropzone compact ${dragging ? 'dragover' : ''}${
+                      rebuilding ? ' is-disabled' : ''
+                    }`}
                     role="button"
                     tabIndex={0}
                     aria-label="上传文档"
-                    onClick={() => fileInputRef.current?.click()}
+                    aria-disabled={rebuilding}
+                    onClick={() => {
+                      if (rebuilding) {
+                        toast('向量索引重建中，暂不能上传文档', 'warn');
+                        return;
+                      }
+                      fileInputRef.current?.click();
+                    }}
                     onKeyDown={(event) => {
                       if (event.key === 'Enter' || event.key === ' ') {
                         event.preventDefault();
+                        if (rebuilding) {
+                          toast('向量索引重建中，暂不能上传文档', 'warn');
+                          return;
+                        }
                         fileInputRef.current?.click();
                       }
                     }}
                     onDragEnter={(event) => {
                       event.preventDefault();
-                      setDragging(true);
+                      if (!rebuilding) setDragging(true);
                     }}
                     onDragOver={(event) => {
                       event.preventDefault();
-                      setDragging(true);
+                      if (!rebuilding) setDragging(true);
                     }}
                     onDragLeave={(event) => {
                       event.preventDefault();
@@ -2277,6 +2363,10 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                     onDrop={(event) => {
                       event.preventDefault();
                       setDragging(false);
+                      if (rebuilding) {
+                        toast('向量索引重建中，暂不能上传文档', 'warn');
+                        return;
+                      }
                       void collectDroppedFiles(event.dataTransfer).then((files) =>
                         uploadFiles(files),
                       );
@@ -2285,7 +2375,15 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                     <div className="dz-icon">⇪</div>
                     <div className="dz-copy">
                       <div className="dz-title">
-                        {uploading ? '正在上传…' : '拖拽文档或文件夹到此处，或点击选择'}
+                        {rebuilding
+                          ? '向量索引重建中，暂不能上传文档'
+                          : uploading
+                            ? `正在上传 ${
+                                uploadQueue.state.total
+                                  ? `${uploadQueue.state.uploaded} / ${uploadQueue.state.total}`
+                                  : '…'
+                              }`
+                            : '拖拽文档或文件夹到此处，或点击选择'}
                       </div>
                       <div className="dz-hint">
                         {formatHint(health)}
@@ -2293,7 +2391,9 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                         {health?.max_upload_mb ?? 50}MB · 支持 Ctrl+V 粘贴截图/文本
                       </div>
                     </div>
-                    <span className="btn sm dz-action">{uploading ? '上传中…' : '选择文件'}</span>
+                    <span className="btn sm dz-action">
+                      {rebuilding ? '暂不可用' : uploading ? '上传中…' : '选择文件'}
+                    </span>
                   </div>
 
                   <UploadStatusPanel
@@ -2311,6 +2411,10 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                     onChange={(event) => {
                       const files = event.target.files ? [...event.target.files] : [];
                       event.target.value = '';
+                      if (rebuilding) {
+                        toast('向量索引重建中，暂不能上传文档', 'warn');
+                        return;
+                      }
                       void uploadFiles(files);
                     }}
                   />
@@ -2323,22 +2427,40 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                     onChange={(event) => {
                       const files = event.target.files ? [...event.target.files] : [];
                       event.target.value = '';
+                      if (rebuilding) {
+                        toast('向量索引重建中，暂不能上传文档', 'warn');
+                        return;
+                      }
                       void uploadFiles(files);
                     }}
                   />
 
                   <div className="source-bar">
-                    <button type="button" className="btn sm" onClick={() => setUrlOpen(true)}>
+                    <button
+                      type="button"
+                      className="btn sm"
+                      disabled={rebuilding}
+                      title={rebuilding ? '向量索引重建中，请等待完成' : undefined}
+                      onClick={() => setUrlOpen(true)}
+                    >
                       ＋ 导入网页
                     </button>
                     <button
                       type="button"
                       className="btn sm"
+                      disabled={rebuilding}
+                      title={rebuilding ? '向量索引重建中，请等待完成' : undefined}
                       onClick={() => folderInputRef.current?.click()}
                     >
                       导入文件夹
                     </button>
-                    <button type="button" className="btn sm" onClick={() => setSourcesOpen(true)}>
+                    <button
+                      type="button"
+                      className="btn sm"
+                      disabled={rebuilding}
+                      title={rebuilding ? '向量索引重建中，请等待完成' : undefined}
+                      onClick={() => setSourcesOpen(true)}
+                    >
                       文件夹同步
                     </button>
                     <span className="muted source-bar-hint">
@@ -2894,8 +3016,12 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                 type="button"
                 role="menuitem"
                 className="more-item"
-                disabled={isDocBusy(docMenu.doc) || batchBusy}
-                title="重新读取原文件、重新分块并重算向量；分块 ID 会变化，基于旧分块的引用将失效"
+                disabled={isDocBusy(docMenu.doc) || batchBusy || rebuilding}
+                title={
+                  rebuilding
+                    ? '向量索引重建进行中，暂不能重新解析文档'
+                    : '重新读取原文件、重新分块并重算向量；分块 ID 会变化，基于旧分块的引用将失效'
+                }
                 onClick={() => {
                   const target = docMenu.doc;
                   setDocMenu(null);
@@ -2909,7 +3035,12 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
                 type="button"
                 role="menuitem"
                 className="more-item danger"
-                disabled={batchBusy}
+                disabled={batchBusy || rebuilding}
+                title={
+                  rebuilding
+                    ? '向量索引重建进行中，暂不能删除文档'
+                    : '删除文档及其分块与向量数据'
+                }
                 onClick={() => {
                   const target = docMenu.doc;
                   setDocMenu(null);

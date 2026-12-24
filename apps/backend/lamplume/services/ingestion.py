@@ -505,73 +505,181 @@ def start_background_processing(doc_ids: list[str]) -> threading.Thread | None:
     return thread
 
 
-def rebuild_kb_vectors(kb_id: str) -> dict[str, object]:
-    """Re-embed and rewrite all vectors for one knowledge base from SQLite text."""
-    kb = db.query_one("SELECT * FROM knowledge_bases WHERE id = ?", (kb_id,))
-    if kb is None:
-        raise KeyError(kb_id)
-    embedder = get_embedder()
-    signature = embedder.signature
-    signature_dim = int(embedder.dim)
-    provider, model, _, _ = _kb_embedding_columns(signature)
+def recover_interrupted_vector_rebuilds() -> int:
+    """Mark vector rebuild jobs interrupted by a restart as failed (retryable)."""
+    timestamp = db.now()
+    return db.execute(
+        "UPDATE vector_rebuild_jobs SET status = 'failed', error = ?, finished_at = ?,"
+        " updated_at = ? WHERE status IN ('queued', 'running')",
+        ("服务重启中断，可重试", timestamp, timestamp),
+    )
 
-    store = get_vector_store(signature_dim)
-    documents = db.query_all(
-        "SELECT id FROM documents WHERE kb_id = ? AND status = 'ready' ORDER BY created_at",
+
+def create_vector_rebuild_job(kb_id: str) -> dict:
+    """Create a queued rebuild job row and return it."""
+    job_id = uuid.uuid4().hex
+    timestamp = db.now()
+    total = db.query_one(
+        "SELECT COUNT(*) AS n FROM documents WHERE kb_id = ? AND status = 'ready'",
+        (kb_id,),
+    )
+    db.execute(
+        "INSERT INTO vector_rebuild_jobs"
+        " (id, kb_id, status, total_count, done_count, failed_count, errors, error,"
+        "  started_at, finished_at, created_at, updated_at)"
+        " VALUES (?, ?, 'queued', ?, 0, 0, '[]', NULL, NULL, NULL, ?, ?)",
+        (job_id, kb_id, int(total["n"]) if total else 0, timestamp, timestamp),
+    )
+    row = db.query_one("SELECT * FROM vector_rebuild_jobs WHERE id = ?", (job_id,))
+    assert row is not None
+    return row
+
+
+def active_vector_rebuild_job(kb_id: str) -> dict | None:
+    return db.query_one(
+        "SELECT * FROM vector_rebuild_jobs WHERE kb_id = ? AND status IN ('queued', 'running')"
+        " ORDER BY created_at DESC, rowid DESC LIMIT 1",
         (kb_id,),
     )
 
-    store.delete(kb_id)
+
+def latest_vector_rebuild_job(kb_id: str) -> dict | None:
+    return db.query_one(
+        "SELECT * FROM vector_rebuild_jobs WHERE kb_id = ?"
+        " ORDER BY created_at DESC, rowid DESC LIMIT 1",
+        (kb_id,),
+    )
+
+
+def rebuild_kb_vectors(kb_id: str, job_id: str | None = None) -> dict[str, object]:
+    """Re-embed and rewrite all vectors for one knowledge base from SQLite text."""
+    if job_id:
+        timestamp = db.now()
+        db.execute(
+            "UPDATE vector_rebuild_jobs SET status = 'running', done_count = 0,"
+            " failed_count = 0, errors = '[]', error = NULL, started_at = ?,"
+            " updated_at = ? WHERE id = ?",
+            (timestamp, timestamp, job_id),
+        )
 
     synced_docs = 0
     total_chunks = 0
     failed = 0
-    for document in documents:
-        doc_id = document["id"]
-        rows = _child_rows(doc_id)
-        if not rows:
-            continue
-        try:
-            matrix = embedder.embed_documents([row["text"] for row in rows])
-            if len(matrix) != len(rows):
-                raise RuntimeError("embedding 返回的向量数量与分块数量不一致")
-            dim = int(matrix.shape[1])
-            if dim != signature_dim:
-                raise RuntimeError(
-                    f"embedding 维度不一致：知识库重建期望 {signature_dim}，本次为 {dim}"
-                )
-            records = _records_for_rows(rows, matrix)
-            store.delete(kb_id, doc_id)
-            store.upsert(records)
-            with db.transaction() as conn:
-                conn.execute(
-                    "UPDATE chunks SET dim = ?, embedding_sig = ? WHERE doc_id = ? AND level = 'child'",
-                    (dim, signature, doc_id),
-                )
-                conn.execute(
-                    "UPDATE documents SET status = 'ready', error = NULL, updated_at = ? WHERE id = ?",
-                    (db.now(), doc_id),
-                )
-            synced_docs += 1
-            total_chunks += len(rows)
-        except Exception as exc:  # noqa: BLE001 - keep the doc non-ready for a retry
-            logger.warning("vector rebuild failed for %s: %s", doc_id, exc)
-            failed += 1
+    processed = 0
+    errors: list[str] = []
+    try:
+        kb = db.query_one("SELECT * FROM knowledge_bases WHERE id = ?", (kb_id,))
+        if kb is None:
+            raise KeyError(kb_id)
+        embedder = get_embedder()
+        signature = embedder.signature
+        signature_dim = int(embedder.dim)
+        provider, model, _, _ = _kb_embedding_columns(signature)
+
+        documents = db.query_all(
+            "SELECT id, name FROM documents WHERE kb_id = ? AND status = 'ready' ORDER BY created_at",
+            (kb_id,),
+        )
+        if job_id:
             db.execute(
-                "UPDATE documents SET status = 'indexed', error = ?, updated_at = ? WHERE id = ?",
-                (f"向量重建失败：{exc}"[:1000], db.now(), doc_id),
+                "UPDATE vector_rebuild_jobs SET total_count = ?, updated_at = ? WHERE id = ?",
+                (len(documents), db.now(), job_id),
             )
 
-    # Switching embedding models is allowed here: update the KB signature so
-    # ready chunks (and later reparses of failed docs) use the new model.
-    db.execute(
-        "UPDATE knowledge_bases SET embedding_provider = ?, embedding_model = ?,"
-        " embedding_dim = ?, embedding_sig = ?, version = version + 1, updated_at = ?"
-        " WHERE id = ?",
-        (provider, model, signature_dim, signature, db.now(), kb_id),
-    )
-    retrieval.invalidate(kb_id)
-    return {"kb_id": kb_id, "documents": synced_docs, "chunks": total_chunks, "failed": failed}
+        store = get_vector_store(signature_dim)
+        store.delete(kb_id)
+
+        for document in documents:
+            doc_id = document["id"]
+            try:
+                rows = _child_rows(doc_id)
+                if rows:
+                    matrix = embedder.embed_documents([row["text"] for row in rows])
+                    if len(matrix) != len(rows):
+                        raise RuntimeError("embedding 返回的向量数量与分块数量不一致")
+                    dim = int(matrix.shape[1])
+                    if dim != signature_dim:
+                        raise RuntimeError(
+                            f"embedding 维度不一致：知识库重建期望 {signature_dim}，本次为 {dim}"
+                        )
+                    records = _records_for_rows(rows, matrix)
+                    store.delete(kb_id, doc_id)
+                    store.upsert(records)
+                    with db.transaction() as conn:
+                        conn.execute(
+                            "UPDATE chunks SET dim = ?, embedding_sig = ? WHERE doc_id = ? AND level = 'child'",
+                            (dim, signature, doc_id),
+                        )
+                        conn.execute(
+                            "UPDATE documents SET status = 'ready', error = NULL, updated_at = ? WHERE id = ?",
+                            (db.now(), doc_id),
+                        )
+                    synced_docs += 1
+                    total_chunks += len(rows)
+            except Exception as exc:  # noqa: BLE001 - keep the doc non-ready for a retry
+                logger.warning("vector rebuild failed for %s: %s", doc_id, exc)
+                failed += 1
+                message = f"{document.get('name') or doc_id}：{exc}"[:1000]
+                errors.append(message)
+                db.execute(
+                    "UPDATE documents SET status = 'indexed', error = ?, updated_at = ? WHERE id = ?",
+                    (f"向量重建失败：{exc}"[:1000], db.now(), doc_id),
+                )
+            finally:
+                processed += 1
+                if job_id:
+                    db.execute(
+                        "UPDATE vector_rebuild_jobs SET done_count = ?, failed_count = ?,"
+                        " errors = ?, updated_at = ? WHERE id = ?",
+                        (
+                            processed,
+                            failed,
+                            json.dumps(errors, ensure_ascii=False),
+                            db.now(),
+                            job_id,
+                        ),
+                    )
+
+        # Switching embedding models is allowed here: update the KB signature so
+        # ready chunks (and later reparses of failed docs) use the new model.
+        db.execute(
+            "UPDATE knowledge_bases SET embedding_provider = ?, embedding_model = ?,"
+            " embedding_dim = ?, embedding_sig = ?, version = version + 1, updated_at = ?"
+            " WHERE id = ?",
+            (provider, model, signature_dim, signature, db.now(), kb_id),
+        )
+        retrieval.invalidate(kb_id)
+        if job_id:
+            timestamp = db.now()
+            db.execute(
+                "UPDATE vector_rebuild_jobs SET status = 'done', done_count = ?,"
+                " failed_count = ?, errors = ?, error = NULL, finished_at = ?, updated_at = ?"
+                " WHERE id = ?",
+                (
+                    processed,
+                    failed,
+                    json.dumps(errors, ensure_ascii=False),
+                    timestamp,
+                    timestamp,
+                    job_id,
+                ),
+            )
+    except Exception as exc:  # noqa: BLE001 - fatal rebuild error surfaced on the job
+        if job_id:
+            timestamp = db.now()
+            db.execute(
+                "UPDATE vector_rebuild_jobs SET status = 'failed', error = ?,"
+                " finished_at = ?, updated_at = ? WHERE id = ?",
+                (str(exc)[:1000], timestamp, timestamp, job_id),
+            )
+        raise
+    return {
+        "kb_id": kb_id,
+        "documents": synced_docs,
+        "chunks": total_chunks,
+        "failed": failed,
+        "errors": errors,
+    }
 
 
 def _quality_report(parsed, children) -> dict:

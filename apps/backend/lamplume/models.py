@@ -161,6 +161,22 @@ class FolderSyncJob(BaseModel):
     updated_at: str | None = None
 
 
+class VectorRebuildJob(BaseModel):
+    id: str = ""
+    kb_id: str
+    status: Literal["idle", "queued", "running", "done", "failed"] = "idle"
+    progress: float = 0.0
+    total_count: int = 0
+    done_count: int = 0
+    failed_count: int = 0
+    errors: list[str] = Field(default_factory=list)
+    error: str | None = None
+    active: bool = False
+    started_at: str | None = None
+    finished_at: str | None = None
+    updated_at: str | None = None
+
+
 class UrlImportRequest(BaseModel):
     url: str = Field(min_length=4, max_length=2000)
     name: str = Field(default="", max_length=200)

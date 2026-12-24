@@ -42,6 +42,7 @@ TABLES = (
     "eval_datasets",
     "conversations",
     "folder_sync_jobs",
+    "vector_rebuild_jobs",
     "folder_sources",
     "chunks",
     "documents",

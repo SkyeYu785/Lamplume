@@ -658,6 +658,16 @@ a {
   background: var(--accent-soft);
 }
 
+.dropzone.is-disabled {
+  opacity: 0.62;
+  cursor: not-allowed;
+}
+
+.dropzone.is-disabled:hover {
+  border-color: var(--border-strong);
+  background: var(--panel);
+}
+
 .dz-icon {
   font-size: 20px;
   color: var(--accent-text);

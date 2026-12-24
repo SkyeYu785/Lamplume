@@ -107,6 +107,23 @@ CREATE TABLE IF NOT EXISTS chunks (
     embedding_sig TEXT NOT NULL DEFAULT ''
 );
 
+CREATE TABLE IF NOT EXISTS vector_rebuild_jobs (
+    id           TEXT PRIMARY KEY,
+    kb_id        TEXT NOT NULL REFERENCES knowledge_bases(id) ON DELETE CASCADE,
+    status       TEXT NOT NULL DEFAULT 'queued',
+    total_count  INTEGER NOT NULL DEFAULT 0,
+    done_count   INTEGER NOT NULL DEFAULT 0,
+    failed_count INTEGER NOT NULL DEFAULT 0,
+    errors       TEXT NOT NULL DEFAULT '[]',
+    error        TEXT,
+    started_at   TEXT,
+    finished_at  TEXT,
+    created_at   TEXT NOT NULL,
+    updated_at   TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_vector_rebuild_jobs_kb
+    ON vector_rebuild_jobs(kb_id, created_at DESC);
+
 CREATE TABLE IF NOT EXISTS eval_datasets (
     id            TEXT PRIMARY KEY,
     kb_id         TEXT NOT NULL REFERENCES knowledge_bases(id) ON DELETE CASCADE,

@@ -16,6 +16,7 @@ from ..models import (
     KnowledgeBaseImportResponse,
     KnowledgeBaseOut,
     KnowledgeBaseUpdate,
+    VectorRebuildJob,
 )
 from ..services import embedding, ingestion, kb_transfer, retrieval
 from ..services.vector_store import get_vector_store
@@ -118,10 +119,62 @@ def update_knowledge_base(kb_id: str, payload: KnowledgeBaseUpdate) -> dict:
     return get_knowledge_base(kb_id)
 
 
-@router.post("/{kb_id}/rebuild-vectors", status_code=202)
-@router.post("/{kb_id}/reindex-vectors", status_code=202, include_in_schema=False)
+def _rebuild_job_payload(row: dict | None, kb_id: str) -> dict:
+    if row is None:
+        return {
+            "id": "",
+            "kb_id": kb_id,
+            "status": "idle",
+            "progress": 0.0,
+            "total_count": 0,
+            "done_count": 0,
+            "failed_count": 0,
+            "errors": [],
+            "error": None,
+            "active": False,
+            "started_at": None,
+            "finished_at": None,
+            "updated_at": None,
+        }
+    total = int(row.get("total_count") or 0)
+    done = int(row.get("done_count") or 0)
+    status = row["status"]
+    if status == "done":
+        progress = 1.0
+    elif total > 0:
+        progress = round(min(max(done / total, 0.0), 1.0), 4)
+    else:
+        progress = 0.0
+    return {
+        "id": row["id"],
+        "kb_id": row["kb_id"],
+        "status": status,
+        "progress": progress,
+        "total_count": total,
+        "done_count": done,
+        "failed_count": int(row.get("failed_count") or 0),
+        "errors": db.loads(row.get("errors"), []),
+        "error": row.get("error"),
+        "active": status in ("queued", "running"),
+        "started_at": row.get("started_at"),
+        "finished_at": row.get("finished_at"),
+        "updated_at": row.get("updated_at"),
+    }
+
+
+@router.get("/{kb_id}/rebuild-vectors", response_model=VectorRebuildJob)
+@router.get("/{kb_id}/rebuild-vectors/status", response_model=VectorRebuildJob, include_in_schema=False)
+def get_rebuild_knowledge_base_vectors(kb_id: str) -> dict:
+    get_kb_or_404(kb_id)
+    return _rebuild_job_payload(ingestion.latest_vector_rebuild_job(kb_id), kb_id)
+
+
+@router.post("/{kb_id}/rebuild-vectors", response_model=VectorRebuildJob, status_code=202)
+@router.post("/{kb_id}/reindex-vectors", response_model=VectorRebuildJob, status_code=202, include_in_schema=False)
 def rebuild_knowledge_base_vectors(kb_id: str, background: BackgroundTasks) -> dict:
     get_kb_or_404(kb_id)
+    if ingestion.active_vector_rebuild_job(kb_id) is not None:
+        raise HTTPException(status_code=409, detail="向量索引重建正在进行中，请等待完成")
     try:
         embedder = embedding.get_embedder()
         # Probe once so an unavailable endpoint / invalid model fails fast.
@@ -130,8 +183,9 @@ def rebuild_knowledge_base_vectors(kb_id: str, background: BackgroundTasks) -> d
         raise HTTPException(
             status_code=409, detail=f"当前 embedding 配置不可用：{exc}"
         ) from exc
-    background.add_task(ingestion.rebuild_kb_vectors, kb_id)
-    return {"status": "queued", "kb_id": kb_id}
+    job = ingestion.create_vector_rebuild_job(kb_id)
+    background.add_task(ingestion.rebuild_kb_vectors, kb_id, job["id"])
+    return _rebuild_job_payload(job, kb_id)
 
 
 @router.delete("/{kb_id}", status_code=204)

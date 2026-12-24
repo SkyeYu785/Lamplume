@@ -185,6 +185,24 @@ export type FolderSyncJob = {
   updated_at: string | null;
 };
 
+export type VectorRebuildJobStatus = 'idle' | 'queued' | 'running' | 'done' | 'failed';
+
+export type VectorRebuildJob = {
+  id: string;
+  kb_id: string;
+  status: VectorRebuildJobStatus;
+  progress: number;
+  total_count: number;
+  done_count: number;
+  failed_count: number;
+  errors: string[];
+  error: string | null;
+  active: boolean;
+  started_at: string | null;
+  finished_at: string | null;
+  updated_at: string | null;
+};
+
 export type KnowledgeBaseImportResponse = {
   kb: KnowledgeBase;
   documents: number;

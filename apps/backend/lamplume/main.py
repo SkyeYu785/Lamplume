@@ -85,6 +85,12 @@ async def lifespan(_: FastAPI):
     except Exception:  # noqa: BLE001 - never block startup on recovery
         logger.warning("startup evaluation run recovery failed", exc_info=True)
     try:
+        rebuilds = ingestion.recover_interrupted_vector_rebuilds()
+        if rebuilds:
+            logger.info("marked %d interrupted vector rebuild job(s)", rebuilds)
+    except Exception:  # noqa: BLE001 - never block startup on recovery
+        logger.warning("startup vector rebuild recovery failed", exc_info=True)
+    try:
         sync_jobs = sources_service.recover_interrupted_sync_jobs()
         if sync_jobs:
             logger.info("marked %d interrupted folder sync job(s)", sync_jobs)
