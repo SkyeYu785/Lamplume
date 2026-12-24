@@ -2007,7 +2007,9 @@ export default function KnowledgePage({ config, health }: { config: Config; heal
       document.body.appendChild(anchor);
       anchor.click();
       anchor.remove();
-      URL.revokeObjectURL(href);
+      // Some browsers start reading the blob URL asynchronously; keep it alive
+      // long enough for the download to begin (same as the chunk preview).
+      window.setTimeout(() => URL.revokeObjectURL(href), 60_000);
       toast('已开始导出知识库', 'ok');
     } catch (error) {
       toast(error instanceof Error ? error.message : String(error), 'err');
