@@ -1084,6 +1084,41 @@ export default function EvalPage({ config, health }: { config: Config; health: H
     (message) => toast(`进度同步失败，正在自动重试：${message}`, 'warn'),
   );
 
+  // The selected run is polled by useRunPolling above; other runs in the
+  // history lists still need their status/progress refreshed while active, so
+  // poll the lightweight list endpoints (they omit per-case results).
+  const hasActiveRuns = runs.some((run) => isRunActive(run.status));
+  const hasActiveAnswerRuns = answerRuns.some((run) => isRunActive(run.status));
+
+  useEffect(() => {
+    if (!datasetId || (!hasActiveRuns && !hasActiveAnswerRuns)) return;
+    let disposed = false;
+    let timer: number | undefined;
+    const poll = async () => {
+      try {
+        const [nextRuns, nextAnswerRuns] = await Promise.all([
+          hasActiveRuns
+            ? api<EvalRun[]>(`/eval/runs?dataset_id=${encodeURIComponent(datasetId)}`)
+            : Promise.resolve(null),
+          hasActiveAnswerRuns
+            ? api<AnswerRun[]>(`/eval/answer-runs?dataset_id=${encodeURIComponent(datasetId)}`)
+            : Promise.resolve(null),
+        ]);
+        if (disposed) return;
+        if (nextRuns) setRuns(nextRuns);
+        if (nextAnswerRuns) setAnswerRuns(nextAnswerRuns);
+      } catch {
+        // transient polling error: retry on the next tick
+      }
+      if (!disposed) timer = window.setTimeout(() => void poll(), 1200);
+    };
+    timer = window.setTimeout(() => void poll(), 800);
+    return () => {
+      disposed = true;
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [datasetId, hasActiveRuns, hasActiveAnswerRuns]);
+
   const revealDetail = (ref: typeof retrievalDetailRef) => {
     window.requestAnimationFrame(() => {
       const el = ref.current;
