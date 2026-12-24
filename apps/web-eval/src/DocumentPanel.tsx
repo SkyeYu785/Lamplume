@@ -20,6 +20,16 @@ import {
 
 type StepState = 'done' | 'active' | 'error' | 'idle';
 
+// ``indexed`` means parsing succeeded but vector sync is still pending (`error`
+// is set when that sync failed and needs a retry).
+function isBusyDoc(doc: DocumentOut): boolean {
+  return (
+    doc.status === 'pending' ||
+    doc.status === 'processing' ||
+    (doc.status === 'indexed' && !doc.error)
+  );
+}
+
 function parseStep(doc: DocumentOut): StepState {
   if (doc.status === 'ready') return 'done';
   if (doc.status === 'failed') return 'error';
@@ -30,7 +40,7 @@ function parseStep(doc: DocumentOut): StepState {
 function vectorStep(doc: DocumentOut): StepState {
   if (doc.status === 'ready') return 'done';
   if (doc.status === 'failed') return 'error';
-  if (doc.status === 'indexed') return 'active';
+  if (doc.status === 'indexed') return doc.error ? 'error' : 'active';
   return 'idle';
 }
 
@@ -59,6 +69,13 @@ function DocProgress({ doc, hasLlm }: { doc: DocumentOut; hasLlm: boolean }) {
   } else if (doc.status === 'failed') {
     detail = doc.error || '解析或向量入库失败';
     detailTone = 'err';
+  } else if (doc.status === 'indexed') {
+    if (doc.error) {
+      detail = doc.error;
+      detailTone = 'err';
+    } else {
+      detail = '正在写入向量索引…';
+    }
   } else if (doc.status === 'ready') {
     if (['pending', 'generating'].includes(evalStatus)) {
       detail = '正在根据分块自动生成评测集…';
@@ -251,8 +268,7 @@ export default function DocumentPanel({
     () =>
       docs.some(
         (doc) =>
-          ['pending', 'processing'].includes(doc.status) ||
-          ['pending', 'generating'].includes(doc.eval_status || ''),
+          isBusyDoc(doc) || ['pending', 'generating'].includes(doc.eval_status || ''),
       ),
     [docs],
   );
@@ -396,7 +412,7 @@ export default function DocumentPanel({
     }
   };
 
-  const processingCount = docs.filter((doc) => ['pending', 'processing'].includes(doc.status)).length;
+  const processingCount = docs.filter(isBusyDoc).length;
   const readyCount = docs.filter((doc) => doc.status === 'ready').length;
   const evalReadyCount = docs.filter((doc) => doc.eval_status === 'ready').length;
 
@@ -580,7 +596,7 @@ export default function DocumentPanel({
                       <button
                         type="button"
                         className="link-btn"
-                        disabled={['processing', 'pending'].includes(doc.status)}
+                        disabled={isBusyDoc(doc)}
                         title="重新读取原文件并重新分块，会重算向量并重建自动评测集；分块 ID 会变化"
                         onClick={() => void reindexDocument(doc)}
                       >
