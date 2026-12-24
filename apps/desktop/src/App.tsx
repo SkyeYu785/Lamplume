@@ -17,6 +17,7 @@ type AppConfig = {
   llm_model: string;
   llm_api_key: string;
   allow_lan: boolean;
+  port: number;
   data_dir: string;
 };
 

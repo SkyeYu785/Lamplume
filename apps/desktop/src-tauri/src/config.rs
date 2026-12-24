@@ -1,5 +1,9 @@
 use serde::{Deserialize, Serialize};
 
+/// Fixed local service port.  Chosen outside the range commonly used by local
+/// dev servers so browser bookmarks and tabs stay valid across restarts.
+pub const DEFAULT_PORT: u16 = 17821;
+
 /// Desktop configuration.
 ///
 /// Non-secret settings live in ``config.json``.  API keys are stored in the
@@ -22,6 +26,8 @@ pub struct AppConfig {
     pub llm_api_key: String,
     /// Allow other devices on the LAN to reach the local service (binds 0.0.0.0).
     pub allow_lan: bool,
+    /// Fixed local service port (1024–65535).
+    pub port: u16,
     /// Empty means `<app local data dir>/data`.
     pub data_dir: String,
 }
@@ -42,6 +48,7 @@ impl Default for AppConfig {
             llm_model: String::new(),
             llm_api_key: String::new(),
             allow_lan: false,
+            port: DEFAULT_PORT,
             data_dir: String::new(),
         }
     }
@@ -157,6 +164,9 @@ impl AppConfig {
         if !self.llm_base_url.trim().is_empty() && self.llm_model.trim().is_empty() {
             return Err("配置 LLM 时请填写模型名".into());
         }
+        if self.port < 1024 {
+            return Err("服务端口需在 1024–65535 之间，请修改 config.json 中的 port".into());
+        }
         Ok(())
     }
 }
@@ -176,7 +186,7 @@ fn fingerprint_fields(fields: &[&str]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{AppConfig, VerificationRecord, VerificationStore};
+    use super::{AppConfig, VerificationRecord, VerificationStore, DEFAULT_PORT};
 
     #[test]
     fn without_secrets_removes_all_api_keys() {
@@ -198,6 +208,22 @@ mod tests {
         assert!(!AppConfig::default().allow_lan);
         let parsed: AppConfig = serde_json::from_str("{}").unwrap();
         assert!(!parsed.allow_lan);
+    }
+
+    #[test]
+    fn port_defaults_for_legacy_configs_and_validates_range() {
+        assert_eq!(AppConfig::default().port, DEFAULT_PORT);
+        let parsed: AppConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(parsed.port, DEFAULT_PORT);
+
+        let mut config = AppConfig {
+            embedding_base_url: "http://127.0.0.1:11434/v1".into(),
+            embedding_model: "bge-m3".into(),
+            ..AppConfig::default()
+        };
+        assert!(config.validate().is_ok());
+        config.port = 80;
+        assert!(config.validate().is_err());
     }
 
     #[test]

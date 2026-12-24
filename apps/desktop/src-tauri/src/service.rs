@@ -140,7 +140,17 @@ impl ServiceManager {
         let eval_web_dist = resolve_web_dist(app, "eval", "web-eval", "评测")?;
         let data_dir = resolve_data_dir(app, config)?;
         ensure_writable(&data_dir)?;
-        let port = pick_port(config.allow_lan)?;
+
+        // Stop the previous child first so a fixed port is released before probing it.
+        self.stop();
+        self.push_log(format!("--- 启动服务：{} ---", python.display()));
+        let port = match resolve_port(config.allow_lan, config.port) {
+            Ok(port) => port,
+            Err(exc) => {
+                self.push_log(format!("[error] {exc}"));
+                return Err(exc);
+            }
+        };
         let host = listen_host(config.allow_lan);
         let lan_base = if config.allow_lan {
             detect_lan_ip().map(|ip| format!("http://{ip}:{port}"))
@@ -148,13 +158,11 @@ impl ServiceManager {
             None
         };
 
-        self.stop();
-        self.push_log(format!("--- 启动服务：{} ---", python.display()));
         self.push_log(format!("kb web dist: {}", kb_web_dist.display()));
         self.push_log(format!("eval web dist: {}", eval_web_dist.display()));
         self.push_log(format!("data dir: {}", data_dir.display()));
         self.push_log(format!(
-            "监听地址: {host}（{}）",
+            "监听地址: {host}:{port}（{}）",
             if config.allow_lan { "局域网可访问" } else { "仅本机" }
         ));
         if let Some(base) = &lan_base {
@@ -603,23 +611,82 @@ fn detect_lan_ip() -> Option<String> {
     None
 }
 
-fn pick_port(allow_lan: bool) -> Result<u16, String> {
-    let listener = TcpListener::bind((listen_host(allow_lan), 0))
-        .map_err(|exc| format!("无法分配本地端口：{exc}"))?;
-    let port = listener
-        .local_addr()
-        .map_err(|exc| format!("无法读取本地端口：{exc}"))?
-        .port();
-    Ok(port)
+const PORT_RETRY_ATTEMPTS: u32 = 20;
+const PORT_RETRY_INTERVAL: Duration = Duration::from_millis(100);
+
+fn resolve_port(allow_lan: bool, port: u16) -> Result<u16, String> {
+    resolve_port_with(allow_lan, port, PORT_RETRY_ATTEMPTS, PORT_RETRY_INTERVAL)
+}
+
+fn resolve_port_with(
+    allow_lan: bool,
+    port: u16,
+    attempts: u32,
+    interval: Duration,
+) -> Result<u16, String> {
+    let host = listen_host(allow_lan);
+    let mut last_error = String::new();
+    for attempt in 0..attempts.max(1) {
+        match TcpListener::bind((host, port)) {
+            Ok(listener) => {
+                drop(listener);
+                return Ok(port);
+            }
+            Err(exc) => last_error = exc.to_string(),
+        }
+        // On Windows the killed child's socket may take a moment to be released.
+        if attempt + 1 < attempts {
+            thread::sleep(interval);
+        }
+    }
+    Err(format!(
+        "端口 {port} 无法监听（{last_error}），可能已被其他程序占用。请关闭占用该端口的程序，或在 config.json 中修改 port 后重试"
+    ))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::listen_host;
+    use super::{listen_host, resolve_port, resolve_port_with};
+    use std::net::TcpListener;
+    use std::thread;
+    use std::time::Duration;
 
     #[test]
     fn listen_host_switches_between_loopback_and_all_interfaces() {
         assert_eq!(listen_host(false), "127.0.0.1");
         assert_eq!(listen_host(true), "0.0.0.0");
+    }
+
+    #[test]
+    fn resolve_port_keeps_configured_port_when_free() {
+        let probe = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = probe.local_addr().unwrap().port();
+        drop(probe);
+        assert_eq!(resolve_port(false, port).unwrap(), port);
+    }
+
+    #[test]
+    fn resolve_port_rejects_occupied_port() {
+        let occupied = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = occupied.local_addr().unwrap().port();
+        let err = resolve_port_with(false, port, 1, Duration::ZERO).unwrap_err();
+        assert!(err.contains(&port.to_string()));
+        assert!(err.contains("config.json"));
+        drop(occupied);
+    }
+
+    #[test]
+    fn resolve_port_retries_until_released() {
+        let holder = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = holder.local_addr().unwrap().port();
+        let handle = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(120));
+            drop(holder);
+        });
+        assert_eq!(
+            resolve_port_with(false, port, 20, Duration::from_millis(50)).unwrap(),
+            port
+        );
+        handle.join().unwrap();
     }
 }
