@@ -12,6 +12,9 @@ export default function RunConfig({
   onRerank,
   compareRerank,
   onCompareRerank,
+  rerankHint,
+  compareRerankHint,
+  compareRerankSub,
 }: {
   topK: string;
   onTopK: (value: string) => void;
@@ -23,6 +26,9 @@ export default function RunConfig({
   onRerank?: (value: boolean) => void;
   compareRerank?: boolean;
   onCompareRerank?: (value: boolean) => void;
+  rerankHint?: string;
+  compareRerankHint?: string;
+  compareRerankSub?: string;
 }) {
   return (
     <div className="run-controls">
@@ -59,7 +65,7 @@ export default function RunConfig({
         title="检索模式"
       />
       {onRerank ? (
-        <label className="switch-field" title="本次评测是否使用 rerank">
+        <label className="switch-field" title={rerankHint ?? '本次评测是否使用 rerank'}>
           <span className="switch">
             <input
               type="checkbox"
@@ -79,7 +85,10 @@ export default function RunConfig({
       {onCompareRerank ? (
         <label
           className="switch-field"
-          title="额外用不启用 rerank 的方式检索同一批用例，对比 MRR 差异"
+          title={
+            compareRerankHint ??
+            '额外用不启用 rerank 的方式检索同一批用例，对比 MRR 差异'
+          }
         >
           <span className="switch">
             <input
@@ -93,7 +102,7 @@ export default function RunConfig({
           </span>
           <span className="switch-copy">
             <span className="switch-title">对比 Rerank</span>
-            <span className="switch-sub">额外计算 MRR 增益</span>
+            <span className="switch-sub">{compareRerankSub ?? '额外计算 MRR 增益'}</span>
           </span>
         </label>
       ) : null}

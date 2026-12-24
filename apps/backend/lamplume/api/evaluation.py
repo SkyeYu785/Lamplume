@@ -511,6 +511,11 @@ def create_answer_run(
         raise HTTPException(status_code=400, detail="未配置 LLM，无法进行答案评测")
     run_id = uuid.uuid4().hex
     config = {"limit": payload.limit, "top_k": payload.top_k, "mode": payload.mode}
+    # Keep older records/config shape stable when the new flags are omitted,
+    # while persisting them whenever a client opts into rerank configuration.
+    if {"rerank", "compare_rerank"} & payload.model_fields_set:
+        config["rerank"] = payload.rerank
+        config["compare_rerank"] = payload.compare_rerank
     count_row = db.query_one(
         "SELECT COUNT(*) AS n FROM eval_cases WHERE dataset_id = ?", (dataset_id,)
     )

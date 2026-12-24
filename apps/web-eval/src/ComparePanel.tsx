@@ -140,11 +140,17 @@ const RETRIEVAL_METRICS: MetricDef[] = [
 
 const ANSWER_METRICS: MetricDef[] = [
   { key: 'answer_correctness', label: '答案正确率', kind: 'pct' },
+  { key: 'answer_correctness_no_rerank', label: '答案正确率（无 Rerank）', kind: 'pct' },
+  { key: 'rerank_lift', label: 'Rerank 增益', kind: 'pct' },
   { key: 'faithfulness', label: '忠实度', kind: 'pct' },
+  { key: 'faithfulness_no_rerank', label: '忠实度（无 Rerank）', kind: 'pct' },
   { key: 'citation_rate', label: '引用率', kind: 'pct' },
+  { key: 'citation_rate_no_rerank', label: '引用率（无 Rerank）', kind: 'pct' },
   { key: 'refusal_accuracy', label: '拒答准确率', kind: 'pct' },
+  { key: 'refusal_accuracy_no_rerank', label: '拒答准确率（无 Rerank）', kind: 'pct' },
   { key: 'refused_answerable', label: '可答案用例误拒', kind: 'num', lowerBetter: true },
   { key: 'latency_p95', label: 'P95 延迟', kind: 'ms', lowerBetter: true },
+  { key: 'latency_p95_no_rerank', label: 'P95 延迟（无 Rerank）', kind: 'ms', lowerBetter: true },
 ];
 
 function formatMetric(value: number | undefined, kind: MetricKind): string {
@@ -245,7 +251,9 @@ function MetricDiffTable({
 }
 
 function runMeta(run: EvalRun | AnswerRun): string {
-  return `${fmtTime(run.created_at)} · ${run.config?.mode ?? 'hybrid'} · Top ${run.config?.top_k ?? 5} · ${run.case_count ?? 0} 条用例`;
+  const rerank = run.config?.rerank === false ? 'Rerank 关' : 'Rerank 开';
+  const compare = run.config?.compare_rerank ? ' · 对比 Rerank' : '';
+  return `${fmtTime(run.created_at)} · ${run.config?.mode ?? 'hybrid'} · Top ${run.config?.top_k ?? 5} · ${rerank}${compare} · ${run.case_count ?? 0} 条用例`;
 }
 
 export function RunCompare({ a, b }: { a: EvalRun; b: EvalRun }) {
@@ -380,6 +388,7 @@ type AnswerCase = {
   refusal?: number;
   refused?: boolean;
   latency?: number;
+  correctNoRerank?: number;
 };
 
 function answerCaseKey(item: { case_id?: string | null; question: string }): string {
@@ -399,6 +408,7 @@ function answerCaseMap(run: AnswerRun): Map<string, AnswerCase> {
       cited: item.cited,
       refused: item.refused,
       latency: item.latency_ms,
+      correctNoRerank: item.correct_no_rerank,
     });
   });
   (run.refusals ?? []).forEach((item) => {
@@ -439,6 +449,11 @@ function answerChips(item: AnswerCase | undefined) {
       <span className={`mini-metric ${item.cited ? 'good' : 'bad'}`}>
         引用 {item.cited ? '1' : '0'}
       </span>
+      {typeof item.correctNoRerank === 'number' ? (
+        <span className={`mini-metric ${item.correctNoRerank ? 'good' : 'bad'}`}>
+          无Rerank {item.correctNoRerank ? '正确' : '不正确'}
+        </span>
+      ) : null}
     </>
   );
 }

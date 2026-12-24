@@ -745,3 +745,36 @@
   min-width: 96px;
   font-size: 12.5px;
 }
+
+/* ------------------------------------------------------- per-case results */
+.result-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin-bottom: 10px;
+  font-size: 12.5px;
+}
+
+.result-toolbar-actions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.case-result summary .case-copy {
+  flex: none;
+  white-space: nowrap;
+}
+
+.case-hit .markdown {
+  margin-top: 4px;
+  font-size: 12.5px;
+  line-height: 1.65;
+}
+
+.case-hit .markdown p {
+  margin-bottom: 6px;
+}

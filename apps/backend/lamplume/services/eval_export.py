@@ -31,12 +31,19 @@ RETRIEVAL_METRICS: list[tuple[str, str, str]] = [
 
 ANSWER_METRICS: list[tuple[str, str, str]] = [
     ("answer_correctness", "答案正确率", "pct"),
+    ("answer_correctness_no_rerank", "答案正确率（无 Rerank）", "pct"),
+    ("rerank_lift", "Rerank 增益", "pct"),
     ("faithfulness", "忠实度", "pct"),
+    ("faithfulness_no_rerank", "忠实度（无 Rerank）", "pct"),
     ("citation_rate", "引用率", "pct"),
+    ("citation_rate_no_rerank", "引用率（无 Rerank）", "pct"),
     ("refusal_accuracy", "拒答准确率", "pct"),
+    ("refusal_accuracy_no_rerank", "拒答准确率（无 Rerank）", "pct"),
     ("refused_answerable", "可答案用例误拒", "num"),
     ("latency_p50", "P50 延迟", "ms"),
     ("latency_p95", "P95 延迟", "ms"),
+    ("latency_p50_no_rerank", "P50 延迟（无 Rerank）", "ms"),
+    ("latency_p95_no_rerank", "P95 延迟（无 Rerank）", "ms"),
     ("cases", "用例数", "num"),
     ("answerable_cases", "可答案用例", "num"),
     ("no_answer_cases", "无答案用例", "num"),
@@ -55,11 +62,17 @@ RETRIEVAL_COMPARE_METRICS: list[tuple[str, str, str, bool]] = [
 
 ANSWER_COMPARE_METRICS: list[tuple[str, str, str, bool]] = [
     ("answer_correctness", "答案正确率", "pct", False),
+    ("answer_correctness_no_rerank", "答案正确率（无 Rerank）", "pct", False),
+    ("rerank_lift", "Rerank 增益", "pct", False),
     ("faithfulness", "忠实度", "pct", False),
+    ("faithfulness_no_rerank", "忠实度（无 Rerank）", "pct", False),
     ("citation_rate", "引用率", "pct", False),
+    ("citation_rate_no_rerank", "引用率（无 Rerank）", "pct", False),
     ("refusal_accuracy", "拒答准确率", "pct", False),
+    ("refusal_accuracy_no_rerank", "拒答准确率（无 Rerank）", "pct", False),
     ("refused_answerable", "可答案用例误拒", "num", True),
     ("latency_p95", "P95 延迟", "ms", True),
+    ("latency_p95_no_rerank", "P95 延迟（无 Rerank）", "ms", True),
 ]
 
 
@@ -129,6 +142,8 @@ def _meta_lines(payload: dict[str, Any], dataset_name: str) -> list[str]:
     config_bits = [f"mode={config.get('mode', 'hybrid')}", f"top_k={config.get('top_k', 5)}"]
     if "rerank" in config:
         config_bits.append(f"rerank={'开' if config.get('rerank') else '关'}")
+    if config.get("compare_rerank"):
+        config_bits.append("compare_rerank=开")
     if config.get("limit") is not None:
         config_bits.append(f"limit={config.get('limit')}")
     tags = payload.get("tags") or []
@@ -346,6 +361,8 @@ def _answer_result_rows(results: list[dict[str, Any]], refusals: list[dict[str, 
             "finished_at",
             "mode",
             "top_k",
+            "rerank",
+            "compare_rerank",
             "tags",
             "note",
         ]
@@ -357,6 +374,8 @@ def _answer_result_rows(results: list[dict[str, Any]], refusals: list[dict[str, 
             payload.get("finished_at") or "",
             config.get("mode", "hybrid"),
             config.get("top_k", 5),
+            config.get("rerank", True),
+            config.get("compare_rerank", False),
             ", ".join(str(tag) for tag in payload.get("tags") or []),
             payload.get("note") or "",
         ]

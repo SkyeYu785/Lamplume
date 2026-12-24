@@ -379,6 +379,7 @@ def answer_question(
     llm: LLMClient | None = None,
     retrieval_query: str | None = None,
     history: list[dict[str, Any]] | None = None,
+    use_rerank: bool | None = None,
 ) -> dict[str, Any]:
     started = time.perf_counter()
     query_used = (retrieval_query or query).strip() or query
@@ -391,6 +392,7 @@ def answer_question(
         include_context=True,
         min_score=min_score,
         relative_cutoff=relative_cutoff,
+        use_rerank=use_rerank,
     )
     hits = retrieval.select_relevant_hits(hits, query_used, mode)
 
@@ -489,6 +491,7 @@ async def answer_question_stream(
     llm: LLMClient | None = None,
     retrieval_query: str | None = None,
     history: list[dict[str, Any]] | None = None,
+    use_rerank: bool | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     """Stream answer deltas, then emit a final event with the persisted metadata."""
     started = time.perf_counter()
@@ -503,6 +506,7 @@ async def answer_question_stream(
         include_context=True,
         min_score=min_score,
         relative_cutoff=relative_cutoff,
+        use_rerank=use_rerank,
     )
     hits = retrieval.select_relevant_hits(hits, query_used, mode)
 

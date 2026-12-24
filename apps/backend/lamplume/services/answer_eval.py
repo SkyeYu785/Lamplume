@@ -94,12 +94,31 @@ def _percentile(values: list[float], q: float) -> float:
     return float(np.percentile(np.asarray(values, dtype=np.float64), q))
 
 
+def _judge_result(client: LLMClient, case: dict, result: dict) -> dict[str, Any]:
+    if result["refused"]:
+        return {
+            "correct": 0,
+            "faithful": 0,
+            "cited": 0,
+            "reason": "模型拒答",
+        }
+    return judge(
+        client,
+        case["question"],
+        case.get("expected_answer") or "",
+        result["answer"],
+        result.get("sources", []),
+    )
+
+
 def evaluate_dataset(
     dataset_id: str,
     *,
     limit: int | None = None,
     top_k: int = 5,
     mode: str = "hybrid",
+    rerank: bool = True,
+    compare_rerank: bool = False,
     llm: LLMClient | None = None,
     on_progress: Callable[[int, int], None] | None = None,
     should_cancel: Callable[[], bool] | None = None,
@@ -119,6 +138,7 @@ def evaluate_dataset(
     answerable: list[dict] = []
     no_answer: list[dict] = []
     latencies: list[float] = []
+    no_rerank_latencies: list[float] = []
     total = len(cases)
 
     for index, case in enumerate(cases, start=1):
@@ -132,50 +152,63 @@ def evaluate_dataset(
             top_k=top_k,
             mode=mode,
             llm=client,
+            use_rerank=rerank,
         )
         latency_ms = round((time.perf_counter() - started) * 1000, 2)
         latencies.append(latency_ms)
 
-        if expect_no_answer:
-            no_answer.append(
-                {
-                    "case_id": case["id"],
-                    "question": case["question"],
-                    "refused": bool(result["refused"]),
-                    "refusal_correct": 1 if result["refused"] else 0,
-                    "answer": result["answer"][:200],
-                    "latency_ms": latency_ms,
-                }
+        baseline_result: dict[str, Any] | None = None
+        baseline_latency_ms: float | None = None
+        if compare_rerank:
+            baseline_started = time.perf_counter()
+            baseline_result = answer_question(
+                dataset["kb_id"],
+                case["question"],
+                top_k=top_k,
+                mode=mode,
+                llm=client,
+                use_rerank=False,
             )
-        else:
-            if result["refused"]:
-                judgement = {
-                    "correct": 0,
-                    "faithful": 0,
-                    "cited": 0,
-                    "reason": "模型拒答",
-                }
-            else:
-                judgement = judge(
-                    client,
-                    case["question"],
-                    case.get("expected_answer") or "",
-                    result["answer"],
-                    result.get("sources", []),
-                )
+            baseline_latency_ms = round((time.perf_counter() - baseline_started) * 1000, 2)
+            no_rerank_latencies.append(baseline_latency_ms)
 
-            answerable.append(
-                {
-                    "case_id": case["id"],
-                    "question": case["question"],
-                    "answer": result["answer"][:300],
-                    "expected": (case.get("expected_answer") or "")[:200],
-                    "citations": [cite["index"] for cite in result["citations"]],
-                    "refused": bool(result["refused"]),
-                    "latency_ms": latency_ms,
-                    **judgement,
-                }
-            )
+        if expect_no_answer:
+            refusal_item = {
+                "case_id": case["id"],
+                "question": case["question"],
+                "refused": bool(result["refused"]),
+                "refusal_correct": 1 if result["refused"] else 0,
+                "answer": result["answer"][:200],
+                "latency_ms": latency_ms,
+            }
+            if baseline_result is not None:
+                refusal_item["refused_no_rerank"] = bool(baseline_result["refused"])
+                refusal_item["refusal_correct_no_rerank"] = (
+                    1 if baseline_result["refused"] else 0
+                )
+                refusal_item["latency_ms_no_rerank"] = baseline_latency_ms
+            no_answer.append(refusal_item)
+        else:
+            judgement = _judge_result(client, case, result)
+            answer_item = {
+                "case_id": case["id"],
+                "question": case["question"],
+                "answer": result["answer"][:300],
+                "expected": (case.get("expected_answer") or "")[:200],
+                "citations": [cite["index"] for cite in result["citations"]],
+                "refused": bool(result["refused"]),
+                "latency_ms": latency_ms,
+                **judgement,
+            }
+            if baseline_result is not None:
+                baseline_judgement = _judge_result(client, case, baseline_result)
+                answer_item["correct_no_rerank"] = baseline_judgement["correct"]
+                answer_item["faithful_no_rerank"] = baseline_judgement["faithful"]
+                answer_item["cited_no_rerank"] = baseline_judgement["cited"]
+                answer_item["refused_no_rerank"] = bool(baseline_result["refused"])
+                answer_item["reason_no_rerank"] = baseline_judgement["reason"]
+                answer_item["latency_ms_no_rerank"] = baseline_latency_ms
+            answerable.append(answer_item)
         if on_progress:
             on_progress(index, total)
 
@@ -197,9 +230,39 @@ def evaluate_dataset(
         "refusal_accuracy": mean(no_answer, "refusal_correct"),
         "latency_p50": round(_percentile(latencies, 50), 2),
         "latency_p95": round(_percentile(latencies, 95), 2),
+        "rerank": 1.0 if rerank else 0.0,
         "results": answerable,
         "refusals": no_answer,
     }
+    if compare_rerank:
+        if answerable:
+            report["answer_correctness_no_rerank"] = mean(answerable, "correct_no_rerank")
+            report["faithfulness_no_rerank"] = mean(answerable, "faithful_no_rerank")
+            report["citation_rate_no_rerank"] = mean(answerable, "cited_no_rerank")
+            report["rerank_lift"] = round(
+                sum(item["correct"] - item["correct_no_rerank"] for item in answerable)
+                / len(answerable),
+                4,
+            )
+        if no_answer:
+            report["refusal_accuracy_no_rerank"] = mean(
+                no_answer, "refusal_correct_no_rerank"
+            )
+            report["refusal_rerank_lift"] = round(
+                sum(
+                    item["refusal_correct"] - item["refusal_correct_no_rerank"]
+                    for item in no_answer
+                )
+                / len(no_answer),
+                4,
+            )
+        if no_rerank_latencies:
+            report["latency_p50_no_rerank"] = round(
+                _percentile(no_rerank_latencies, 50), 2
+            )
+            report["latency_p95_no_rerank"] = round(
+                _percentile(no_rerank_latencies, 95), 2
+            )
     return report
 
 
@@ -214,6 +277,18 @@ _ANSWER_METRIC_KEYS = (
     "refusal_accuracy",
     "latency_p50",
     "latency_p95",
+    "rerank",
+)
+
+_ANSWER_COMPARE_METRIC_KEYS = (
+    "answer_correctness_no_rerank",
+    "faithfulness_no_rerank",
+    "citation_rate_no_rerank",
+    "rerank_lift",
+    "refusal_accuracy_no_rerank",
+    "refusal_rerank_lift",
+    "latency_p50_no_rerank",
+    "latency_p95_no_rerank",
 )
 
 
@@ -259,6 +334,8 @@ def execute_answer_run(run_id: str) -> None:
         limit = int(raw_limit) if raw_limit else None
         top_k = int(config.get("top_k", 5))
         mode = str(config.get("mode", "hybrid"))
+        rerank = bool(config.get("rerank", True))
+        compare_rerank = bool(config.get("compare_rerank", False))
         available = int(count_row["n"])
         total_count = min(available, limit) if limit else available
         db.execute(
@@ -277,10 +354,16 @@ def execute_answer_run(run_id: str) -> None:
             limit=limit,
             top_k=top_k,
             mode=mode,
+            rerank=rerank,
+            compare_rerank=compare_rerank,
             on_progress=on_progress,
             should_cancel=lambda: _should_cancel(run_id),
         )
         metrics = {key: float(report.get(key, 0.0) or 0.0) for key in _ANSWER_METRIC_KEYS}
+        if compare_rerank:
+            for key in _ANSWER_COMPARE_METRIC_KEYS:
+                if key in report:
+                    metrics[key] = float(report.get(key) or 0.0)
         results = report.get("results", [])
         refusals = report.get("refusals", [])
         cases = int(report.get("cases", 0))

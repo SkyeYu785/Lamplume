@@ -413,6 +413,8 @@ export type AnswerRunConfig = {
   limit?: number | null;
   top_k?: number;
   mode?: RetrievalMode;
+  rerank?: boolean;
+  compare_rerank?: boolean;
 };
 
 export type AnswerRunResult = {
@@ -427,6 +429,12 @@ export type AnswerRunResult = {
   citations: number[];
   latency_ms?: number;
   refused?: boolean;
+  correct_no_rerank?: number;
+  faithful_no_rerank?: number;
+  cited_no_rerank?: number;
+  refused_no_rerank?: boolean;
+  reason_no_rerank?: string;
+  latency_ms_no_rerank?: number;
 };
 
 export type AnswerRunRefusal = {
@@ -436,6 +444,9 @@ export type AnswerRunRefusal = {
   refusal_correct: number;
   answer: string;
   latency_ms?: number;
+  refused_no_rerank?: boolean;
+  refusal_correct_no_rerank?: number;
+  latency_ms_no_rerank?: number;
 };
 
 export type AnswerRun = {

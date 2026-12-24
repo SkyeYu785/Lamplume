@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { api, apiDownload } from '@shared/api';
+import Markdown from '@shared/Markdown';
 import DocumentPanel from './DocumentPanel';
 import MetricCard from './MetricCard';
 import OverviewPanel from './OverviewPanel';
@@ -101,8 +102,12 @@ function runListMeta(run: RunLike, kind: 'retrieval' | 'answer'): string {
   }
   const sampleCount = run.case_count || run.total_count || 0;
   const parts = [`样本 ${sampleCount} 条`];
-  if (kind === 'retrieval') {
-    parts.push(run.config && (run.config as { rerank?: boolean }).rerank === false ? 'Rerank 关' : 'Rerank 开');
+  if (kind === 'retrieval' || kind === 'answer') {
+    parts.push(
+      run.config && (run.config as { rerank?: boolean }).rerank === false
+        ? 'Rerank 关'
+        : 'Rerank 开',
+    );
   }
   if (typeof metrics.latency_p95 === 'number') {
     parts.push(`P95 ${Math.round(metrics.latency_p95)} ms`);
@@ -774,12 +779,146 @@ function CaseFormModal({
   );
 }
 
-function CaseResult({ item }: { item: EvalResult }) {
+async function copyText(text: string): Promise<void> {
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return;
+    } catch {
+      // fall through to the selection-based fallback (non-secure contexts / denied permission)
+    }
+  }
+  const area = document.createElement('textarea');
+  area.value = text;
+  area.setAttribute('readonly', '');
+  area.style.position = 'fixed';
+  area.style.top = '-1000px';
+  area.style.opacity = '0';
+  document.body.appendChild(area);
+  area.select();
+  area.setSelectionRange(0, text.length);
+  const ok = document.execCommand('copy');
+  document.body.removeChild(area);
+  if (!ok) throw new Error('复制失败');
+}
+
+function CopyButton({
+  text,
+  label = '复制',
+  title,
+  successMessage = '已复制',
+  disabled,
+}: {
+  text: string;
+  label?: string;
+  title?: string;
+  successMessage?: string;
+  disabled?: boolean;
+}) {
+  const toast = useToast();
+  const copy = async () => {
+    try {
+      await copyText(text);
+      toast(successMessage, 'ok');
+    } catch {
+      toast('复制失败，请手动选择文本复制', 'err');
+    }
+  };
+  return (
+    <button
+      type="button"
+      className="link-btn case-copy"
+      title={title ?? label}
+      disabled={disabled}
+      onClick={(event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        void copy();
+      }}
+    >
+      {label}
+    </button>
+  );
+}
+
+function formatRetrievalResult(item: EvalResult): string {
+  const metrics = item.metrics || {};
+  const hit = (metrics.hit ?? 0) >= 1;
+  const lines = [
+    `问题：${item.question}`,
+    `Hit ${hit ? 1 : 0} · Recall ${fmtPct(metrics.recall)} · MRR ${fmtNum(metrics.mrr, 2)} · nDCG ${fmtNum(metrics.ndcg, 2)} · ${Math.round(item.latency_ms)} ms`,
+  ];
+  const hits = item.hits || [];
+  if (hits.length) {
+    lines.push('检索结果：');
+    hits.forEach((hitItem, index) => {
+      const meta = [
+        `#${index + 1}`,
+        hitItem.doc_name,
+        hitItem.page ? `第 ${hitItem.page} 页` : '',
+        `chunk ${hitItem.ordinal}`,
+        `score ${Number(hitItem.score).toFixed(4)}`,
+        hitItem.relevant ? '相关' : '不相关',
+      ]
+        .filter(Boolean)
+        .join(' · ');
+      lines.push(meta);
+      if (hitItem.preview) lines.push(hitItem.preview);
+    });
+  } else {
+    lines.push('检索结果：无');
+  }
+  return lines.join('\n');
+}
+
+function formatAnswerResult(item: AnswerRunResult): string {
+  const correct = Number(item.correct) >= 1;
+  const faithful = Number(item.faithful) >= 1;
+  const cited = Number(item.cited) >= 1;
+  const lines = [
+    `问题：${item.question}`,
+    `判定：${correct ? '正确' : '不正确'} · 忠实 ${faithful ? 1 : 0} · 引用 ${cited ? 1 : 0}${item.refused ? ' · 拒答' : ''} · ${Math.round(item.latency_ms ?? 0)} ms`,
+    ...(typeof item.correct_no_rerank === 'number'
+      ? [
+          `无 Rerank：${Number(item.correct_no_rerank) >= 1 ? '正确' : '不正确'}${item.reason_no_rerank ? `（${item.reason_no_rerank}）` : ''}`,
+        ]
+      : []),
+    `标准答案：${item.expected || '（未提供）'}`,
+    `模型回答：\n${item.answer || '（空）'}`,
+    `引用：${item.citations?.length ? item.citations.map((value) => `[${value}]`).join(' ') : '—'}`,
+    `评审：${item.reason || '—'}`,
+  ];
+  return lines.join('\n');
+}
+
+function formatRefusalResult(item: AnswerRunRefusal): string {
+  const ok = Number(item.refusal_correct) >= 1;
+  const lines = [
+    `问题：${item.question}`,
+    `判定：${ok ? '拒答正确' : '未拒答'} · ${item.refused ? '已拒答' : '误答'} · ${Math.round(item.latency_ms ?? 0)} ms`,
+    `模型回答：\n${item.answer || '（空）'}`,
+  ];
+  return lines.join('\n');
+}
+
+function CaseResult({
+  item,
+  open,
+  onToggle,
+}: {
+  item: EvalResult;
+  open: boolean;
+  onToggle: (open: boolean) => void;
+}) {
   const metrics = item.metrics || {};
   const hit = (metrics.hit ?? 0) >= 1;
   const hits = item.hits || [];
   return (
-    <details className="case-result">
+    <details
+      className="case-result"
+      open={open}
+      onToggle={(event) => onToggle(event.currentTarget.open)}
+    >
       <summary>
         <span className="case-q">{item.question}</span>
         <span className="case-metrics">
@@ -789,6 +928,11 @@ function CaseResult({ item }: { item: EvalResult }) {
           <span className="mini-metric">nDCG {fmtNum(metrics.ndcg, 2)}</span>
           <span className="mini-metric">{Math.round(item.latency_ms)} ms</span>
         </span>
+        <CopyButton
+          text={formatRetrievalResult(item)}
+          title="复制该条检索结果"
+          successMessage="已复制该条检索结果"
+        />
       </summary>
       <div className="case-hits">
         {hits.length ? (
@@ -1002,6 +1146,25 @@ function RunDetail({
   deleting: boolean;
   onEditMeta: () => void;
 }) {
+  const [onlyMiss, setOnlyMiss] = useState(false);
+  const [openCases, setOpenCases] = useState<Set<string>>(() => new Set());
+  const runId = run?.id ?? null;
+
+  useEffect(() => {
+    setOnlyMiss(false);
+    setOpenCases(new Set());
+  }, [runId]);
+
+  const toggleCase = (key: string, open: boolean) => {
+    setOpenCases((current) => {
+      if (open === current.has(key)) return current;
+      const next = new Set(current);
+      if (open) next.add(key);
+      else next.delete(key);
+      return next;
+    });
+  };
+
   if (!run) {
     return (
       <div className="card section">
@@ -1111,6 +1274,12 @@ function RunDetail({
         有 {metrics.stale_chunk_refs} 个参考分块已失效（重新解析文档会更换分块 ID）。请重新解析该文档以重建自动评测集，或重新标注用例。
       </div>
     ) : null;
+  const missCount = results.filter((item) => (item.metrics?.hit ?? 0) < 1).length;
+  const visibleResults = onlyMiss
+    ? results.filter((item) => (item.metrics?.hit ?? 0) < 1)
+    : results;
+  const resultKey = (item: EvalResult, index: number) => item.case_id || `result-${index}`;
+  const visibleKeys = visibleResults.map((item, index) => resultKey(item, index));
 
   return (
     <>
@@ -1207,9 +1376,65 @@ function RunDetail({
           <h3>逐条结果</h3>
           <span className="muted">点击用例展开检索到的分块</span>
         </div>
+        {results.length ? (
+          <div className="result-toolbar">
+            <label className="check-inline">
+              <input
+                type="checkbox"
+                checked={onlyMiss}
+                onChange={(event) => setOnlyMiss(event.target.checked)}
+              />
+              <span>只看未命中（{missCount}）</span>
+            </label>
+            <span className="faint result-count">
+              {visibleResults.length === results.length
+                ? `${results.length} 条`
+                : `${visibleResults.length} / ${results.length} 条`}
+            </span>
+            <span className="result-toolbar-actions">
+              <button
+                type="button"
+                className="link-btn"
+                disabled={!visibleResults.length}
+                onClick={() => setOpenCases(new Set(visibleKeys))}
+              >
+                展开全部
+              </button>
+              <button
+                type="button"
+                className="link-btn"
+                disabled={!openCases.size}
+                onClick={() => setOpenCases(new Set())}
+              >
+                折叠全部
+              </button>
+              <CopyButton
+                text={visibleResults.map(formatRetrievalResult).join('\n\n')}
+                label="复制全部"
+                title="复制当前筛选下的全部检索结果"
+                successMessage="已复制全部检索结果"
+                disabled={!visibleResults.length}
+              />
+            </span>
+          </div>
+        ) : null}
         <div className="search-body" style={{ marginTop: 0, gap: 8 }}>
           {results.length ? (
-            results.map((item) => <CaseResult key={item.case_id} item={item} />)
+            visibleResults.length ? (
+              visibleResults.map((item, index) => {
+                const key = resultKey(item, index);
+                return (
+                  <CaseResult
+                    key={key}
+                    item={item}
+                    open={openCases.has(key)}
+                    onToggle={(open) => toggleCase(key, open)}
+                  />
+                );
+              })
+            ) : (
+              <p className="faint">当前筛选没有匹配的结果</p>
+            )
           ) : (
             <p className="faint">没有结果</p>
           )}
@@ -1240,6 +1465,25 @@ function AnswerRunDetail({
   deleting: boolean;
   onEditMeta: () => void;
 }) {
+  const [onlyIssues, setOnlyIssues] = useState(false);
+  const [openCases, setOpenCases] = useState<Set<string>>(() => new Set());
+  const runId = run?.id ?? null;
+
+  useEffect(() => {
+    setOnlyIssues(false);
+    setOpenCases(new Set());
+  }, [runId]);
+
+  const toggleCase = (key: string, open: boolean) => {
+    setOpenCases((current) => {
+      if (open === current.has(key)) return current;
+      const next = new Set(current);
+      if (open) next.add(key);
+      else next.delete(key);
+      return next;
+    });
+  };
+
   if (!run) {
     return (
       <div className="card section">
@@ -1335,9 +1579,35 @@ function AnswerRunDetail({
   const noAnswerCount = Number(metrics.no_answer_cases ?? 0);
   const results = (run.results || []) as AnswerRunResult[];
   const refusals = (run.refusals || []) as AnswerRunRefusal[];
+  const rerankOn = run.config?.rerank !== false;
   const scope = `${run.config?.mode ?? 'hybrid'} · Top ${run.config?.top_k ?? 5} · ${
-    metrics.cases ?? 0
-  } 条用例${run.config?.limit ? `（前 ${run.config.limit} 条）` : ''}`;
+    rerankOn ? 'Rerank 开' : 'Rerank 关'
+  } · ${metrics.cases ?? 0} 条用例${run.config?.limit ? `（前 ${run.config.limit} 条）` : ''}`;
+  const answerItems = results.map((item, index) => ({
+    item,
+    key: item.case_id || `answer-${index}`,
+  }));
+  const refusalItems = refusals.map((item, index) => ({
+    item,
+    key: item.case_id || `refusal-${index}`,
+  }));
+  const answerHasIssue = (item: AnswerRunResult) =>
+    Number(item.correct) < 1 ||
+    Number(item.faithful) < 1 ||
+    Number(item.cited) < 1 ||
+    !!item.refused;
+  const refusalHasIssue = (item: AnswerRunRefusal) => Number(item.refusal_correct) < 1;
+  const issueCount =
+    results.filter(answerHasIssue).length + refusals.filter(refusalHasIssue).length;
+  const visibleAnswerItems = onlyIssues
+    ? answerItems.filter(({ item }) => answerHasIssue(item))
+    : answerItems;
+  const visibleRefusalItems = onlyIssues
+    ? refusalItems.filter(({ item }) => refusalHasIssue(item))
+    : refusalItems;
+  const visibleKeys = [...visibleAnswerItems, ...visibleRefusalItems].map(({ key }) => key);
+  const totalResultCount = results.length + refusals.length;
+  const visibleResultCount = visibleAnswerItems.length + visibleRefusalItems.length;
 
   return (
     <>
@@ -1400,6 +1670,17 @@ function AnswerRunDetail({
             value={`${Math.round(metrics.latency_p95 ?? 0)} ms`}
             sub={`P50 ${Math.round(metrics.latency_p50 ?? 0)} ms`}
           />
+          {typeof metrics.rerank_lift === 'number' ? (
+            <MetricCard
+              label="Rerank 增益"
+              value={`${metrics.rerank_lift >= 0 ? '+' : ''}${(metrics.rerank_lift * 100).toFixed(1)}pp`}
+              sub={
+                typeof metrics.answer_correctness_no_rerank === 'number'
+                  ? `答案正确率相对无 rerank（无 rerank ${fmtPct(metrics.answer_correctness_no_rerank)}）`
+                  : '答案正确率相对无 rerank'
+              }
+            />
+          ) : null}
         </div>
         {answerableCount > 0 && Number(metrics.faithfulness) < 1 ? (
           <div className="notice">部分回答存在未被资料支持的事实或引用问题，建议检查逐条结果。</div>
@@ -1411,61 +1692,124 @@ function AnswerRunDetail({
           <h3>逐条答案结果</h3>
           <span className="muted">点击用例展开标准答案、模型回答与评审理由</span>
         </div>
+        {totalResultCount ? (
+          <div className="result-toolbar">
+            <label className="check-inline">
+              <input
+                type="checkbox"
+                checked={onlyIssues}
+                onChange={(event) => setOnlyIssues(event.target.checked)}
+              />
+              <span>只看错误/拒答（{issueCount}）</span>
+            </label>
+            <span className="faint result-count">
+              {visibleResultCount === totalResultCount
+                ? `${totalResultCount} 条`
+                : `${visibleResultCount} / ${totalResultCount} 条`}
+            </span>
+            <span className="result-toolbar-actions">
+              <button
+                type="button"
+                className="link-btn"
+                disabled={!visibleKeys.length}
+                onClick={() => setOpenCases(new Set(visibleKeys))}
+              >
+                展开全部
+              </button>
+              <button
+                type="button"
+                className="link-btn"
+                disabled={!openCases.size}
+                onClick={() => setOpenCases(new Set())}
+              >
+                折叠全部
+              </button>
+              <CopyButton
+                text={[
+                  ...visibleAnswerItems.map(({ item }) => formatAnswerResult(item)),
+                  ...visibleRefusalItems.map(({ item }) => formatRefusalResult(item)),
+                ].join('\n\n')}
+                label="复制全部"
+                title="复制当前筛选下的全部答案结果"
+                successMessage="已复制全部答案结果"
+                disabled={!visibleResultCount}
+              />
+            </span>
+          </div>
+        ) : null}
         <div className="search-body" style={{ marginTop: 0, gap: 8 }}>
-          {results.length ? (
-            results.map((item, index) => {
-              const correct = Number(item.correct) >= 1;
-              const faithful = Number(item.faithful) >= 1;
-              const cited = Number(item.cited) >= 1;
-              return (
-                <details className="case-result" key={`${item.question}-${index}`}>
-                  <summary>
-                    <span className="case-q">{item.question}</span>
-                    <span className="case-metrics">
-                      <span className={`mini-metric ${correct ? 'good' : 'bad'}`}>
-                        {correct ? '正确' : '不正确'}
-                      </span>
-                      <span className={`mini-metric ${faithful ? 'good' : 'bad'}`}>
-                        忠实 {faithful ? '1' : '0'}
-                      </span>
-                      <span className={`mini-metric ${cited ? 'good' : 'bad'}`}>
-                        引用 {cited ? '1' : '0'}
-                      </span>
-                      {item.refused ? <span className="mini-metric bad">拒答</span> : null}
-                      <span className="mini-metric">{Math.round(item.latency_ms ?? 0)} ms</span>
+          {visibleAnswerItems.map(({ item, key }) => {
+            const correct = Number(item.correct) >= 1;
+            const faithful = Number(item.faithful) >= 1;
+            const cited = Number(item.cited) >= 1;
+            return (
+              <details
+                className="case-result"
+                key={key}
+                open={openCases.has(key)}
+                onToggle={(event) => toggleCase(key, event.currentTarget.open)}
+              >
+                <summary>
+                  <span className="case-q">{item.question}</span>
+                  <span className="case-metrics">
+                    <span className={`mini-metric ${correct ? 'good' : 'bad'}`}>
+                      {correct ? '正确' : '不正确'}
                     </span>
-                  </summary>
-                  <div className="case-hits">
-                    <div className="case-hit">
-                      <div className="meta">
-                        <span>标准答案</span>
-                      </div>
-                      <div>{item.expected || '（未提供）'}</div>
+                    <span className={`mini-metric ${faithful ? 'good' : 'bad'}`}>
+                      忠实 {faithful ? '1' : '0'}
+                    </span>
+                    <span className={`mini-metric ${cited ? 'good' : 'bad'}`}>
+                      引用 {cited ? '1' : '0'}
+                    </span>
+                    {typeof item.correct_no_rerank === 'number' ? (
+                      <span
+                        className={`mini-metric ${Number(item.correct_no_rerank) >= 1 ? 'good' : 'bad'}`}
+                      >
+                        无Rerank {Number(item.correct_no_rerank) >= 1 ? '正确' : '不正确'}
+                      </span>
+                    ) : null}
+                    {item.refused ? <span className="mini-metric bad">拒答</span> : null}
+                    <span className="mini-metric">{Math.round(item.latency_ms ?? 0)} ms</span>
+                  </span>
+                  <CopyButton
+                    text={formatAnswerResult(item)}
+                    title="复制该条答案结果"
+                    successMessage="已复制该条答案结果"
+                  />
+                </summary>
+                <div className="case-hits">
+                  <div className="case-hit">
+                    <div className="meta">
+                      <span>标准答案</span>
                     </div>
-                    <div className={`case-hit ${correct ? 'relevant' : ''}`}>
-                      <div className="meta">
-                        <span>模型回答</span>
-                        <span>
-                          引用{' '}
-                          {item.citations?.length
-                            ? item.citations.map((value) => `[${value}]`).join(' ')
-                            : '—'}
-                        </span>
-                        <span>评审：{item.reason || '—'}</span>
-                      </div>
-                      <div>{item.answer}</div>
-                    </div>
+                    <div>{item.expected || '（未提供）'}</div>
                   </div>
-                </details>
-              );
-            })
-          ) : (
-            <p className="faint">没有可答案用例</p>
-          )}
-          {refusals.map((item, index) => {
+                  <div className={`case-hit ${correct ? 'relevant' : ''}`}>
+                    <div className="meta">
+                      <span>模型回答</span>
+                      <span>
+                        引用{' '}
+                        {item.citations?.length
+                          ? item.citations.map((value) => `[${value}]`).join(' ')
+                          : '—'}
+                      </span>
+                      <span>评审：{item.reason || '—'}</span>
+                    </div>
+                    <Markdown text={item.answer || '（空）'} />
+                  </div>
+                </div>
+              </details>
+            );
+          })}
+          {visibleRefusalItems.map(({ item, key }) => {
             const ok = Number(item.refusal_correct) >= 1;
             return (
-              <details className="case-result" key={`refusal-${index}`}>
+              <details
+                className="case-result"
+                key={key}
+                open={openCases.has(key)}
+                onToggle={(event) => toggleCase(key, event.currentTarget.open)}
+              >
                 <summary>
                   <span className="case-q">{item.question}</span>
                   <span className="case-metrics">
@@ -1477,18 +1821,28 @@ function AnswerRunDetail({
                     </span>
                     <span className="mini-metric">{Math.round(item.latency_ms ?? 0)} ms</span>
                   </span>
+                  <CopyButton
+                    text={formatRefusalResult(item)}
+                    title="复制该条拒答结果"
+                    successMessage="已复制该条拒答结果"
+                  />
                 </summary>
                 <div className="case-hits">
                   <div className={`case-hit ${ok ? 'relevant' : ''}`}>
                     <div className="meta">
                       <span>无答案用例</span>
                     </div>
-                    <div>{item.answer}</div>
+                    <Markdown text={item.answer || '（空）'} />
                   </div>
                 </div>
               </details>
             );
           })}
+          {!totalResultCount ? (
+            <p className="faint">没有可答案用例</p>
+          ) : !visibleResultCount ? (
+            <p className="faint">当前筛选没有匹配的结果</p>
+          ) : null}
         </div>
       </div>
     </>
@@ -1528,6 +1882,8 @@ export default function EvalPage({ config, health }: { config: Config; health: H
   const [startingRun, setStartingRun] = useState(false);
   const [answerTopK, setAnswerTopK] = useState('5');
   const [answerMode, setAnswerMode] = useState<RetrievalMode>('hybrid');
+  const [answerRerank, setAnswerRerank] = useState(true);
+  const [answerCompareRerank, setAnswerCompareRerank] = useState(false);
   const [answerLimit, setAnswerLimit] = useState('');
   const [startingAnswerRun, setStartingAnswerRun] = useState(false);
   const hashRef = useRef<HashState>(readHash());
@@ -1964,6 +2320,8 @@ export default function EvalPage({ config, health }: { config: Config; health: H
           limit: parsedLimit,
           top_k: Number(answerTopK),
           mode: answerMode,
+          rerank: answerRerank,
+          compare_rerank: answerCompareRerank,
         },
       });
       setAnswerRuns((current) => [run, ...current.filter((item) => item.id !== run.id)]);
@@ -1997,7 +2355,7 @@ export default function EvalPage({ config, health }: { config: Config; health: H
     return {
       id: run.id,
       title: `${fmtTime(run.created_at)} · ${run.config?.mode ?? 'hybrid'} · Top ${run.config?.top_k ?? 5}`,
-      meta: `${runListMeta(run, 'answer')}${run.config?.limit ? ` · 前 ${run.config.limit} 条` : ''}`,
+      meta: `${runListMeta(run, 'answer')}${run.config?.limit ? ` · 前 ${run.config.limit} 条` : ''}${run.config?.compare_rerank ? ' · 对比 Rerank' : ''}`,
       score:
         typeof metrics.answer_correctness === 'number' && answerable > 0
           ? `正确率 ${fmtPct(metrics.answer_correctness)}`
@@ -2705,6 +3063,13 @@ export default function EvalPage({ config, health }: { config: Config; health: H
                           onTopK={setAnswerTopK}
                           mode={answerMode}
                           onMode={setAnswerMode}
+                          rerank={answerRerank}
+                          onRerank={setAnswerRerank}
+                          compareRerank={answerCompareRerank}
+                          onCompareRerank={setAnswerCompareRerank}
+                          rerankHint="本次答案评测是否使用 rerank"
+                          compareRerankHint="额外用不启用 rerank 的方式回答同一批用例，对比答案正确率差异"
+                          compareRerankSub="额外计算答案正确率增益"
                         />
                         <div className="run-actions">
                           {!config.answer ? (

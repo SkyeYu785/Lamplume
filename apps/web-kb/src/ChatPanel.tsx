@@ -10,7 +10,7 @@ import type {
   SendMessageResponse,
 } from '@shared/types';
 import { EmptyState, Modal, fmtTime, useConfirm, useToast } from '@shared/ui';
-import Markdown from './Markdown';
+import Markdown from '@shared/Markdown';
 
 type ChatFinalEvent = SendMessageResponse & { type: 'final'; result: unknown };
 type ChatStreamEvent =

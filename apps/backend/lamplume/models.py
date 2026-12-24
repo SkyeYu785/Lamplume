@@ -371,6 +371,8 @@ class AnswerRunCreate(BaseModel):
     limit: int | None = Field(default=None, ge=1, le=200)
     top_k: int = Field(default=5, ge=1, le=20)
     mode: RetrievalMode = "hybrid"
+    rerank: bool = True
+    compare_rerank: bool = False
 
 
 class AnswerRunOut(BaseModel):
