@@ -24,6 +24,17 @@ type AppConfig = {
   data_dir: string;
 };
 
+type RunningConfigSummary = {
+  embedding_base_url: string;
+  embedding_model: string;
+  rerank_enabled: boolean;
+  rerank_base_url: string;
+  rerank_path: string;
+  rerank_model: string;
+  llm_base_url: string;
+  llm_model: string;
+};
+
 type ServiceSnapshot = {
   state: 'stopped' | 'starting' | 'ready' | 'not_ready' | 'failed' | string;
   port: number;
@@ -32,14 +43,124 @@ type ServiceSnapshot = {
   lan_base: string;
   detail: string;
   data_dir: string;
+  running_config: RunningConfigSummary | null;
   logs: string[];
 };
 
 type Page = 'launch' | 'config' | 'logs';
 type LogLevelFilter = 'all' | 'error';
 type ProviderKind = 'embedding' | 'rerank' | 'llm';
-type TestResult = { ok: boolean; detail: string; checked_at: number };
+type TestMeta = {
+  ok?: boolean;
+  model?: string;
+  provider?: string;
+  dim?: number;
+  latency_ms?: number;
+  usable?: boolean;
+  warning?: string | null;
+  reply?: string;
+  [key: string]: unknown;
+};
+type TestResult = { ok: boolean; detail: string; checked_at: number; meta?: TestMeta | null };
+type TestOutcome = { ok: boolean; detail: string; meta?: TestMeta };
 type ProviderReadiness = 'off' | 'unconfigured' | 'unverified' | 'verified' | 'failed';
+type ProviderHealthEntry = { ok: boolean; detail: string; meta?: TestMeta | null };
+type RuntimeProviderHealth = {
+  embedding: ProviderHealthEntry;
+  rerank: ProviderHealthEntry | null;
+  llm: ProviderHealthEntry | null;
+};
+type RuntimeHealthState = {
+  loading: boolean;
+  checkedAt: number | null;
+  data: RuntimeProviderHealth | null;
+  error: string;
+};
+type PendingRestartInfo = {
+  embedding: boolean;
+  rerank: boolean;
+  llm: boolean;
+  dataDir: boolean;
+  lan: boolean;
+};
+type StartServiceFailure = { kind?: string; message?: string; detail?: string };
+type EmbeddingFailure = {
+  detail: string;
+  context: 'start' | 'restart';
+  stillRunning: boolean;
+  notice: string;
+};
+type StartPhase = 'idle' | 'checking' | 'starting';
+
+const EMPTY_PENDING_RESTART: PendingRestartInfo = {
+  embedding: false,
+  rerank: false,
+  llm: false,
+  dataDir: false,
+  lan: false,
+};
+
+const KIND_LABEL: Record<ProviderKind, string> = {
+  embedding: 'Embedding',
+  rerank: 'Rerank',
+  llm: 'LLM',
+};
+
+function isEmbeddingUnavailable(exc: unknown): exc is StartServiceFailure & { detail: string } {
+  return (
+    typeof exc === 'object' &&
+    exc !== null &&
+    (exc as StartServiceFailure).kind === 'embedding_unavailable'
+  );
+}
+
+function isCancelledFailure(exc: unknown) {
+  return (
+    typeof exc === 'object' &&
+    exc !== null &&
+    (exc as StartServiceFailure).kind === 'cancelled'
+  );
+}
+
+function serviceErrorMessage(exc: unknown) {
+  if (typeof exc === 'object' && exc !== null) {
+    const message = (exc as StartServiceFailure).message;
+    if (typeof message === 'string' && message) return message;
+  }
+  return String(exc);
+}
+
+function metaSummary(meta: TestMeta | null | undefined, kind: ProviderKind) {
+  if (!meta) return '';
+  const parts: string[] = [];
+  if (typeof meta.model === 'string' && meta.model.trim()) parts.push(meta.model.trim());
+  if (kind === 'embedding' && typeof meta.dim === 'number' && meta.dim > 0) {
+    parts.push(`${meta.dim} 维`);
+  }
+  if (typeof meta.latency_ms === 'number' && Number.isFinite(meta.latency_ms)) {
+    parts.push(`${Math.round(meta.latency_ms)} ms`);
+  }
+  return parts.join(' · ');
+}
+
+function embeddingFixTips(detail: string) {
+  const text = detail || '';
+  if (/HTTP (401|403)|unauthor|invalid[^。]{0,20}(api.?key|key)|api.?key[^。]{0,20}(invalid|incorrect|missing|required)|令牌|鉴权/i.test(text)) {
+    return ['检查 API Key 是否正确且未过期，或确认该模型服务是否需要 API Key。'];
+  }
+  if (/HTTP (404|400|422)|not found|no such model|does not exist|model[^。]{0,20}(not|missing)|模型[^。]{0,12}(不存在|未找到|不支持)/i.test(text)) {
+    return [
+      '确认 Base URL 路径正确（OpenAI 兼容接口通常以 /v1 结尾），并检查模型名是否已在模型服务中加载。',
+    ];
+  }
+  if (/timed? out|timeout|超时|connection refused|refused|failed to connect|error sending request|dns|10061|unreachable|network is unreachable/i.test(text)) {
+    return ['确认模型服务已启动并监听该地址；检查 Base URL、端口与防火墙设置，或稍后重试。'];
+  }
+  if (/data\[0\]\.embedding|返回格式|invalid response|unexpected/i.test(text)) {
+    return ['该地址可能不是 OpenAI 兼容的 /embeddings 接口，请检查 Base URL 是否需要包含 /v1。'];
+  }
+  return ['检查 Base URL、模型名与 API Key，修正后点击“重新检测”或前往配置页测试连接。'];
+}
 
 const STATE_LABEL: Record<string, string> = {
   stopped: '已停止',
@@ -48,6 +169,8 @@ const STATE_LABEL: Record<string, string> = {
   not_ready: '未就绪',
   failed: '异常',
 };
+
+const START_STEPS = ['校验配置', '检测 Embedding', '启动服务', '等待就绪'];
 
 const isWindows = /Windows/i.test(navigator.userAgent);
 
@@ -114,22 +237,6 @@ function highlightLogLine(line: string, query: string) {
   return parts;
 }
 
-function lastFailureLog(lines: string[]) {
-  const entries = lines.map((line) => line.trim()).filter(Boolean);
-  if (!entries.length) return '';
-  // Python tracebacks/details are emitted on stderr as "[err]" lines.
-  for (let index = entries.length - 1; index >= 0; index -= 1) {
-    if (/^\[err\]/i.test(entries[index])) return entries[index];
-  }
-  for (let index = entries.length - 1; index >= 0; index -= 1) {
-    if (/^\[error\]/i.test(entries[index])) return entries[index];
-  }
-  for (let index = entries.length - 1; index >= 0; index -= 1) {
-    if (/error|exception|traceback|failed|失败|错误/i.test(entries[index])) return entries[index];
-  }
-  return entries[entries.length - 1];
-}
-
 function maskApiKeyParts(key: string) {
   if (key.length < 8) return { prefix: '', suffix: '' };
   const prefix = /^([a-z]+_)/i.exec(key)?.[1] ?? '';
@@ -186,23 +293,23 @@ const READINESS_LABEL: Record<ProviderKind, Record<ProviderReadiness, string>> =
   embedding: {
     off: '',
     unconfigured: '未配置',
-    unverified: '未验证',
-    verified: '已验证',
-    failed: '验证失败',
+    unverified: '未测试',
+    verified: '上次测试成功',
+    failed: '检测失败',
   },
   rerank: {
     off: '未启用',
     unconfigured: '未配置',
-    unverified: '未验证',
-    verified: '已验证',
-    failed: '验证失败',
+    unverified: '未测试',
+    verified: '上次测试成功',
+    failed: '检测失败',
   },
   llm: {
     off: '未配置',
     unconfigured: '配置不完整',
-    unverified: '未验证',
-    verified: '已验证',
-    failed: '验证失败',
+    unverified: '未测试',
+    verified: '上次测试成功',
+    failed: '检测失败',
   },
 };
 
@@ -253,7 +360,9 @@ function providerReadiness(
 function verificationTitle(result?: TestResult) {
   if (!result) return undefined;
   const time = new Date(result.checked_at).toLocaleString();
-  return result.ok ? `上次验证成功：${time}` : `验证失败（${time}）：${result.detail || '未返回错误详情'}`;
+  return result.ok
+    ? `上次连接测试成功：${time}（启动服务时会重新检测）`
+    : `上次连接测试失败（${time}）：${result.detail || '未返回错误详情'}`;
 }
 
 function chipTitle(
@@ -373,16 +482,23 @@ function Field({
   );
 }
 
-function TestIndicator({ result }: { result?: TestResult }) {
+function TestIndicator({ kind, result }: { kind: ProviderKind; result?: TestResult }) {
   if (!result) return null;
+  // 三个 provider 成功时统一只展示测试时间；模型/维度/延迟保留在悬停提示与运行态中。
+  const time =
+    result.ok && result.checked_at ? new Date(result.checked_at).toLocaleTimeString() : '';
+  const detail = result.ok ? metaSummary(result.meta, kind) : '';
+  const title =
+    result.ok && detail ? `${verificationTitle(result)}；${detail}` : verificationTitle(result);
   return (
     <span
       className={`test-indicator ${result.ok ? 'ok' : 'error'}`}
-      title={verificationTitle(result)}
+      title={title}
       role="status"
     >
       <span className="dot" aria-hidden="true" />
-      {result.ok ? '连接成功' : '连接失败'}
+      <span>{result.ok ? '上次测试成功' : '连接失败'}</span>
+      {time && <span className="test-meta">{time}</span>}
     </span>
   );
 }
@@ -394,17 +510,18 @@ function TestButton({
   onTest,
 }: {
   kind: ProviderKind;
-  testing: ProviderKind | '';
+  testing: Partial<Record<ProviderKind, boolean>>;
   disabled: boolean;
   onTest: (kind: ProviderKind) => void;
 }) {
-  const busy = testing === kind;
+  const busy = Boolean(testing[kind]);
+  const anyBusy = Object.values(testing).some(Boolean);
   const label = busy ? '测试中…' : '测试连接';
   return (
     <button
       type="button"
       className="test-btn"
-      disabled={disabled || testing !== ''}
+      disabled={disabled || anyBusy}
       onClick={() => onTest(kind)}
     >
       {busy ? (
@@ -420,9 +537,13 @@ function TestButton({
 function TestFailure({ result, onCopy }: { result?: TestResult; onCopy: (detail: string) => void }) {
   if (!result || result.ok) return null;
   const detail = result.detail || '连接失败，未返回错误详情。';
+  const tips = embeddingFixTips(result.detail);
   return (
     <div className="test-failure" role="alert">
-      <span className="test-failure-text">{detail}</span>
+      <div className="test-failure-main">
+        <span className="test-failure-text">{detail}</span>
+        {tips.length > 0 && <span className="test-failure-tip">{tips[0]}</span>}
+      </div>
       {result.detail && (
         <button type="button" className="ghost small" onClick={() => onCopy(result.detail)}>
           复制
@@ -561,12 +682,20 @@ function App() {
   const [configError, setConfigError] = useState('');
   const [resettingConfig, setResettingConfig] = useState(false);
   const [configBackup, setConfigBackup] = useState<{ path: string; content: string } | null>(null);
-  const [testing, setTesting] = useState<ProviderKind | ''>('');
+  const [testing, setTesting] = useState<Partial<Record<ProviderKind, boolean>>>({});
   const [verifications, setVerifications] = useState<Partial<Record<ProviderKind, TestResult>>>({});
-  const [startAnywayPrompt, setStartAnywayPrompt] = useState(false);
+  const [embeddingFailure, setEmbeddingFailure] = useState<EmbeddingFailure | null>(null);
+  const [retestingEmbedding, setRetestingEmbedding] = useState(false);
+  const [startPhase, setStartPhase] = useState<StartPhase>('idle');
+  const [pendingRestart, setPendingRestart] = useState<PendingRestartInfo>(EMPTY_PENDING_RESTART);
+  const [runtimeHealth, setRuntimeHealth] = useState<RuntimeHealthState>({
+    loading: false,
+    checkedAt: null,
+    data: null,
+    error: '',
+  });
   const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
   const [dirty, setDirty] = useState(false);
-  const [providerRestartNeeded, setProviderRestartNeeded] = useState(false);
   const [followLogs, setFollowLogs] = useState(true);
   const [wrapLogs, setWrapLogs] = useState(false);
   const [closePrompt, setClosePrompt] = useState(false);
@@ -583,6 +712,9 @@ function App() {
   const dirtyRef = useRef(false);
   const saveInFlightRef = useRef<Promise<void> | null>(null);
   const serviceActiveRef = useRef(false);
+  const activeStartOpRef = useRef<string | null>(null);
+  const startOpSeqRef = useRef(0);
+  const runtimeSeqRef = useRef(0);
   const followRef = useRef(true);
   const isMac = /Mac/i.test(navigator.userAgent);
   const toast = useToast();
@@ -609,7 +741,6 @@ function App() {
         await invoke('save_config', { config: snapshot });
         if (saveRevRef.current === revision) {
           setSaveState('saved');
-          if (serviceActiveRef.current) setProviderRestartNeeded(true);
         }
       } catch (exc) {
         if (saveRevRef.current === revision) {
@@ -746,6 +877,64 @@ function App() {
     return () => window.clearTimeout(timer);
   }, [status?.state]);
 
+  // Compare saved settings with the configuration the running child actually uses.
+  useEffect(() => {
+    const active =
+      status?.state === 'starting' || status?.state === 'ready' || status?.state === 'not_ready';
+    if (!active || !config) {
+      setPendingRestart(EMPTY_PENDING_RESTART);
+      return;
+    }
+    let stale = false;
+    const timer = window.setTimeout(() => {
+      invoke<PendingRestartInfo>('pending_restart', { config })
+        .then((next) => {
+          if (!stale) setPendingRestart(next);
+        })
+        .catch(() => {});
+    }, 120);
+    return () => {
+      stale = true;
+      window.clearTimeout(timer);
+    };
+  }, [config, status?.state]);
+
+  const requestRuntimeHealth = async () => {
+    const seq = ++runtimeSeqRef.current;
+    setRuntimeHealth((current) => ({ ...current, loading: true, error: '' }));
+    try {
+      const data = await invoke<RuntimeProviderHealth>('check_runtime_providers');
+      if (seq !== runtimeSeqRef.current) return;
+      setRuntimeHealth({ loading: false, checkedAt: Date.now(), data, error: '' });
+    } catch (exc) {
+      if (seq !== runtimeSeqRef.current) return;
+      setRuntimeHealth((current) => ({
+        ...current,
+        loading: false,
+        error: String(exc),
+      }));
+    }
+  };
+
+  // Live provider health while the service is running: once on entering the
+  // running state, then periodically.  Cleared as soon as the service leaves it.
+  useEffect(() => {
+    const running = status?.state === 'ready' || status?.state === 'not_ready';
+    if (!running) {
+      runtimeSeqRef.current += 1;
+      setRuntimeHealth({ loading: false, checkedAt: null, data: null, error: '' });
+      return;
+    }
+    void requestRuntimeHealth();
+    const timer = window.setInterval(() => {
+      void requestRuntimeHealth();
+    }, 45_000);
+    return () => {
+      runtimeSeqRef.current += 1;
+      window.clearInterval(timer);
+    };
+  }, [status?.state]);
+
   useEffect(() => {
     let unlisten: (() => void) | undefined;
     let disposed = false;
@@ -859,6 +1048,69 @@ function App() {
     }
   };
 
+  const invokeProviderTest = async (
+    testedConfig: AppConfig,
+    kind: ProviderKind,
+  ): Promise<TestOutcome> => {
+    try {
+      const response = await invoke<TestMeta & { warning?: string | null }>('test_provider', {
+        config: testedConfig,
+        kind,
+      });
+      if (response?.ok === false) {
+        return {
+          ok: false,
+          detail: response.warning || '服务自检未通过',
+          meta: response,
+        };
+      }
+      return { ok: true, detail: '', meta: response };
+    } catch (exc) {
+      return { ok: false, detail: String(exc) };
+    }
+  };
+
+  const persistVerification = async (
+    testedConfig: AppConfig,
+    kind: ProviderKind,
+    outcome: TestOutcome,
+  ) => {
+    const signature = providerSignature(testedConfig, kind);
+    const latest = configRef.current;
+    if (!latest || providerSignature(latest, kind) !== signature) return;
+    setVerifications((current) => ({
+      ...current,
+      [kind]: { ...outcome, checked_at: Date.now() },
+    }));
+    try {
+      const record = await invoke<TestResult>('save_verification', {
+        config: testedConfig,
+        kind,
+        ok: outcome.ok,
+        detail: outcome.detail,
+        meta: outcome.meta ?? null,
+      });
+      const after = configRef.current;
+      if (after && providerSignature(after, kind) === signature) {
+        setVerifications((current) => ({ ...current, [kind]: record }));
+      }
+    } catch (exc) {
+      showError(`保存验证结果失败：${String(exc)}`);
+    }
+  };
+
+  const syncVerifications = async (testedConfig: AppConfig) => {
+    if (configRef.current !== testedConfig) return;
+    try {
+      const loaded = await invoke<Partial<Record<ProviderKind, TestResult>>>('load_verifications', {
+        config: testedConfig,
+      });
+      if (configRef.current === testedConfig) setVerifications(loaded);
+    } catch {
+      // Verification cache is derived state; failure to reload is non-fatal.
+    }
+  };
+
   const start = async (force = false) => {
     if (!config || startingRef.current) return;
     const errors = validateConfig(config);
@@ -876,25 +1128,75 @@ function App() {
       showError(firstError);
       return;
     }
-    if (!force && providerReadiness(config, verifications, 'embedding') === 'failed') {
-      setStartAnywayPrompt(true);
-      return;
-    }
+    const testedConfig = config;
+    const opId = `${Date.now()}-${++startOpSeqRef.current}`;
+    activeStartOpRef.current = opId;
     startingRef.current = true;
+    setStartPhase('checking');
     try {
-      const snapshot = await invoke<ServiceSnapshot>('start_service', { config });
+      // start_service performs a live embedding probe on every launch (off the
+      // UI thread).  Only an explicit "start anyway" from the failure dialog
+      // requests skipping it.
+      const snapshot = await invoke<ServiceSnapshot>('start_service', {
+        config: testedConfig,
+        skipEmbeddingCheck: force,
+        operationId: opId,
+      });
+      if (activeStartOpRef.current !== opId) {
+        // Cancelled while the request was in flight.  If no newer start took
+        // over, make sure a service that still got spawned is stopped again.
+        if (activeStartOpRef.current === null) {
+          try {
+            setStatus(await invoke<ServiceSnapshot>('stop_service'));
+          } catch {
+            // Ignore cleanup failure after cancellation.
+          }
+        }
+        return;
+      }
       setStatus(snapshot);
-      setProviderRestartNeeded(false);
+      void syncVerifications(testedConfig);
       try {
         setApiKey(await invoke<string>('get_api_key'));
       } catch {
         // Key display will refresh on next app launch.
       }
     } catch (exc) {
-      showError(String(exc));
+      if (activeStartOpRef.current !== opId || isCancelledFailure(exc)) {
+        return;
+      }
+      if (isEmbeddingUnavailable(exc)) {
+        const detail = exc.detail || exc.message || 'Embedding 服务不可用';
+        setVerifications((current) => ({
+          ...current,
+          embedding: { ok: false, detail, checked_at: Date.now() },
+        }));
+        setEmbeddingFailure({
+          detail,
+          context: 'start',
+          stillRunning: false,
+          notice: '',
+        });
+        return;
+      }
+      showError(serviceErrorMessage(exc));
     } finally {
-      startingRef.current = false;
+      if (activeStartOpRef.current === opId) {
+        activeStartOpRef.current = null;
+        startingRef.current = false;
+        setStartPhase('idle');
+      }
     }
+  };
+
+  const cancelStart = () => {
+    const opId = activeStartOpRef.current;
+    if (!opId) return;
+    activeStartOpRef.current = null;
+    startingRef.current = false;
+    setStartPhase('idle');
+    void invoke('cancel_start', { operationId: opId }).catch(() => {});
+    showNotice('已取消启动');
   };
 
   const stop = async () => {
@@ -903,7 +1205,6 @@ function App() {
     try {
       setStatus(await invoke<ServiceSnapshot>('stop_service'));
       setStopPrompt(false);
-      setProviderRestartNeeded(false);
       showNotice('服务已停止。');
     } catch (exc) {
       showError(String(exc));
@@ -915,44 +1216,41 @@ function App() {
   const test = async (kind: ProviderKind) => {
     if (!config) return;
     const testedConfig = config;
-    const signature = providerSignature(testedConfig, kind);
-    setTesting(kind);
-    let ok = false;
-    let detail = '';
+    setTesting((current) => ({ ...current, [kind]: true }));
     try {
-      const response = await invoke<{ ok?: boolean; warning?: string | null }>('test_provider', {
-        config: testedConfig,
-        kind,
-      });
-      if (response?.ok === false) {
-        detail = response.warning || '服务自检未通过';
-      } else {
-        ok = true;
-      }
-    } catch (exc) {
-      detail = String(exc);
+      const outcome = await invokeProviderTest(testedConfig, kind);
+      await persistVerification(testedConfig, kind, outcome);
+    } finally {
+      setTesting((current) => ({ ...current, [kind]: false }));
     }
+  };
+
+  const retestFromDialog = async () => {
+    if (!config || !embeddingFailure || retestingEmbedding) return;
+    const failure = embeddingFailure;
+    const testedConfig = config;
+    const signature = providerSignature(testedConfig, 'embedding');
+    setRetestingEmbedding(true);
+    const outcome = await invokeProviderTest(testedConfig, 'embedding');
+    await persistVerification(testedConfig, 'embedding', outcome);
+    setRetestingEmbedding(false);
     const latest = configRef.current;
-    if (!latest || providerSignature(latest, kind) !== signature) {
-      setTesting('');
+    if (!latest || providerSignature(latest, 'embedding') !== signature) {
+      setEmbeddingFailure(null);
       return;
     }
-    setVerifications((current) => ({ ...current, [kind]: { ok, detail, checked_at: Date.now() } }));
-    try {
-      const record = await invoke<TestResult>('save_verification', {
-        config: testedConfig,
-        kind,
-        ok,
-        detail,
-      });
-      const after = configRef.current;
-      if (after && providerSignature(after, kind) === signature) {
-        setVerifications((current) => ({ ...current, [kind]: record }));
-      }
-    } catch (exc) {
-      showError(`保存验证结果失败：${String(exc)}`);
+    if (!outcome.ok) {
+      setEmbeddingFailure((current) =>
+        current ? { ...current, detail: outcome.detail } : current,
+      );
+      return;
     }
-    setTesting('');
+    setEmbeddingFailure(null);
+    if (failure.context === 'restart') {
+      await restartService(failure.notice, true);
+    } else {
+      void start(true);
+    }
   };
 
   const open = async (target: 'kb' | 'eval' | 'docs') => {
@@ -1132,19 +1430,47 @@ function App() {
   const serviceActive = state === 'starting' || state === 'ready' || state === 'not_ready';
   serviceActiveRef.current = serviceActive;
 
-  const restartService = async (notice: string) => {
+  const restartService = async (notice: string, skipEmbeddingCheck = false) => {
     if (!config || restartingService) return false;
+    const testedConfig = config;
+    const wasRunning = serviceActiveRef.current;
+    const opId = `restart-${Date.now()}-${++startOpSeqRef.current}`;
     setRestartingService(true);
     try {
-      const snapshot = await invoke<ServiceSnapshot>('start_service', { config });
+      const snapshot = await invoke<ServiceSnapshot>('start_service', {
+        config: testedConfig,
+        skipEmbeddingCheck,
+        operationId: opId,
+      });
       setStatus(snapshot);
+      setRestartPrompt(false);
       setLanPrompt(false);
       setDataDirPrompt(false);
-      setProviderRestartNeeded(false);
+      void syncVerifications(testedConfig);
       showNotice(notice);
       return true;
     } catch (exc) {
-      showError(String(exc));
+      if (isCancelledFailure(exc)) return false;
+      if (isEmbeddingUnavailable(exc)) {
+        const detail = exc.detail || exc.message || 'Embedding 服务不可用';
+        setVerifications((current) => ({
+          ...current,
+          embedding: { ok: false, detail, checked_at: Date.now() },
+        }));
+        // 关闭触发重启的旧弹窗，避免它与失败引导弹窗叠加；原配置变更提示仍会留在页面上。
+        setRestartPrompt(false);
+        setLanPrompt(false);
+        setDataDirPrompt(false);
+        setEmbeddingFailure({
+          detail,
+          context: 'restart',
+          stillRunning: wasRunning,
+          notice,
+        });
+        return false;
+      }
+      setRestartPrompt(false);
+      showError(serviceErrorMessage(exc));
       return false;
     } finally {
       setRestartingService(false);
@@ -1273,6 +1599,7 @@ function App() {
   }
 
   const running = state === 'ready' || state === 'not_ready';
+  const activeStartStep = startPhase === 'checking' ? 1 : state === 'starting' ? 3 : -1;
   const canOpen = Boolean(status?.port) && !['stopped', 'starting', 'failed'].includes(state);
   const lanActive = Boolean(status?.allow_lan) && ['starting', 'ready', 'not_ready'].includes(state);
   const lanConfigured = lanActive || (!serviceActive && config.allow_lan);
@@ -1292,7 +1619,6 @@ function App() {
     Boolean(status?.data_dir) &&
     !samePath(status?.data_dir ?? '', config.data_dir);
   const logs = status?.logs ?? [];
-  const failureLog = lastFailureLog(logs);
   const searchingLogs = Boolean(logQuery.trim());
   const errorLogCount = logs.filter(isErrorLogLine).length;
   const filteringLogs = searchingLogs || logLevel === 'error';
@@ -1302,12 +1628,103 @@ function App() {
   const docsUrl = status?.api_base ? `${status.api_base}/docs` : '';
   const hasEndpoints = Boolean(status?.api_base);
   const configErrors = validateConfig(config);
-  const embeddingStatus = providerReadiness(config, verifications, 'embedding');
-  const rerankStatus = providerReadiness(config, verifications, 'rerank');
-  const llmStatus = providerReadiness(config, verifications, 'llm');
-  const needsAttention = [embeddingStatus, rerankStatus, llmStatus].some(
-    (value) => value === 'unconfigured' || value === 'failed',
-  );
+  const runningConfig = status?.running_config ?? null;
+  const pendingProviderLabels = [
+    pendingRestart.embedding ? 'Embedding' : '',
+    pendingRestart.rerank ? 'Rerank' : '',
+    pendingRestart.llm ? 'LLM' : '',
+  ].filter(Boolean);
+  const pendingSummary = [
+    ...pendingProviderLabels,
+    pendingRestart.dataDir ? '数据目录' : '',
+    pendingRestart.lan ? '局域网设置' : '',
+  ].filter(Boolean);
+  const runtimeEmbeddingUnavailable = running && Boolean(runtimeHealth.data && !runtimeHealth.data.embedding.ok);
+  // While the child is running the chips describe live health of the running
+  // configuration; otherwise they only reflect the last saved connectivity test.
+  const describeProviderChip = (kind: ProviderKind) => {
+    const label = KIND_LABEL[kind];
+    const savedStatus = providerReadiness(config, verifications, kind);
+    if (running) {
+      const off =
+        kind === 'rerank'
+          ? runningConfig
+            ? !runningConfig.rerank_enabled
+            : !config.rerank_enabled
+          : kind === 'llm'
+            ? runningConfig
+              ? !(runningConfig.llm_base_url.trim() && runningConfig.llm_model.trim())
+              : !config.llm_base_url.trim() && !config.llm_model.trim()
+            : false;
+      if (off) {
+        return {
+          readiness: 'off',
+          text: `${label} ${kind === 'rerank' ? '未启用' : '未配置'}`,
+          title:
+            kind === 'rerank'
+              ? '服务运行中，未启用 Rerank；可在配置页开启。'
+              : '服务运行中，未配置 LLM，问答功能禁用。',
+        };
+      }
+      const pendingNote = pendingRestart[kind] ? ' 已保存的新配置将在重启服务后生效。' : '';
+      const health = runtimeHealth.data?.[kind];
+      if (health) {
+        const time = runtimeHealth.checkedAt
+          ? new Date(runtimeHealth.checkedAt).toLocaleTimeString()
+          : '';
+        if (health.ok) {
+          const summary = metaSummary(health.meta, kind);
+          return {
+            readiness: 'verified',
+            text: `${label} 可用`,
+            title: `服务运行中，${label} 当前可用（检测于 ${time}${summary ? `；${summary}` : ''}）。${pendingNote}`.trim(),
+          };
+        }
+        return {
+          readiness: 'failed',
+          text: `${label} 不可用`,
+          title: `服务运行中，但 ${label} 当前不可用（检测于 ${time}）：${health.detail || '未返回错误详情'}。${pendingNote}`.trim(),
+        };
+      }
+      if (runtimeHealth.loading) {
+        return {
+          readiness: 'unverified',
+          text: `${label} 检测中…`,
+          title: `正在检测运行中的 ${label} 服务…${pendingNote}`.trim(),
+        };
+      }
+      if (runtimeHealth.error) {
+        return {
+          readiness: 'unverified',
+          text: `${label} 未知`,
+          title: `无法检测运行中的 ${label} 服务：${runtimeHealth.error}${pendingNote}`.trim(),
+        };
+      }
+      return {
+        readiness: 'unverified',
+        text: `${label} 待检测`,
+        title: `运行中的 ${label} 服务尚未检测，点击右侧“检测模型状态”手动检测。${pendingNote}`.trim(),
+      };
+    }
+    return {
+      readiness: savedStatus === 'verified' ? 'tested' : savedStatus,
+      text: `${label} ${READINESS_LABEL[kind][savedStatus]}`.replace(/\s+$/, ''),
+      title: chipTitle(kind, verifications[kind], savedStatus),
+    };
+  };
+  const embeddingChip = describeProviderChip('embedding');
+  const rerankChip = describeProviderChip('rerank');
+  const llmChip = describeProviderChip('llm');
+  const needsAttention = running
+    ? Boolean(
+        runtimeEmbeddingUnavailable ||
+          runtimeHealth.data?.rerank?.ok === false ||
+          runtimeHealth.data?.llm?.ok === false ||
+          runtimeHealth.error,
+      )
+    : [embeddingChip.readiness, rerankChip.readiness, llmChip.readiness].some(
+        (value) => value === 'unconfigured' || value === 'failed',
+      );
 
   return (
     <div className="shell">
@@ -1353,124 +1770,235 @@ function App() {
                 </p>
               </div>
 
-              <div className="card readiness">
-                <div className="readiness-info">
-                  <span className="readiness-title">模型配置</span>
-                  <span
-                    className={`ready-chip ${embeddingStatus}`}
-                    title={chipTitle('embedding', verifications.embedding, embeddingStatus)}
-                  >
-                    Embedding {READINESS_LABEL.embedding[embeddingStatus]}
-                  </span>
-                  <span
-                    className={`ready-chip ${rerankStatus}`}
-                    title={chipTitle('rerank', verifications.rerank, rerankStatus)}
-                  >
-                    Rerank {READINESS_LABEL.rerank[rerankStatus]}
-                  </span>
-                  <span
-                    className={`ready-chip ${llmStatus}`}
-                    title={chipTitle('llm', verifications.llm, llmStatus)}
-                  >
-                    LLM {READINESS_LABEL.llm[llmStatus]}
-                  </span>
+              <div className="card readiness-card">
+                <div className="readiness-head">
+                  <div className="readiness-info">
+                    <span className="readiness-title">模型配置</span>
+                    <span
+                      className={`ready-chip ${embeddingChip.readiness}`}
+                      title={embeddingChip.title}
+                    >
+                      {embeddingChip.text}
+                    </span>
+                    <span
+                      className={`ready-chip ${rerankChip.readiness}`}
+                      title={rerankChip.title}
+                    >
+                      {rerankChip.text}
+                    </span>
+                    <span
+                      className={`ready-chip ${llmChip.readiness}`}
+                      title={llmChip.title}
+                    >
+                      {llmChip.text}
+                    </span>
+                  </div>
+                  <div className="readiness-actions">
+                    {running && (
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        title={runtimeHealth.loading ? '正在检测模型状态…' : '检测模型状态'}
+                        aria-label="检测模型状态"
+                        disabled={runtimeHealth.loading}
+                        onClick={() => void requestRuntimeHealth()}
+                      >
+                        <Icon
+                          name={runtimeHealth.loading ? 'spinner' : 'refresh'}
+                          size={15}
+                          className={runtimeHealth.loading ? 'spin' : undefined}
+                        />
+                      </button>
+                    )}
+                    {needsAttention && (
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        title="去配置"
+                        aria-label="去配置"
+                        onClick={() => setPage('config')}
+                      >
+                        <Icon name="sliders" size={15} />
+                      </button>
+                    )}
+                  </div>
                 </div>
-                {needsAttention && (
-                  <button
-                    type="button"
-                    className="icon-btn"
-                    title="去配置"
-                    aria-label="去配置"
-                    onClick={() => setPage('config')}
-                  >
-                    <Icon name="sliders" size={15} />
-                  </button>
+                {running && runtimeEmbeddingUnavailable && runtimeHealth.data && (
+                  <div className="readiness-alert" role="alert">
+                    <div className="readiness-alert-main">
+                      <span className="readiness-alert-title">
+                        服务运行中，但 Embedding 当前不可用
+                      </span>
+                      <span className="readiness-alert-detail">
+                        {runtimeHealth.data.embedding.detail || '未返回错误详情'}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      className="ghost small"
+                      disabled={runtimeHealth.loading}
+                      onClick={() => void requestRuntimeHealth()}
+                    >
+                      {runtimeHealth.loading ? '检测中…' : '重新检测'}
+                    </button>
+                  </div>
+                )}
+                {running && runtimeHealth.error && !runtimeHealth.data && (
+                  <div className="readiness-alert" role="alert">
+                    <div className="readiness-alert-main">
+                      <span className="readiness-alert-title">无法检测运行中的模型状态</span>
+                      <span className="readiness-alert-detail">{runtimeHealth.error}</span>
+                    </div>
+                    <button
+                      type="button"
+                      className="ghost small"
+                      disabled={runtimeHealth.loading}
+                      onClick={() => void requestRuntimeHealth()}
+                    >
+                      {runtimeHealth.loading ? '检测中…' : '重新检测'}
+                    </button>
+                  </div>
+                )}
+                {serviceActive && pendingSummary.length > 0 && (
+                  <div className="readiness-alert pending" role="status">
+                    <div className="readiness-alert-main">
+                      <span className="readiness-alert-title">
+                        已保存的配置有变更（{pendingSummary.join('、')}）
+                      </span>
+                      <span className="readiness-alert-detail">
+                        当前运行中的服务仍使用启动时的配置。
+                        {pendingRestart.embedding && runningConfig?.embedding_model
+                          ? `当前运行中的 Embedding：${runningConfig.embedding_model}。`
+                          : ''}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      className="ghost small"
+                      disabled={restartingService || startPhase === 'checking'}
+                      onClick={() => {
+                        void restartService('正在重启服务以应用新配置…');
+                      }}
+                    >
+                      {restartingService ? '重启中…' : '立即重启'}
+                    </button>
+                  </div>
                 )}
               </div>
 
               <div className="card launch-card">
                 <div className="launch-info">
-                  <span className={`state-badge ${state}`}>
+                  <span
+                    className={`state-badge ${startPhase === 'checking' ? 'starting' : state}`}
+                  >
                     <span className="dot" />
-                    {STATE_LABEL[state] ?? state}
+                    {startPhase === 'checking' ? '检测中' : STATE_LABEL[state] ?? state}
                   </span>
                   <div className="detail-row">
-                    <p className={`detail ${state}`}>
-                      {status?.detail || (running ? '服务已就绪' : '点击右侧按钮，一键拉起本地引擎')}
+                    <p className={`detail ${startPhase === 'checking' ? 'starting' : state}`}>
+                      {startPhase === 'checking'
+                        ? '正在检测 Embedding 服务可用性…'
+                        : status?.detail || (running ? '服务已就绪' : '点击右侧按钮，一键拉起本地引擎')}
                     </p>
-                    {(state === 'failed' || state === 'not_ready') && (
+                    {(state === 'failed' || state === 'not_ready') && startPhase !== 'checking' && (
                       <button type="button" className="link-btn" onClick={() => setPage('logs')}>
                         查看日志
                       </button>
                     )}
                   </div>
-                  {state === 'failed' && failureLog && (
-                    <div className="failure-log" role="alert">
-                      <span className="failure-log-label">最后错误</span>
-                      <code className="failure-log-text">{failureLog}</code>
-                      <button
-                        type="button"
-                        className="ghost small"
-                        onClick={() => void copyDetail(failureLog)}
-                      >
-                        复制
-                      </button>
-                    </div>
-                  )}
                 </div>
                 <div className="actions">
-                  {!running && state !== 'starting' && state !== 'failed' && (
-                    <button
-                      className="action-btn primary"
-                      type="button"
-                      onClick={() => start()}
-                    >
-                      <Icon name="play" size={12} />
-                      启动服务
-                    </button>
-                  )}
-                  {running && (
-                    <>
-                      <button
-                        className="action-btn secondary"
-                        type="button"
-                        onClick={() => setRestartPrompt(true)}
-                      >
-                        <Icon name="refresh" size={12} />
-                        重启服务
-                      </button>
-                      <button
-                        className="action-btn danger-soft"
-                        type="button"
-                        onClick={() => setStopPrompt(true)}
-                      >
-                        <Icon name="stop" size={12} />
-                        停止服务
-                      </button>
-                    </>
-                  )}
-                  {state === 'starting' && (
+                  {startPhase === 'checking' ? (
                     <button
                       className="action-btn danger-soft"
                       type="button"
-                      disabled={!cancelArmed}
-                      onClick={stop}
+                      onClick={cancelStart}
                     >
                       <Icon name="stop" size={12} />
-                      {cancelArmed ? '取消启动' : '启动中…'}
+                      取消启动
                     </button>
-                  )}
-                  {state === 'failed' && (
-                    <button
-                      className="action-btn primary"
-                      type="button"
-                      onClick={() => start()}
-                    >
-                      <Icon name="play" size={12} />
-                      重试启动
-                    </button>
+                  ) : (
+                    <>
+                      {!running && state !== 'starting' && state !== 'failed' && (
+                        <button
+                          className="action-btn primary"
+                          type="button"
+                          onClick={() => start()}
+                        >
+                          <Icon name="play" size={12} />
+                          启动服务
+                        </button>
+                      )}
+                      {running && (
+                        <>
+                          <button
+                            className="action-btn secondary"
+                            type="button"
+                            onClick={() => setRestartPrompt(true)}
+                          >
+                            <Icon name="refresh" size={12} />
+                            重启服务
+                          </button>
+                          <button
+                            className="action-btn danger-soft"
+                            type="button"
+                            onClick={() => setStopPrompt(true)}
+                          >
+                            <Icon name="stop" size={12} />
+                            停止服务
+                          </button>
+                        </>
+                      )}
+                      {state === 'starting' && (
+                        <button
+                          className="action-btn danger-soft"
+                          type="button"
+                          disabled={!cancelArmed}
+                          onClick={stop}
+                        >
+                          <Icon name="stop" size={12} />
+                          {cancelArmed ? '取消启动' : '启动中…'}
+                        </button>
+                      )}
+                      {state === 'failed' && (
+                        <button
+                          className="action-btn primary"
+                          type="button"
+                          onClick={() => start()}
+                        >
+                          <Icon name="play" size={12} />
+                          重试启动
+                        </button>
+                      )}
+                    </>
                   )}
                 </div>
+                {activeStartStep >= 0 && (
+                  <ol className="start-steps" aria-label="启动进度">
+                    {START_STEPS.map((label, index) => {
+                      const stepStatus =
+                        index < activeStartStep ? 'done' : index === activeStartStep ? 'active' : 'pending';
+                      return (
+                        <li
+                          key={label}
+                          className={`start-step ${stepStatus}`}
+                          aria-current={stepStatus === 'active' ? 'step' : undefined}
+                        >
+                          <span className="start-step-marker" aria-hidden="true">
+                            {stepStatus === 'done' ? (
+                              <Icon name="check" size={11} />
+                            ) : stepStatus === 'active' ? (
+                              <Icon name="spinner" size={11} className="spin" />
+                            ) : (
+                              index + 1
+                            )}
+                          </span>
+                          <span className="start-step-label">{label}</span>
+                        </li>
+                      );
+                    })}
+                  </ol>
+                )}
               </div>
 
               <div className="card">
@@ -1571,7 +2099,7 @@ function App() {
                   <div className="endpoint-empty">
                     <Icon name="globe" size={15} />
                     <span>
-                      {state === 'starting'
+                      {state === 'starting' || startPhase === 'checking'
                         ? '服务启动中，就绪后将自动显示访问地址。'
                         : '启动服务后将在此显示访问地址、知识库、评测中心与文档入口。'}
                     </span>
@@ -1776,27 +2304,35 @@ function App() {
                     <h2>外部模型 API</h2>
                   </div>
                 </div>
-                {providerRestartNeeded && serviceActive && !lanPrompt && !dataDirPrompt && (
-                  <p className="hint warn top">
-                    外部模型配置已更新，运行中的服务需重启后生效。
-                    <span className="hint-actions">
-                      <button
-                        type="button"
-                        className="ghost small"
-                        disabled={restartingService}
-                        onClick={() => restartService('正在重启服务以应用模型配置…')}
-                      >
-                        {restartingService ? '重启中…' : '立即重启'}
-                      </button>
-                    </span>
-                  </p>
-                )}
+
+                {serviceActive &&
+                  !lanPrompt &&
+                  !dataDirPrompt &&
+                  pendingProviderLabels.length > 0 && (
+                    <p className="hint warn top">
+                      已保存的模型配置有变更（{pendingProviderLabels.join('、')}
+                      ），运行中的服务仍使用启动时的配置，需重启后生效。
+                      {pendingRestart.embedding && runningConfig?.embedding_model
+                        ? `当前运行中的 Embedding：${runningConfig.embedding_model}。`
+                        : ''}
+                      <span className="hint-actions">
+                        <button
+                          type="button"
+                          className="ghost small"
+                          disabled={restartingService}
+                          onClick={() => restartService('正在重启服务以应用模型配置…')}
+                        >
+                          {restartingService ? '重启中…' : '立即重启'}
+                        </button>
+                      </span>
+                    </p>
+                  )}
 
                 <div className="provider">
                   <div className="provider-head">
                     <h3>Embedding <span className="required">启动必需</span></h3>
                     <div className="provider-actions">
-                      <TestIndicator result={verifications.embedding} />
+                      <TestIndicator kind="embedding" result={verifications.embedding} />
                       <TestButton
                         kind="embedding"
                         testing={testing}
@@ -1843,7 +2379,7 @@ function App() {
                       </Toggle>
                     </h3>
                     <div className="provider-actions">
-                      <TestIndicator result={verifications.rerank} />
+                      <TestIndicator kind="rerank" result={verifications.rerank} />
                       <TestButton
                         kind="rerank"
                         testing={testing}
@@ -1898,7 +2434,7 @@ function App() {
                   <div className="provider-head">
                     <h3>LLM <span className="optional">未配置时问答禁用</span></h3>
                     <div className="provider-actions">
-                      <TestIndicator result={verifications.llm} />
+                      <TestIndicator kind="llm" result={verifications.llm} />
                       <TestButton
                         kind="llm"
                         testing={testing}
@@ -2132,25 +2668,100 @@ function App() {
           停止后将中断正在进行的入库、评测等任务，外部客户端也将无法访问服务。确定要停止服务吗？
         </ConfirmDialog>
       )}
-      {startAnywayPrompt && (
-        <ConfirmDialog
-          title="Embedding 验证失败"
-          confirmText="仍然启动"
-          cancelText="返回修改"
-          danger
-          onCancel={() => {
-            setStartAnywayPrompt(false);
-            setPage('config');
+      {embeddingFailure && (
+        <Modal
+          title={
+            embeddingFailure.context === 'restart'
+              ? 'Embedding 不可用，服务未重启'
+              : 'Embedding 不可用，无法启动'
+          }
+          busy={retestingEmbedding}
+          onClose={() => {
+            if (!retestingEmbedding) setEmbeddingFailure(null);
           }}
-          onConfirm={() => {
-            setStartAnywayPrompt(false);
-            void start(true);
-          }}
+          footer={
+            <>
+              <button
+                type="button"
+                className="ghost"
+                disabled={retestingEmbedding}
+                onClick={() => {
+                  setEmbeddingFailure(null);
+                  setPage('config');
+                }}
+              >
+                去配置
+              </button>
+              <button
+                type="button"
+                className="secondary"
+                disabled={retestingEmbedding}
+                onClick={() => {
+                  const failure = embeddingFailure;
+                  setEmbeddingFailure(null);
+                  if (failure.context === 'restart') {
+                    void restartService(failure.notice, true);
+                  } else {
+                    void start(true);
+                  }
+                }}
+              >
+                {embeddingFailure.context === 'restart' ? '仍然重启' : '仍然启动'}
+              </button>
+              <button
+                type="button"
+                className="primary"
+                disabled={retestingEmbedding}
+                onClick={() => void retestFromDialog()}
+              >
+                {retestingEmbedding ? (
+                  <>
+                    <Icon name="spinner" size={13} className="spin" />
+                    检测中…
+                  </>
+                ) : (
+                  '重新检测'
+                )}
+              </button>
+            </>
+          }
         >
-          Embedding 最近一次连接测试失败
-          {verifications.embedding?.detail ? `：${verifications.embedding.detail}` : '。'}
-          服务仍可启动，但文档入库与检索可能失败。建议先在配置页修正并重新测试。
-        </ConfirmDialog>
+          <div className="failure-dialog">
+            <p className="confirm-copy">
+              {embeddingFailure.context === 'restart'
+                ? '重启前的 Embedding 实时检测未通过，因此本次重启未执行。'
+                : '启动前的 Embedding 实时检测未通过，因此服务尚未启动。'}
+            </p>
+            <div className="failure-detail" role="alert">
+              <span className="failure-detail-label">检测结果</span>
+              <code>{embeddingFailure.detail}</code>
+            </div>
+            {embeddingFailure.context === 'restart' ? (
+              <p
+                className={`service-state-note ${embeddingFailure.stillRunning ? 'running' : 'stopped'}`}
+              >
+                {embeddingFailure.stillRunning
+                  ? '旧服务仍在运行，当前访问不受影响；刚才的检测失败不会影响旧服务。'
+                  : '旧服务当前未在运行，重启未能完成。'}
+              </p>
+            ) : (
+              <p className="service-state-note stopped">当前没有服务在运行。</p>
+            )}
+            <div className="fix-tips">
+              <strong>修复建议</strong>
+              <ul>
+                {embeddingFixTips(embeddingFailure.detail).map((tip, index) => (
+                  <li key={index}>{tip}</li>
+                ))}
+              </ul>
+            </div>
+            <p className="muted failure-escape">
+              服务仍可{embeddingFailure.context === 'restart' ? '重启' : '启动'}
+              ，但文档入库与检索可能失败；只有确认风险后才选择“仍然
+              {embeddingFailure.context === 'restart' ? '重启' : '启动'}”。
+            </p>
+          </div>
+        </Modal>
       )}
       {clearLogsPrompt && (
         <ConfirmDialog
