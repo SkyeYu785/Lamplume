@@ -21,6 +21,35 @@ const MAX_LOGS: usize = 800;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+/// Sanitized provider settings the running child was launched with.  API keys
+/// are deliberately omitted; pending changes are detected by fingerprint.
+#[derive(Clone, Serialize)]
+pub struct RunningConfigSummary {
+    pub embedding_base_url: String,
+    pub embedding_model: String,
+    pub rerank_enabled: bool,
+    pub rerank_base_url: String,
+    pub rerank_path: String,
+    pub rerank_model: String,
+    pub llm_base_url: String,
+    pub llm_model: String,
+}
+
+impl From<&AppConfig> for RunningConfigSummary {
+    fn from(config: &AppConfig) -> Self {
+        Self {
+            embedding_base_url: config.embedding_base_url.trim().to_string(),
+            embedding_model: config.embedding_model.trim().to_string(),
+            rerank_enabled: config.rerank_enabled,
+            rerank_base_url: config.rerank_base_url.trim().to_string(),
+            rerank_path: config.rerank_path.trim().to_string(),
+            rerank_model: config.rerank_model.trim().to_string(),
+            llm_base_url: config.llm_base_url.trim().to_string(),
+            llm_model: config.llm_model.trim().to_string(),
+        }
+    }
+}
+
 #[derive(Clone, Serialize)]
 pub struct ServiceSnapshot {
     pub state: String,
@@ -30,7 +59,49 @@ pub struct ServiceSnapshot {
     pub lan_base: String,
     pub detail: String,
     pub data_dir: String,
+    pub running_config: Option<RunningConfigSummary>,
     pub logs: Vec<String>,
+}
+
+/// Which saved settings differ from the configuration the running child uses.
+/// Changing any of these requires a restart to take effect.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingRestart {
+    pub embedding: bool,
+    pub rerank: bool,
+    pub llm: bool,
+    pub data_dir: bool,
+    pub lan: bool,
+}
+
+pub fn pending_restart_between(running: Option<&AppConfig>, current: &AppConfig) -> PendingRestart {
+    let Some(running) = running else {
+        return PendingRestart::default();
+    };
+    let changed = |kind: &str| {
+        running.provider_fingerprint(kind).ok() != current.provider_fingerprint(kind).ok()
+    };
+    PendingRestart {
+        embedding: changed("embedding"),
+        rerank: changed("rerank"),
+        llm: changed("llm"),
+        data_dir: !same_path(&running.data_dir, &current.data_dir),
+        lan: running.allow_lan != current.allow_lan,
+    }
+}
+
+fn same_path(a: &str, b: &str) -> bool {
+    let normalize = |value: &str| {
+        let cleaned = value.trim().replace('\\', "/");
+        let cleaned = cleaned.trim_end_matches('/').to_string();
+        if cfg!(windows) {
+            cleaned.to_ascii_lowercase()
+        } else {
+            cleaned
+        }
+    };
+    normalize(a) == normalize(b)
 }
 
 struct Status {
@@ -46,6 +117,7 @@ pub struct ServiceManager {
     child: Mutex<Option<Child>>,
     job: Mutex<Option<JobHandle>>,
     status: Mutex<Status>,
+    running_config: Mutex<Option<AppConfig>>,
     control_token: Mutex<String>,
     logs: Mutex<VecDeque<String>>,
     log_file: Mutex<Option<PathBuf>>,
@@ -65,6 +137,7 @@ impl ServiceManager {
                 allow_lan: false,
                 lan_base: String::new(),
             }),
+            running_config: Mutex::new(None),
             control_token: Mutex::new(String::new()),
             logs: Mutex::new(VecDeque::new()),
             log_file: Mutex::new(None),
@@ -92,6 +165,7 @@ impl ServiceManager {
     }
 
     pub fn snapshot(&self) -> ServiceSnapshot {
+        let running_config = self.running_config.lock().unwrap().clone();
         let status = self.status.lock().unwrap();
         let logs = self.logs.lock().unwrap();
         ServiceSnapshot {
@@ -106,6 +180,7 @@ impl ServiceManager {
             lan_base: status.lan_base.clone(),
             detail: status.detail.clone(),
             data_dir: status.data_dir.clone(),
+            running_config: running_config.as_ref().map(RunningConfigSummary::from),
             logs: logs.iter().cloned().collect(),
         }
     }
@@ -167,7 +242,27 @@ impl ServiceManager {
         status.allow_lan = false;
         status.lan_base.clear();
         drop(status);
+        self.running_config.lock().unwrap().take();
         self.control_token.lock().unwrap().clear();
+    }
+
+    /// Provider configuration the running child was actually started with.
+    pub fn running_config(&self) -> Option<AppConfig> {
+        self.running_config.lock().unwrap().clone()
+    }
+
+    /// Compare the saved configuration with the running child's configuration.
+    /// Only an active child can have pending changes.
+    pub fn pending_restart(&self, current: &AppConfig) -> PendingRestart {
+        let active = {
+            let status = self.status.lock().unwrap();
+            matches!(status.state.as_str(), "starting" | "ready" | "not_ready")
+        };
+        if !active {
+            return PendingRestart::default();
+        }
+        let running = self.running_config.lock().unwrap().clone();
+        pending_restart_between(running.as_ref(), current)
     }
 
     pub fn start(
@@ -272,6 +367,7 @@ impl ServiceManager {
             status.allow_lan = config.allow_lan;
             status.lan_base = lan_base.unwrap_or_default();
         }
+        *self.running_config.lock().unwrap() = Some(config.clone());
         self.set_status("starting", port, "正在启动内置 Python 服务...".into());
 
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
@@ -472,6 +568,7 @@ fn monitor(app: AppHandle, generation: u64, port: u16) {
             if state.generation.load(Ordering::SeqCst) == generation {
                 state.push_log(format!("[error] 服务进程退出：{reason}"));
                 state.set_status("failed", port, format!("服务进程已退出（{reason}）"));
+                state.running_config.lock().unwrap().take();
             }
             return;
         }
@@ -492,6 +589,7 @@ fn monitor(app: AppHandle, generation: u64, port: u16) {
                 let detail = "启动超时：75 秒内未收到 /health/live 响应".to_string();
                 state.push_log(format!("[error] {detail}"));
                 state.set_status("failed", port, detail);
+                state.running_config.lock().unwrap().take();
                 return;
             }
         } else if !ready {
@@ -517,6 +615,7 @@ fn monitor(app: AppHandle, generation: u64, port: u16) {
                 let detail = "服务未在 120 秒内就绪".to_string();
                 state.push_log(format!("[error] {detail}"));
                 state.set_status("failed", port, detail);
+                state.running_config.lock().unwrap().take();
                 return;
             }
         }
@@ -730,10 +829,47 @@ fn resolve_port_with(
 
 #[cfg(test)]
 mod tests {
-    use super::{describe_not_ready, listen_host, resolve_port, resolve_port_with};
+    use super::{
+        describe_not_ready, listen_host, pending_restart_between, resolve_port,
+        resolve_port_with, PendingRestart,
+    };
+    use crate::config::AppConfig;
     use std::net::TcpListener;
     use std::thread;
     use std::time::Duration;
+
+    #[test]
+    fn pending_restart_tracks_provider_and_runtime_changes() {
+        let running = AppConfig {
+            embedding_base_url: "http://127.0.0.1:11434/v1".into(),
+            embedding_model: "bge-m3".into(),
+            embedding_api_key: "key".into(),
+            data_dir: "C:/data".into(),
+            ..AppConfig::default()
+        };
+        assert_eq!(
+            pending_restart_between(Some(&running), &running),
+            PendingRestart::default()
+        );
+        assert_eq!(pending_restart_between(None, &running), PendingRestart::default());
+
+        let mut edited = running.clone();
+        edited.embedding_model = "other-model".into();
+        let pending = pending_restart_between(Some(&running), &edited);
+        assert!(pending.embedding);
+        assert!(!pending.rerank && !pending.llm && !pending.data_dir && !pending.lan);
+
+        let mut key_changed = running.clone();
+        key_changed.embedding_api_key = "new-key".into();
+        assert!(pending_restart_between(Some(&running), &key_changed).embedding);
+
+        let mut runtime_changed = running.clone();
+        runtime_changed.data_dir = "C:\\data\\".into();
+        runtime_changed.allow_lan = true;
+        let pending = pending_restart_between(Some(&running), &runtime_changed);
+        assert!(!pending.data_dir);
+        assert!(pending.lan);
+    }
 
     #[test]
     fn listen_host_switches_between_loopback_and_all_interfaces() {

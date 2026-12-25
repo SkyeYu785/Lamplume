@@ -18,6 +18,7 @@ const EMBEDDING_TEST_TIMEOUT: Duration = Duration::from_secs(120);
 const RERANK_TEST_TIMEOUT: Duration = Duration::from_secs(30);
 const LLM_TEST_TIMEOUT: Duration = Duration::from_secs(120);
 const EMBEDDING_PREFLIGHT_TIMEOUT: Duration = Duration::from_secs(20);
+const HEALTH_PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 
 pub fn test_provider(config: &AppConfig, kind: &str) -> Result<Value, String> {
     match kind {
@@ -33,6 +34,18 @@ pub fn test_provider(config: &AppConfig, kind: &str) -> Result<Value, String> {
 /// endpoint before the Python service is spawned.
 pub fn preflight_embedding(config: &AppConfig) -> Result<Value, String> {
     test_embedding_with_timeout(config, EMBEDDING_PREFLIGHT_TIMEOUT)
+}
+
+/// Short-lived connectivity probe used for live provider health while the
+/// local service is already running.  Uses the configuration the running
+/// child was actually launched with.
+pub fn probe_provider(config: &AppConfig, kind: &str) -> Result<Value, String> {
+    match kind {
+        "embedding" => test_embedding_with_timeout(config, HEALTH_PROBE_TIMEOUT),
+        "rerank" => test_rerank_with_timeout(config, HEALTH_PROBE_TIMEOUT),
+        "llm" => test_llm_with_timeout(config, HEALTH_PROBE_TIMEOUT),
+        _ => Err(format!("未知的连通性测试类型：{kind}")),
+    }
 }
 
 fn test_embedding_with_timeout(config: &AppConfig, timeout: Duration) -> Result<Value, String> {
@@ -343,7 +356,7 @@ mod tests {
     }
 
     #[test]
-    fn preflight_uses_embedding_contract() {
+    fn preflight_and_runtime_probe_share_embedding_contract() {
         let (base, server) = serve_once(r#"{"data":[{"index":0,"embedding":[0.1,0.2]}]}"#);
         let config = AppConfig {
             embedding_base_url: format!("{base}/v1"),
@@ -352,6 +365,16 @@ mod tests {
         };
         let preflight = preflight_embedding(&config).unwrap();
         assert_eq!(preflight["dim"], 2);
+        assert!(server.join().unwrap().starts_with("POST /v1/embeddings HTTP/1.1"));
+
+        let (base, server) = serve_once(r#"{"data":[{"index":0,"embedding":[0.1,0.2,0.3,0.4]}]}"#);
+        let config = AppConfig {
+            embedding_base_url: format!("{base}/v1"),
+            embedding_model: "bge-m3".into(),
+            ..AppConfig::default()
+        };
+        let health = probe_provider(&config, "embedding").unwrap();
+        assert_eq!(health["dim"], 4);
         assert!(server.join().unwrap().starts_with("POST /v1/embeddings HTTP/1.1"));
     }
 

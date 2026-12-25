@@ -17,7 +17,7 @@ use tauri::{AppHandle, Manager, RunEvent, State};
 
 use config::{AppConfig, VerificationRecord, VerificationStore};
 use secrets::{TARGET_API_KEY, TARGET_EMBEDDING, TARGET_LLM, TARGET_RERANK};
-use service::{ServiceManager, ServiceSnapshot};
+use service::{PendingRestart, ServiceManager, ServiceSnapshot};
 
 fn config_path(app: &AppHandle) -> Result<PathBuf, String> {
     app.path()
@@ -480,6 +480,101 @@ async fn start_service(
 }
 
 #[tauri::command]
+fn pending_restart(state: State<'_, ServiceManager>, config: AppConfig) -> PendingRestart {
+    state.pending_restart(&config)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProviderHealthEntry {
+    ok: bool,
+    detail: String,
+    meta: Option<serde_json::Value>,
+}
+
+impl ProviderHealthEntry {
+    fn failed(detail: impl Into<String>) -> Self {
+        Self {
+            ok: false,
+            detail: detail.into(),
+            meta: None,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RuntimeProviderHealth {
+    embedding: ProviderHealthEntry,
+    rerank: Option<ProviderHealthEntry>,
+    llm: Option<ProviderHealthEntry>,
+}
+
+fn strip_probe_prefix(detail: &str, kind: &str) -> String {
+    let stripped = match kind {
+        "embedding" => detail.strip_prefix("embedding 不可用："),
+        "rerank" => detail.strip_prefix("rerank 不可用："),
+        "llm" => detail.strip_prefix("LLM 调用失败："),
+        _ => None,
+    };
+    stripped.unwrap_or(detail).to_string()
+}
+
+fn runtime_provider_entry(config: &AppConfig, kind: &str) -> ProviderHealthEntry {
+    match providers::probe_provider(config, kind) {
+        Ok(meta) => ProviderHealthEntry {
+            ok: true,
+            detail: String::new(),
+            meta: Some(meta),
+        },
+        Err(detail) => ProviderHealthEntry::failed(strip_probe_prefix(&detail, kind)),
+    }
+}
+
+fn join_health(
+    handle: std::thread::ScopedJoinHandle<'_, ProviderHealthEntry>,
+) -> ProviderHealthEntry {
+    handle
+        .join()
+        .unwrap_or_else(|_| ProviderHealthEntry::failed("模型检测线程异常"))
+}
+
+/// Probe every provider the running child was configured with.  The checks
+/// use the running config (not unsaved edits) and run in parallel so a dead
+/// provider does not multiply the timeout.
+#[tauri::command]
+async fn check_runtime_providers(app: AppHandle) -> Result<RuntimeProviderHealth, String> {
+    let running = {
+        let state = app.state::<ServiceManager>();
+        let snapshot = state.snapshot();
+        if !matches!(snapshot.state.as_str(), "ready" | "not_ready") {
+            return Err("服务未在运行，无法检测模型状态".into());
+        }
+        state
+            .running_config()
+            .ok_or_else(|| "无法读取运行中的模型配置".to_string())?
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        std::thread::scope(|scope| {
+            let embedding = scope.spawn(|| runtime_provider_entry(&running, "embedding"));
+            let rerank = running
+                .rerank_enabled
+                .then(|| scope.spawn(|| runtime_provider_entry(&running, "rerank")));
+            let llm = (!running.llm_base_url.trim().is_empty()
+                && !running.llm_model.trim().is_empty())
+            .then(|| scope.spawn(|| runtime_provider_entry(&running, "llm")));
+            RuntimeProviderHealth {
+                embedding: join_health(embedding),
+                rerank: rerank.map(join_health),
+                llm: llm.map(join_health),
+            }
+        })
+    })
+    .await
+    .map_err(|exc| format!("模型健康检测执行失败：{exc}"))
+}
+
+#[tauri::command]
 fn stop_service(state: State<'_, ServiceManager>) -> ServiceSnapshot {
     state.stop();
     state.snapshot()
@@ -605,6 +700,8 @@ pub fn run() {
             regenerate_api_key,
             start_service,
             cancel_start,
+            pending_restart,
+            check_runtime_providers,
             stop_service,
             get_status,
             clear_logs,
