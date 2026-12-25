@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import json
+import os
+import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 import httpx
@@ -9,6 +13,7 @@ import numpy as np
 import pytest
 
 from lamplume import db
+from lamplume.services import folder_sync_scheduler
 from lamplume.services import ingestion, parsing
 from lamplume.services import sources as sources_service
 from lamplume.services.embedding import OpenAIEmbedder
@@ -452,6 +457,164 @@ def test_url_import_creates_document(client, kb, monkeypatch):
     )
     assert private.status_code == 400
     assert "不允许访问" in private.json()["detail"]
+
+
+def test_auto_sync_info_and_metadata_fast_path(client, kb, tmp_path, monkeypatch):
+    folder = tmp_path / "fast-sync"
+    folder.mkdir()
+    path = folder / "note.md"
+    path.write_text("# 笔记\n\n下周一讨论预算。", encoding="utf-8")
+    source = client.post(
+        f"/v1/knowledge-bases/{kb['id']}/sources", json={"path": str(folder)}
+    ).json()
+
+    info = client.get("/v1/sources/auto-sync").json()
+    assert info == {"enabled": True, "interval_minutes": 15}
+
+    calls = {"count": 0}
+    real_sha256 = sources_service.hashlib.sha256
+
+    class HashProxy:
+        def sha256(self, data=b""):
+            calls["count"] += 1
+            return real_sha256(data)
+
+    monkeypatch.setattr(sources_service, "hashlib", HashProxy())
+    unchanged = client.post(f"/v1/sources/{source['id']}/sync").json()
+    assert unchanged["skipped"] == 1
+    assert unchanged["updated"] == 0
+    assert calls["count"] == 0
+
+    path.write_text("# 笔记\n\n下周一讨论采购。", encoding="utf-8")
+    stat = path.stat()
+    os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 2_000_000_000))
+    changed = client.post(f"/v1/sources/{source['id']}/sync").json()
+    assert changed["updated"] == 1
+    assert calls["count"] >= 1
+
+
+def test_folder_sync_scheduler_startup_interval_and_backoff(client, kb, tmp_path):
+    folder = tmp_path / "scheduled"
+    folder.mkdir()
+    source = client.post(
+        f"/v1/knowledge-bases/{kb['id']}/sources", json={"path": str(folder)}
+    ).json()
+    source_id = source["id"]
+    (folder / "a.md").write_text("# 计划\n\n第一版内容。", encoding="utf-8")
+
+    scheduler = folder_sync_scheduler.FolderSyncScheduler(
+        interval_seconds=60, startup_ids={source_id}
+    )
+    job_id = scheduler.run_due_once(now=time.time())
+    assert job_id
+    job = db.query_one("SELECT * FROM folder_sync_jobs WHERE id = ?", (job_id,))
+    assert job["trigger"] == "startup"
+    assert job["status"] == "done"
+    assert job["stage"] == ""
+    assert job["added"] == 1
+    assert job["processing_total"] == 1
+    assert job["processing_done"] == job["processing_total"]
+    next_iso = scheduler.next_scan_at(source_id)
+    assert next_iso is not None
+    assert datetime.fromisoformat(next_iso).timestamp() >= time.time() + 50
+
+    (folder / "b.md").write_text("# 新增\n\n定时扫描发现的文档。", encoding="utf-8")
+    job_id = scheduler.run_due_once(now=time.time() + 61)
+    assert job_id
+    job = db.query_one("SELECT * FROM folder_sync_jobs WHERE id = ?", (job_id,))
+    assert job["trigger"] == "scheduled"
+    assert job["status"] == "done"
+    assert job["added"] == 1
+
+    sources_service.update_folder_source(source_id, enabled=False)
+    assert scheduler.run_due_once(now=time.time() + 1000) is None
+
+    sources_service.update_folder_source(source_id, enabled=True)
+    folder.rename(tmp_path / "scheduled-moved")
+    failed_id = scheduler.run_due_once(now=time.time() + 2000)
+    assert failed_id
+    failed = db.query_one("SELECT * FROM folder_sync_jobs WHERE id = ?", (failed_id,))
+    assert failed["trigger"] == "scheduled"
+    assert failed["status"] == "failed"
+    assert "文件夹不存在" in failed["error"]
+    after_first_failure = datetime.fromisoformat(
+        scheduler.next_scan_at(source_id) or ""
+    ).timestamp()
+    assert after_first_failure >= time.time() + 50
+
+    # Second consecutive failure backs off to five minutes.
+    assert scheduler.run_due_once(now=time.time() + 61) is not None
+    after_second_failure = datetime.fromisoformat(
+        scheduler.next_scan_at(source_id) or ""
+    ).timestamp()
+    assert after_second_failure >= time.time() + 250
+
+
+def test_folder_sync_scheduler_reschedules_after_manual_scan(client, kb, tmp_path):
+    folder = tmp_path / "manual-reschedule"
+    folder.mkdir()
+    source = client.post(
+        f"/v1/knowledge-bases/{kb['id']}/sources", json={"path": str(folder)}
+    ).json()
+    source_id = source["id"]
+    (folder / "a.md").write_text("# 初始\n\n启动扫描内容。", encoding="utf-8")
+    scheduler = folder_sync_scheduler.FolderSyncScheduler(
+        interval_seconds=60, startup_ids={source_id}
+    )
+    assert scheduler.run_due_once(now=time.time()) is not None
+    first_next = datetime.fromisoformat(
+        scheduler.next_scan_at(source_id) or ""
+    ).timestamp()
+
+    manual_last_scan = first_next - 50
+    db.execute(
+        "UPDATE folder_sources SET last_scan_at = ? WHERE id = ?",
+        (
+            datetime.fromtimestamp(manual_last_scan, timezone.utc).isoformat(timespec="seconds"),
+            source_id,
+        ),
+    )
+    # The scheduler notices the newer manual scan and does not fire at the old due time.
+    assert scheduler.run_due_once(now=first_next + 5) is None
+    (folder / "b.md").write_text("# 后续\n\n新的定时扫描内容。", encoding="utf-8")
+    job_id = scheduler.run_due_once(now=first_next + 11)
+    assert job_id
+    job = db.query_one("SELECT * FROM folder_sync_jobs WHERE id = ?", (job_id,))
+    assert job["trigger"] == "scheduled"
+    assert job["added"] == 1
+
+
+def test_auto_sync_skips_mass_delete_and_manual_sync_confirms(client, kb, tmp_path):
+    folder = tmp_path / "mass-delete"
+    folder.mkdir()
+    for index in range(8):
+        (folder / f"doc-{index}.md").write_text(
+            f"# 文档 {index}\n\n唯一内容编号 {index}。", encoding="utf-8"
+        )
+    source = client.post(
+        f"/v1/knowledge-bases/{kb['id']}/sources", json={"path": str(folder)}
+    ).json()
+    assert source["document_count"] == 8
+    for index in range(7):
+        (folder / f"doc-{index}.md").unlink()
+
+    scheduler = folder_sync_scheduler.FolderSyncScheduler(
+        interval_seconds=60, startup_ids={source["id"]}
+    )
+    job_id = scheduler.run_due_once(now=time.time())
+    assert job_id
+    job = db.query_one("SELECT * FROM folder_sync_jobs WHERE id = ?", (job_id,))
+    assert job["status"] == "done"
+    assert job["removed"] == 0
+    errors = json.loads(job["errors"])
+    assert any("跳过自动删除" in message for message in errors)
+    docs = client.get(f"/v1/knowledge-bases/{kb['id']}/documents").json()
+    assert len(docs) == 8
+
+    manual = client.post(f"/v1/sources/{source['id']}/sync").json()
+    assert manual["removed"] == 7
+    docs = client.get(f"/v1/knowledge-bases/{kb['id']}/documents").json()
+    assert len(docs) == 1
 
 
 def test_download_limited_blocks_oversized_responses(monkeypatch):

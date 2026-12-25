@@ -49,6 +49,7 @@ CREATE TABLE IF NOT EXISTS documents (
     stage         TEXT NOT NULL DEFAULT '',
     source_id     TEXT NOT NULL DEFAULT '',
     source_path   TEXT NOT NULL DEFAULT '',
+    source_mtime_ns INTEGER NOT NULL DEFAULT 0,
     created_at    TEXT NOT NULL,
     updated_at    TEXT NOT NULL
 );
@@ -71,9 +72,13 @@ CREATE TABLE IF NOT EXISTS folder_sync_jobs (
     source_id        TEXT NOT NULL REFERENCES folder_sources(id) ON DELETE CASCADE,
     kb_id            TEXT NOT NULL,
     status           TEXT NOT NULL DEFAULT 'queued',
+    trigger          TEXT NOT NULL DEFAULT 'manual',
+    stage            TEXT NOT NULL DEFAULT '',
     progress         INTEGER NOT NULL DEFAULT 0,
     processed        INTEGER NOT NULL DEFAULT 0,
     total            INTEGER NOT NULL DEFAULT 0,
+    processing_total INTEGER NOT NULL DEFAULT 0,
+    processing_done  INTEGER NOT NULL DEFAULT 0,
     added            INTEGER NOT NULL DEFAULT 0,
     updated          INTEGER NOT NULL DEFAULT 0,
     removed          INTEGER NOT NULL DEFAULT 0,
@@ -256,6 +261,13 @@ _COLUMN_MIGRATIONS: dict[str, dict[str, str]] = {
         "stage": "TEXT NOT NULL DEFAULT ''",
         "source_id": "TEXT NOT NULL DEFAULT ''",
         "source_path": "TEXT NOT NULL DEFAULT ''",
+        "source_mtime_ns": "INTEGER NOT NULL DEFAULT 0",
+    },
+    "folder_sync_jobs": {
+        "trigger": "TEXT NOT NULL DEFAULT 'manual'",
+        "stage": "TEXT NOT NULL DEFAULT ''",
+        "processing_total": "INTEGER NOT NULL DEFAULT 0",
+        "processing_done": "INTEGER NOT NULL DEFAULT 0",
     },
     "knowledge_bases": {
         "embedding_provider": "TEXT NOT NULL DEFAULT ''",

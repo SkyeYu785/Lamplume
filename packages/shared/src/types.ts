@@ -192,8 +192,14 @@ export type FolderSource = {
   enabled: boolean;
   document_count: number;
   last_scan_at: string | null;
+  next_scan_at: string | null;
   created_at: string;
   updated_at: string;
+};
+
+export type FolderAutoSyncInfo = {
+  enabled: boolean;
+  interval_minutes: number;
 };
 
 export type DirectoryEntry = {
@@ -223,13 +229,19 @@ export type FolderSyncResponse = {
 
 export type FolderSyncJobStatus = 'idle' | 'queued' | 'running' | 'done' | 'failed' | 'cancelled';
 
+export type FolderSyncTrigger = '' | 'manual' | 'startup' | 'scheduled' | 'watch';
+
 export type FolderSyncJob = {
   source_id: string;
   kb_id: string;
   status: FolderSyncJobStatus;
+  trigger: FolderSyncTrigger;
+  stage: string;
   progress: number;
   processed: number;
   total: number;
+  processing_total: number;
+  processing_done: number;
   added: number;
   updated: number;
   removed: number;

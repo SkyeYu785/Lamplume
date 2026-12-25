@@ -94,6 +94,9 @@ class Settings:
     llm_temperature: float
     eval_auto_generate: bool
     eval_cases_per_doc: int
+    # folder auto-sync scheduler
+    folder_sync_auto_enabled: bool
+    folder_sync_interval_minutes: int
     # desktop / optional web consoles
     web_dist: Path
     eval_web_dist: Path
@@ -209,6 +212,10 @@ def get_settings() -> Settings:
         llm_temperature=min(1.5, max(0.0, _float("LAMPLUME_LLM_TEMPERATURE", 0.2))),
         eval_auto_generate=_bool("LAMPLUME_EVAL_AUTO_GENERATE", True),
         eval_cases_per_doc=max(0, _int("LAMPLUME_EVAL_CASES_PER_DOC", 20)),
+        folder_sync_auto_enabled=_bool("LAMPLUME_FOLDER_SYNC_AUTO", True),
+        folder_sync_interval_minutes=max(
+            1, min(_int("LAMPLUME_FOLDER_SYNC_INTERVAL_MINUTES", 15), 1440)
+        ),
         web_dist=web_dist,
         eval_web_dist=eval_web_dist,
         enable_kb_console=_bool("LAMPLUME_ENABLE_KB_CONSOLE", True),

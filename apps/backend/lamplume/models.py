@@ -164,8 +164,14 @@ class FolderSourceOut(BaseModel):
     enabled: bool = True
     document_count: int = 0
     last_scan_at: str | None = None
+    next_scan_at: str | None = None
     created_at: str
     updated_at: str
+
+
+class FolderAutoSyncInfo(BaseModel):
+    enabled: bool = True
+    interval_minutes: int = 15
 
 
 class DirectoryEntry(BaseModel):
@@ -197,9 +203,13 @@ class FolderSyncJob(BaseModel):
     source_id: str
     kb_id: str = ""
     status: Literal["idle", "queued", "running", "done", "failed", "cancelled"] = "idle"
+    trigger: str = ""
+    stage: str = ""
     progress: int = 0
     processed: int = 0
     total: int = 0
+    processing_total: int = 0
+    processing_done: int = 0
     added: int = 0
     updated: int = 0
     removed: int = 0

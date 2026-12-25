@@ -35,6 +35,20 @@ logger = logging.getLogger(__name__)
 _TITLE_RE = re.compile(rb"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
 _MAX_REDIRECTS = 5
 
+SYNC_TRIGGERS = {"manual", "startup", "scheduled", "watch"}
+AUTOMATIC_SYNC_TRIGGERS = {"startup", "scheduled", "watch"}
+
+# One sync (scan + document processing) at a time keeps CPU/embedding load
+# predictable; an RLock lets a job hold it across scan and processing.
+_SYNC_EXECUTION_LOCK = threading.RLock()
+# Serializes "check active job + insert new job" across manual and scheduled triggers.
+_JOB_CREATE_LOCK = threading.Lock()
+
+# Automatic sync refuses to delete a large fraction of a source in one pass;
+# this protects against partially mounted drives or interrupted directory scans.
+_AUTO_DELETE_MIN_COUNT = 5
+_AUTO_DELETE_RATIO = 0.2
+
 
 def _is_public_ip(address: str) -> bool:
     try:
@@ -136,6 +150,7 @@ def source_payload(row: dict, document_count: int | None = None) -> dict:
         "enabled": bool(row.get("enabled", 1)),
         "document_count": document_count,
         "last_scan_at": row.get("last_scan_at"),
+        "next_scan_at": None,
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
     }
@@ -315,7 +330,9 @@ def latest_folder_sync_job(source_id: str) -> dict | None:
     )
 
 
-def create_folder_sync_job(source_id: str) -> dict:
+def create_folder_sync_job(source_id: str, *, trigger: str = "manual") -> dict:
+    if trigger not in SYNC_TRIGGERS:
+        trigger = "manual"
     source = db.query_one("SELECT * FROM folder_sources WHERE id = ?", (source_id,))
     if source is None:
         raise KeyError(source_id)
@@ -324,16 +341,24 @@ def create_folder_sync_job(source_id: str) -> dict:
     db.execute(
         """
         INSERT INTO folder_sync_jobs
-            (id, source_id, kb_id, status, progress, processed, total, added, updated,
-             removed, skipped, errors, error, cancel_requested, started_at, finished_at,
-             created_at, updated_at)
-        VALUES (?, ?, ?, 'queued', 0, 0, 0, 0, 0, 0, 0, '[]', NULL, 0, NULL, NULL, ?, ?)
+            (id, source_id, kb_id, status, trigger, progress, processed, total,
+             added, updated, removed, skipped, errors, error, cancel_requested,
+             started_at, finished_at, created_at, updated_at)
+        VALUES (?, ?, ?, 'queued', ?, 0, 0, 0, 0, 0, 0, 0, '[]', NULL, 0, NULL, NULL, ?, ?)
         """,
-        (job_id, source_id, source["kb_id"], timestamp, timestamp),
+        (job_id, source_id, source["kb_id"], trigger, timestamp, timestamp),
     )
     row = db.query_one("SELECT * FROM folder_sync_jobs WHERE id = ?", (job_id,))
     assert row is not None
     return row
+
+
+def begin_folder_sync_job(source_id: str, *, trigger: str = "manual") -> dict | None:
+    """Atomically create a sync job unless the source already has an active one."""
+    with _JOB_CREATE_LOCK:
+        if active_folder_sync_job(source_id) is not None:
+            return None
+        return create_folder_sync_job(source_id, trigger=trigger)
 
 
 def cancel_folder_sync_job(source_id: str) -> dict | None:
@@ -407,9 +432,9 @@ def _finish_sync_job(
         int(processed * 100 / total) if total > 0 else 0
     )
     db.execute(
-        "UPDATE folder_sync_jobs SET status = ?, progress = ?, processed = ?, total = ?,"
-        " added = ?, updated = ?, removed = ?, skipped = ?, errors = ?, error = ?,"
-        " finished_at = ?, updated_at = ? WHERE id = ?",
+        "UPDATE folder_sync_jobs SET status = ?, stage = '', progress = ?, processed = ?,"
+        " total = ?, added = ?, updated = ?, removed = ?, skipped = ?, errors = ?,"
+        " error = ?, finished_at = ?, updated_at = ? WHERE id = ?",
         (
             status,
             progress,
@@ -429,12 +454,23 @@ def _finish_sync_job(
 
 
 def sync_folder_source(source_id: str, *, job_id: str | None = None) -> dict:
+    with _SYNC_EXECUTION_LOCK:
+        return _sync_folder_source_impl(source_id, job_id=job_id)
+
+
+def _sync_folder_source_impl(source_id: str, *, job_id: str | None = None) -> dict:
     source = db.query_one("SELECT * FROM folder_sources WHERE id = ?", (source_id,))
     if source is None:
         raise KeyError(source_id)
     root = Path(source["path"])
     if not root.is_dir():
         raise ValueError(f"文件夹不存在或无法访问：{source['path']}")
+    trigger = "manual"
+    if job_id:
+        job_row = db.query_one(
+            "SELECT trigger FROM folder_sync_jobs WHERE id = ?", (job_id,)
+        )
+        trigger = str((job_row or {}).get("trigger") or "manual")
 
     summary: dict = {
         "added": 0,
@@ -449,7 +485,8 @@ def sync_folder_source(source_id: str, *, job_id: str | None = None) -> dict:
     if job_id:
         timestamp = db.now()
         claimed = db.execute(
-            "UPDATE folder_sync_jobs SET status = 'running', started_at = ?, updated_at = ?"
+            "UPDATE folder_sync_jobs SET status = 'running', stage = 'scanning',"
+            " started_at = ?, updated_at = ?"
             " WHERE id = ? AND status = 'queued'",
             (timestamp, timestamp, job_id),
         )
@@ -481,6 +518,7 @@ def sync_folder_source(source_id: str, *, job_id: str | None = None) -> dict:
         return bool(job_id and _sync_job_cancel_requested(job_id))
 
     candidates: list[tuple[Path, Path]] = []
+    scan_complete = True
     try:
         for path in root.rglob("*"):
             if cancelled():
@@ -496,8 +534,10 @@ def sync_folder_source(source_id: str, *, job_id: str | None = None) -> dict:
                     continue
                 candidates.append((path, relative))
             except OSError as exc:
+                scan_complete = False
                 summary["errors"].append(f"{path.name}: {exc}")
     except OSError as exc:
+        scan_complete = False
         summary["errors"].append(str(exc))
 
     candidates.sort(key=lambda item: item[1].as_posix())
@@ -519,10 +559,28 @@ def sync_folder_source(source_id: str, *, job_id: str | None = None) -> dict:
             rel = relative.as_posix()
             seen.add(rel)
             try:
-                if path.stat().st_size > max_bytes:
+                stat = path.stat()
+                if stat.st_size > max_bytes:
                     summary["skipped"] += 1
                     summary["errors"].append(f"{rel}: 超过大小限制（{settings.max_upload_mb}MB）")
                     continue
+                mtime_ns = int(stat.st_mtime_ns)
+                existing = by_path.get(rel)
+                if existing is not None:
+                    status = existing.get("status")
+                    healthy = status == "ready" or (
+                        status in {"pending", "processing", "indexed"}
+                        and not existing.get("error")
+                    )
+                    same_meta = (
+                        int(existing.get("source_mtime_ns") or 0) == mtime_ns
+                        and int(existing.get("size") or 0) == stat.st_size
+                    )
+                    # Fast path for periodic scans: unchanged mtime+size avoids
+                    # reading and hashing the whole file.
+                    if same_meta and healthy:
+                        summary["skipped"] += 1
+                        continue
                 data = path.read_bytes()
                 if not data:
                     summary["skipped"] += 1
@@ -533,7 +591,6 @@ def sync_folder_source(source_id: str, *, job_id: str | None = None) -> dict:
                     summary["errors"].append(f"{rel}: 不支持的文件类型")
                     continue
                 digest = hashlib.sha256(data).hexdigest()
-                existing = by_path.get(rel)
                 if existing is not None:
                     status = existing.get("status")
                     healthy = status == "ready" or (
@@ -545,6 +602,10 @@ def sync_folder_source(source_id: str, *, job_id: str | None = None) -> dict:
                         and existing.get("ext") == ext
                         and healthy
                     ):
+                        db.execute(
+                            "UPDATE documents SET source_mtime_ns = ?, size = ? WHERE id = ?",
+                            (mtime_ns, stat.st_size, existing["id"]),
+                        )
                         summary["skipped"] += 1
                         continue
                     doc_id = existing["id"]
@@ -556,11 +617,21 @@ def sync_folder_source(source_id: str, *, job_id: str | None = None) -> dict:
                         """
                         UPDATE documents
                         SET name = ?, path = ?, ext = ?, size = ?, content_hash = ?,
-                            status = 'pending', error = NULL, chunk_count = 0, char_count = 0,
-                            parser_version = '', progress = 0, stage = '排队中', updated_at = ?
+                            source_mtime_ns = ?, status = 'pending', error = NULL,
+                            chunk_count = 0, char_count = 0, parser_version = '',
+                            progress = 0, stage = '排队中', updated_at = ?
                         WHERE id = ?
                         """,
-                        (rel, str(target), ext, len(data), digest, db.now(), doc_id),
+                        (
+                            rel,
+                            str(target),
+                            ext,
+                            len(data),
+                            digest,
+                            mtime_ns,
+                            db.now(),
+                            doc_id,
+                        ),
                     )
                     old_hash = str(existing.get("content_hash") or "")
                     if old_hash:
@@ -583,8 +654,9 @@ def sync_folder_source(source_id: str, *, job_id: str | None = None) -> dict:
                     """
                     INSERT INTO documents
                         (id, kb_id, name, path, ext, size, status, error, chunk_count, char_count,
-                         content_hash, progress, stage, source_id, source_path, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, 'pending', NULL, 0, 0, ?, 0, '排队中', ?, ?, ?, ?)
+                         content_hash, source_mtime_ns, progress, stage, source_id, source_path,
+                         created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, 'pending', NULL, 0, 0, ?, ?, 0, '排队中', ?, ?, ?, ?)
                     """,
                     (
                         doc_id,
@@ -594,6 +666,7 @@ def sync_folder_source(source_id: str, *, job_id: str | None = None) -> dict:
                         ext,
                         len(data),
                         digest,
+                        mtime_ns,
                         source_id,
                         rel,
                         timestamp,
@@ -604,6 +677,7 @@ def sync_folder_source(source_id: str, *, job_id: str | None = None) -> dict:
                 summary["added"] += 1
                 summary["pending_ids"].append(doc_id)
             except OSError as exc:
+                scan_complete = False
                 summary["errors"].append(f"{rel}: {exc}")
             finally:
                 if job_id:
@@ -627,23 +701,63 @@ def sync_folder_source(source_id: str, *, job_id: str | None = None) -> dict:
                     )
 
     if not summary["cancelled"]:
-        for rel, doc in by_path.items():
-            if rel and rel not in seen:
-                if ingestion.delete_document(doc["id"]):
-                    summary["removed"] += 1
+        missing = [
+            (rel, doc)
+            for rel, doc in by_path.items()
+            if rel and rel not in seen
+        ]
+        if missing:
+            skip_delete_reason = ""
+            if not scan_complete:
+                skip_delete_reason = "文件夹扫描不完整，已跳过删除可能已移除的文档"
+            elif (
+                trigger in AUTOMATIC_SYNC_TRIGGERS
+                and len(missing) > _AUTO_DELETE_MIN_COUNT
+                and len(missing) > len(by_path) * _AUTO_DELETE_RATIO
+            ):
+                skip_delete_reason = (
+                    f"检测到 {len(missing)} 篇文档可能已删除，已跳过自动删除以防误删，"
+                    "请手动同步确认"
+                )
+            if skip_delete_reason:
+                summary["errors"].append(skip_delete_reason)
+            else:
+                for _rel, doc in missing:
+                    if ingestion.delete_document(doc["id"]):
+                        summary["removed"] += 1
 
         timestamp = db.now()
         db.execute(
             "UPDATE folder_sources SET last_scan_at = ?, updated_at = ? WHERE id = ?",
             (timestamp, timestamp, source_id),
         )
-        _finish_sync_job(
-            job_id,
-            "done",
-            processed=processed,
-            total=len(candidates),
-            summary=summary,
-        )
+        summary["deferred"] = bool(job_id and summary["pending_ids"])
+        if job_id and summary["pending_ids"]:
+            # Keep the job running while documents are parsed and embedded.
+            db.execute(
+                "UPDATE folder_sync_jobs SET stage = 'processing', processing_total = ?,"
+                " processing_done = 0, progress = 0, processed = ?, added = ?, updated = ?,"
+                " removed = ?, skipped = ?, errors = ?, updated_at = ? WHERE id = ?",
+                (
+                    len(summary["pending_ids"]),
+                    processed,
+                    summary["added"],
+                    summary["updated"],
+                    summary["removed"],
+                    summary["skipped"],
+                    json.dumps(summary["errors"], ensure_ascii=False),
+                    timestamp,
+                    job_id,
+                ),
+            )
+        else:
+            _finish_sync_job(
+                job_id,
+                "done",
+                processed=processed,
+                total=len(candidates),
+                summary=summary,
+            )
     else:
         _finish_sync_job(
             job_id,
@@ -656,27 +770,86 @@ def sync_folder_source(source_id: str, *, job_id: str | None = None) -> dict:
 
     row = _source_row(source_id)
     summary["source"] = source_payload(row) if row is not None else None
+    summary["scan_complete"] = scan_complete
     return summary
 
 
 def run_folder_sync_job(source_id: str, job_id: str) -> None:
-    """Background runner for an asynchronous folder sync job."""
+    """Background runner for an asynchronous folder sync job.
+
+    The job stays ``running`` until the scan has finished and every newly
+    created/updated document has been parsed and embedded.
+    """
     try:
-        summary = sync_folder_source(source_id, job_id=job_id)
-    except Exception as exc:  # noqa: BLE001 - surfaced on the job record
-        logger.warning("folder sync job %s failed: %s", job_id, exc)
-        timestamp = db.now()
-        db.execute(
-            "UPDATE folder_sync_jobs SET status = 'failed', error = ?, finished_at = ?,"
-            " updated_at = ? WHERE id = ? AND status IN ('queued', 'running')",
-            (str(exc)[:1000], timestamp, timestamp, job_id),
-        )
-        return
-    for doc_id in summary.get("pending_ids", []):
+        with _SYNC_EXECUTION_LOCK:
+            try:
+                summary = _sync_folder_source_impl(source_id, job_id=job_id)
+            except Exception as exc:  # noqa: BLE001 - surfaced on the job record
+                logger.warning("folder sync job %s failed: %s", job_id, exc)
+                timestamp = db.now()
+                db.execute(
+                    "UPDATE folder_sync_jobs SET status = 'failed', stage = '', error = ?,"
+                    " finished_at = ?, updated_at = ?"
+                    " WHERE id = ? AND status IN ('queued', 'running')",
+                    (str(exc)[:1000], timestamp, timestamp, job_id),
+                )
+                return
+            if summary.get("cancelled"):
+                return
+            pending_ids = list(summary.get("pending_ids", []))
+            total = int(summary.get("total") or 0)
+            if pending_ids and job_id:
+                total_processing = len(pending_ids)
+                done = 0
+                for index, doc_id in enumerate(pending_ids):
+                    if _sync_job_cancel_requested(job_id):
+                        # The scan already created/updated these documents; mark
+                        # unprocessed ones cancelled so the next sync retries them.
+                        timestamp = db.now()
+                        for remaining_id in pending_ids[index:]:
+                            db.execute(
+                                "UPDATE documents SET status = 'cancelled', error = NULL,"
+                                " progress = 0, stage = '', updated_at = ?"
+                                " WHERE id = ? AND status IN ('pending', 'processing')",
+                                (timestamp, remaining_id),
+                            )
+                        _finish_sync_job(
+                            job_id,
+                            "cancelled",
+                            processed=total,
+                            total=total,
+                            summary=summary,
+                            error="用户取消同步",
+                        )
+                        return
+                    try:
+                        ingestion.process_document(doc_id)
+                    except Exception:  # noqa: BLE001
+                        logger.warning(
+                            "folder document processing failed for %s", doc_id, exc_info=True
+                        )
+                    done += 1
+                    progress = int(done * 100 / total_processing) if total_processing else 100
+                    db.execute(
+                        "UPDATE folder_sync_jobs SET processing_done = ?, progress = ?,"
+                        " updated_at = ? WHERE id = ?",
+                        (done, progress, db.now(), job_id),
+                    )
+            if job_id and summary.get("deferred"):
+                _finish_sync_job(
+                    job_id,
+                    "done",
+                    processed=total,
+                    total=total,
+                    summary=summary,
+                )
+    finally:
         try:
-            ingestion.process_document(doc_id)
+            from . import folder_sync_scheduler
+
+            folder_sync_scheduler.notify()
         except Exception:  # noqa: BLE001
-            logger.warning("folder document processing failed for %s", doc_id, exc_info=True)
+            pass
 
 
 _MAX_OCR_IMAGES = 6

@@ -29,6 +29,7 @@ from .services import (
     embedding,
     eval_generation,
     evaluation as evaluation_service,
+    folder_sync_scheduler,
     ingestion,
     llm,
     rerank,
@@ -100,10 +101,16 @@ async def lifespan(_: FastAPI):
         logger.info("resuming %d interrupted document(s)", len(interrupted))
         ingestion.start_background_processing(interrupted)
     try:
-        sources_service.start_startup_folder_sync()
+        folder_sync_scheduler.start()
     except Exception:  # noqa: BLE001 - never block startup on folder sync
         logger.warning("startup folder sync failed", exc_info=True)
-    yield
+    try:
+        yield
+    finally:
+        try:
+            folder_sync_scheduler.stop()
+        except Exception:  # noqa: BLE001
+            logger.warning("folder sync scheduler shutdown failed", exc_info=True)
 
 
 app = FastAPI(

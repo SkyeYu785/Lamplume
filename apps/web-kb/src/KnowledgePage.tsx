@@ -25,6 +25,7 @@ import type {
   DocumentOut,
   DocumentPage,
   DocumentStatusSnapshot,
+  FolderAutoSyncInfo,
   FolderSource,
   FolderSyncJob,
   Health,
@@ -866,6 +867,17 @@ function isSyncJobActive(job: FolderSyncJob | null | undefined): boolean {
   return job?.status === 'queued' || job?.status === 'running';
 }
 
+function isAutoSyncTrigger(trigger: FolderSyncJob['trigger']): boolean {
+  return trigger === 'startup' || trigger === 'scheduled' || trigger === 'watch';
+}
+
+function autoTriggerLabel(trigger: FolderSyncJob['trigger']): string {
+  if (trigger === 'startup') return '启动';
+  if (trigger === 'scheduled') return '定时';
+  if (trigger === 'watch') return '监听';
+  return '手动';
+}
+
 function FolderSourcesModal({
   kb,
   onClose,
@@ -879,6 +891,10 @@ function FolderSourcesModal({
   const { confirm, dialog } = useConfirm();
   const [items, setItems] = useState<FolderSource[]>([]);
   const [jobs, setJobs] = useState<Record<string, FolderSyncJob>>({});
+  const [autoSync, setAutoSync] = useState<FolderAutoSyncInfo>({
+    enabled: true,
+    interval_minutes: 15,
+  });
   const [loading, setLoading] = useState(true);
   const [path, setPath] = useState('');
   const [adding, setAdding] = useState(false);
@@ -892,10 +908,14 @@ function FolderSourcesModal({
     setJobs(jobsRef.current);
   }, []);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (quiet = false) => {
     try {
-      const list = await api<FolderSource[]>(`/knowledge-bases/${kb.id}/sources`);
+      const [list, autoInfo] = await Promise.all([
+        api<FolderSource[]>(`/knowledge-bases/${kb.id}/sources`),
+        api<FolderAutoSyncInfo>('/sources/auto-sync').catch(() => null),
+      ]);
       setItems(list);
+      if (autoInfo) setAutoSync(autoInfo);
       const results = await Promise.allSettled(
         list.map((source) => api<FolderSyncJob>(`/sources/${source.id}/sync`)),
       );
@@ -910,7 +930,9 @@ function FolderSourcesModal({
       jobsRef.current = merged;
       setJobs(merged);
     } catch (error) {
-      toast(error instanceof Error ? error.message : String(error), 'err');
+      if (!quiet) {
+        toast(error instanceof Error ? error.message : String(error), 'err');
+      }
     } finally {
       setLoading(false);
     }
@@ -924,6 +946,16 @@ function FolderSourcesModal({
   loadRef.current = load;
   const onChangedRef = useRef(onChanged);
   onChangedRef.current = onChanged;
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      void loadRef.current(true);
+    }, 15000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const intervalMinutes = autoSync.interval_minutes || 15;
+  const autoSyncEnabled = autoSync.enabled;
 
   const activeKey = Object.values(jobs)
     .filter((job) => isSyncJobActive(job))
@@ -951,21 +983,29 @@ function FolderSourcesModal({
       }
       if (completed.length) {
         for (const job of completed) {
+          const auto = isAutoSyncTrigger(job.trigger);
           if (job.status === 'done') {
+            const changed = job.added + job.updated + job.removed > 0;
+            if (auto && !changed && job.errors.length === 0) {
+              // Background scans with nothing to do stay silent.
+              continue;
+            }
             const summary = `新增 ${job.added}，更新 ${job.updated}，移除 ${job.removed}，跳过 ${job.skipped}`;
+            const prefix = auto ? `自动同步（${autoTriggerLabel(job.trigger)}）完成` : '同步完成';
             toast(
               job.errors.length
-                ? `同步完成：${summary}；${job.errors.length} 个文件出错，可展开查看详情`
-                : `同步完成：${summary}`,
+                ? `${prefix}：${summary}；${job.errors.length} 个文件出错，可展开查看详情`
+                : `${prefix}：${summary}`,
               job.errors.length ? 'warn' : 'ok',
             );
           } else if (job.status === 'failed') {
-            toast(`同步失败：${job.error || '未知错误'}`, 'err');
+            const prefix = auto ? `自动同步（${autoTriggerLabel(job.trigger)}）失败` : '同步失败';
+            toast(`${prefix}：${job.error || '未知错误'}`, 'err');
           } else if (job.status === 'cancelled') {
             toast('已取消同步', 'warn');
           }
         }
-        await loadRef.current();
+        await loadRef.current(true);
         onChangedRef.current();
       }
       if (!disposed) {
@@ -1050,7 +1090,13 @@ function FolderSourcesModal({
       setItems((current) =>
         current.map((item) => (item.id === updated.id ? updated : item)),
       );
-      toast(enabled ? '已启用启动时自动同步' : '已停用启动时自动同步', 'ok');
+      toast(
+        enabled
+          ? `已启用自动同步（启动时 + 每 ${intervalMinutes} 分钟检查）`
+          : '已停用自动同步',
+        'ok',
+      );
+      window.setTimeout(() => void loadRef.current(true), 600);
     } catch (error) {
       toast(error instanceof Error ? error.message : String(error), 'err');
     } finally {
@@ -1087,7 +1133,10 @@ function FolderSourcesModal({
       }
     >
       <p className="muted modal-hint">
-        添加本地文件夹后，灯翎会递归扫描支持格式的文件并增量同步；点击同步会在后台执行并显示进度，可随时取消；可展开查看全部错误详情。勾选「自动同步」后，应用启动时也会自动同步。
+        添加本地文件夹后，灯翎会递归扫描支持格式的文件并增量同步；点击同步会在后台执行并显示进度，可随时取消；可展开查看全部错误详情。
+        {autoSyncEnabled
+          ? `勾选「自动同步」后，应用启动时会自动同步一次，运行期间每 ${intervalMinutes} 分钟自动检查（应用关闭后不会同步）。`
+          : '当前服务端已关闭自动同步调度，仅手动同步生效。'}
       </p>
       <form
         className="source-add"
@@ -1138,6 +1187,17 @@ function FolderSourcesModal({
                       ? `上次同步 ${fmtTime(source.last_scan_at)}`
                       : '尚未同步'}
                   </div>
+                  {source.enabled && autoSyncEnabled && !active ? (
+                    <div className="source-meta muted">
+                      自动同步：每 {intervalMinutes} 分钟检查
+                      {source.next_scan_at ? ` · 下次 ${fmtTime(source.next_scan_at)}` : ''}
+                    </div>
+                  ) : null}
+                  {source.enabled && !autoSyncEnabled ? (
+                    <div className="source-meta muted">
+                      自动同步已由服务端停用，仅手动同步生效
+                    </div>
+                  ) : null}
                   {active && job ? (
                     <div
                       className="source-progress"
@@ -1150,17 +1210,25 @@ function FolderSourcesModal({
                         <span style={{ width: `${Math.min(100, job.progress)}%` }} />
                       </div>
                       <span className="faint">
+                        {isAutoSyncTrigger(job.trigger) ? '自动同步 · ' : ''}
                         {job.cancel_requested
                           ? '正在取消…'
                           : job.status === 'queued'
                             ? '排队等待同步…'
-                            : `正在同步 ${job.processed}/${job.total}（${job.progress}%）`}
+                            : job.stage === 'processing'
+                              ? `正在处理文档 ${job.processing_done}/${job.processing_total}（${job.progress}%）`
+                              : job.total > 0
+                                ? `正在扫描 ${job.processed}/${job.total}（${job.progress}%）`
+                                : '正在扫描文件夹…'}
                       </span>
                     </div>
                   ) : null}
                   {!active && job && job.status === 'done' ? (
                     <div className="source-meta muted">
-                      上次同步：新增 {job.added}，更新 {job.updated}，移除 {job.removed}，跳过{' '}
+                      {isAutoSyncTrigger(job.trigger)
+                        ? `上次自动同步（${autoTriggerLabel(job.trigger)}）：`
+                        : '上次同步：'}
+                      新增 {job.added}，更新 {job.updated}，移除 {job.removed}，跳过{' '}
                       {job.skipped}
                     </div>
                   ) : null}
@@ -1188,7 +1256,11 @@ function FolderSourcesModal({
                 <div className="source-row-actions">
                   <label
                     className="source-toggle"
-                    title="启用后应用启动时会自动同步该文件夹"
+                    title={
+                      autoSyncEnabled
+                        ? `启用后在应用启动时及运行期间每 ${intervalMinutes} 分钟自动同步该文件夹（应用关闭后不会同步）`
+                        : '服务端已停用自动同步调度'
+                    }
                   >
                     <input
                       type="checkbox"
