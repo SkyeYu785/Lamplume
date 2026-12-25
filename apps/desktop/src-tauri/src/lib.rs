@@ -605,6 +605,13 @@ fn show_main_window(app: &AppHandle) {
     }
 }
 
+/// Reveal the window once the frontend has committed its first screen, avoiding
+/// a blank white native window while WebView2 is still starting up.
+#[tauri::command]
+fn notify_ui_ready(app: AppHandle) {
+    show_main_window(&app);
+}
+
 #[tauri::command]
 async fn test_provider(
     config: AppConfig,
@@ -709,7 +716,8 @@ pub fn run() {
             test_provider,
             open_target,
             open_data_dir,
-            default_data_dir
+            default_data_dir,
+            notify_ui_ready
         ])
         .setup(|app| {
             let log_file = app
@@ -750,6 +758,20 @@ pub fn run() {
                 tray_builder = tray_builder.icon(icon.clone());
             }
             tray_builder.build(app)?;
+            // Safety net: if the frontend never reports ready (e.g. script
+            // error), reveal the hidden window anyway instead of leaving the
+            // app invisible except for its tray icon.  Keep this well above
+            // cold WebView2 / dev-server startup time: showing the window
+            // before the first React frame reintroduces the blank white screen.
+            let fallback = app.handle().clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(30));
+                if let Some(window) = fallback.get_webview_window("main") {
+                    if !window.is_visible().unwrap_or(false) {
+                        show_main_window(&fallback);
+                    }
+                }
+            });
             Ok(())
         })
         .build(tauri::generate_context!())

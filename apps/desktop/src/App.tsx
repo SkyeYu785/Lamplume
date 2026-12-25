@@ -775,6 +775,13 @@ function App() {
     if (dirtyRef.current) await persistConfig();
   };
 
+  // The native window starts hidden (see tauri.conf.json); reveal it once
+  // React has committed the first screen so startup shows no white flash.
+  // Avoid requestAnimationFrame here: hidden WebView2 windows may suspend it.
+  useEffect(() => {
+    void invoke('notify_ui_ready').catch(() => {});
+  }, []);
+
   useEffect(() => {
     const load = async () => {
       try {
