@@ -22,6 +22,7 @@ import shutil
 import subprocess
 import tempfile
 from collections import Counter
+from dataclasses import dataclass
 from datetime import date, datetime
 from email import policy as email_policy
 from email.parser import BytesParser
@@ -1356,17 +1357,431 @@ def _pptx_chart_table(chart, title: str) -> Table | None:
         return None
 
 
-def _iter_pptx_shapes(shapes) -> Iterator[Any]:
+@dataclass
+class _PptxItem:
+    kind: str  # text | table | chart | visual
+    left: float
+    top: float
+    right: float
+    bottom: float
+    order: int = 0
+    text: str = ""
+    table: Table | None = None
+    font_size: float = 0.0
+
+    @property
+    def cx(self) -> float:
+        return (self.left + self.right) / 2
+
+    @property
+    def cy(self) -> float:
+        return (self.top + self.bottom) / 2
+
+
+_PPTX_ORDINAL_RE = re.compile(
+    r"^(?:0?\d{1,2}|[一二三四五六七八九十]{1,3})[.、．]?$"
+)
+
+
+def _pptx_shape_hidden(shape: Any) -> bool:
+    element = getattr(shape, "_element", None)
+    if element is None:
+        return False
+    for attribute in ("nvSpPr", "nvPicPr", "nvGraphicFramePr", "nvGrpSpPr", "nvCxnSpPr"):
+        non_visual = getattr(element, attribute, None)
+        if non_visual is not None:
+            properties = getattr(non_visual, "cNvPr", None)
+            return properties is not None and properties.get("hidden") in {"1", "true"}
+    return False
+
+
+def _pptx_chrome_placeholder(shape: Any) -> bool:
+    if not getattr(shape, "is_placeholder", False):
+        return False
+    try:
+        from pptx.enum.shapes import PP_PLACEHOLDER
+
+        placeholder_type = shape.placeholder_format.type
+    except Exception:  # noqa: BLE001
+        return False
+    chrome = {
+        getattr(PP_PLACEHOLDER, name, None)
+        for name in ("FOOTER", "SLIDE_NUMBER", "DATE", "HEADER")
+    } - {None}
+    return placeholder_type in chrome
+
+
+def _pptx_apply_transform(
+    transform: tuple[float, float, float, float],
+    box: tuple[float, float, float, float] | None,
+) -> tuple[float, float, float, float] | None:
+    if box is None:
+        return None
+    scale_x, scale_y, offset_x, offset_y = transform
+    left, top, right, bottom = box
+    x1 = offset_x + left * scale_x
+    x2 = offset_x + right * scale_x
+    y1 = offset_y + top * scale_y
+    y2 = offset_y + bottom * scale_y
+    return (min(x1, x2), min(y1, y2), max(x1, x2), max(y1, y2))
+
+
+def _pptx_group_transform(
+    shape: Any,
+    parent: tuple[float, float, float, float],
+) -> tuple[float, float, float, float]:
+    try:
+        xfrm = shape._element.grpSpPr.xfrm
+        off_x, off_y = float(xfrm.off.x), float(xfrm.off.y)
+        ext_x, ext_y = float(xfrm.ext.cx), float(xfrm.ext.cy)
+        ch_x, ch_y = float(xfrm.chOff.x), float(xfrm.chOff.y)
+        ch_ext_x, ch_ext_y = float(xfrm.chExt.cx), float(xfrm.chExt.cy)
+        scale_x = ext_x / ch_ext_x if ch_ext_x else 1.0
+        scale_y = ext_y / ch_ext_y if ch_ext_y else 1.0
+    except Exception:  # noqa: BLE001 - malformed group geometry
+        return parent
+    parent_sx, parent_sy, parent_tx, parent_ty = parent
+    new_sx = parent_sx * scale_x
+    new_sy = parent_sy * scale_y
+    new_tx = parent_tx + parent_sx * (off_x - ch_x * scale_x)
+    new_ty = parent_ty + parent_sy * (off_y - ch_y * scale_y)
+    return (new_sx, new_sy, new_tx, new_ty)
+
+
+def _pptx_text_lines(shape: Any, title: str) -> list[str]:
+    lines: list[str] = []
+    for paragraph in shape.text_frame.paragraphs:
+        indent = "  " * max(0, int(paragraph.level or 0))
+        raw = paragraph.text.replace("\v", "\n")
+        for piece in raw.split("\n"):
+            line = piece.strip()
+            if not line:
+                continue
+            if title and " ".join(line.split()) == title:
+                continue
+            if not any(character.isalnum() for character in line):
+                continue
+            lines.append(indent + line)
+    return lines
+
+
+def _pptx_font_size(shape: Any) -> float:
+    largest = 0.0
+    try:
+        for paragraph in shape.text_frame.paragraphs:
+            for run in paragraph.runs:
+                size = run.font.size
+                if size is not None:
+                    value = float(size.pt)
+                    if value > largest:
+                        largest = value
+    except Exception:  # noqa: BLE001
+        return largest
+    return largest
+
+
+def _pptx_collect_items(
+    shapes: Any,
+    *,
+    slide_width: float,
+    slide_height: float,
+    table_count: list[int],
+    transform: tuple[float, float, float, float] = (1.0, 1.0, 0.0, 0.0),
+    skip_element: Any = None,
+    order: list[int] | None = None,
+    title: str = "",
+) -> list[_PptxItem]:
     try:
         from pptx.enum.shapes import MSO_SHAPE_TYPE
     except Exception:  # noqa: BLE001
         MSO_SHAPE_TYPE = None  # type: ignore[assignment]
 
+    if order is None:
+        order = [0]
+    items: list[_PptxItem] = []
+
     for shape in shapes:
+        order[0] += 1
+        current_order = order[0]
+        if skip_element is not None and getattr(shape, "_element", None) is skip_element:
+            continue
+        if _pptx_shape_hidden(shape) or _pptx_chrome_placeholder(shape):
+            continue
+
+        box: tuple[float, float, float, float] | None = None
+        try:
+            left = getattr(shape, "left", None)
+            top = getattr(shape, "top", None)
+            width = getattr(shape, "width", None)
+            height = getattr(shape, "height", None)
+            if None not in (left, top, width, height):
+                box = _pptx_apply_transform(
+                    transform,
+                    (
+                        float(left),
+                        float(top),
+                        float(left) + float(width),
+                        float(top) + float(height),
+                    ),
+                )
+        except Exception:  # noqa: BLE001
+            box = None
+        if box is None:
+            box = (0.0, 1e12 + current_order, 0.0, 1e12 + current_order)
+
         if MSO_SHAPE_TYPE is not None and getattr(shape, "shape_type", None) == MSO_SHAPE_TYPE.GROUP:
-            yield from _iter_pptx_shapes(shape.shapes)
-        else:
-            yield shape
+            child_transform = _pptx_group_transform(shape, transform)
+            items.extend(
+                _pptx_collect_items(
+                    shape.shapes,
+                    slide_width=slide_width,
+                    slide_height=slide_height,
+                    table_count=table_count,
+                    transform=child_transform,
+                    order=order,
+                    title=title,
+                )
+            )
+            continue
+
+        if getattr(shape, "has_table", False) and shape.has_table:
+            table_count[0] += 1
+            table = _pptx_table(shape.table, title=f"表格 {table_count[0]}")
+            if table is not None and table.rows:
+                items.append(
+                    _PptxItem(
+                        kind="table",
+                        left=box[0],
+                        top=box[1],
+                        right=box[2],
+                        bottom=box[3],
+                        order=current_order,
+                        table=table,
+                    )
+                )
+            continue
+
+        if getattr(shape, "has_chart", False) and shape.has_chart:
+            chart = shape.chart
+            chart_title = ""
+            try:
+                if chart.has_title:
+                    chart_title = chart.chart_title.text_frame.text.strip()
+            except Exception:  # noqa: BLE001
+                chart_title = ""
+            table_count[0] += 1
+            chart_table = _pptx_chart_table(
+                chart, title=chart_title or f"图表 {table_count[0]}"
+            )
+            items.append(
+                _PptxItem(
+                    kind="chart",
+                    left=box[0],
+                    top=box[1],
+                    right=box[2],
+                    bottom=box[3],
+                    order=current_order,
+                    text=f"图表：{chart_title}" if chart_title else "",
+                    table=chart_table if chart_table is not None and chart_table.rows else None,
+                )
+            )
+            continue
+
+        if getattr(shape, "has_text_frame", False):
+            lines = _pptx_text_lines(shape, title)
+            if lines:
+                # Footers and page numbers sit in the bottom margin; this deck
+                # style also contains copied footer boxes that are no longer
+                # real placeholders.
+                if (
+                    box[1] >= slide_height * 0.9
+                    and box[3] <= slide_height * 1.08
+                    and len(lines) <= 2
+                ):
+                    continue
+                items.append(
+                    _PptxItem(
+                        kind="text",
+                        left=box[0],
+                        top=box[1],
+                        right=box[2],
+                        bottom=box[3],
+                        order=current_order,
+                        text="\n".join(lines),
+                        font_size=_pptx_font_size(shape),
+                    )
+                )
+                continue
+
+        # Pictures keep side-by-side columns from being sliced row by row.
+        if (
+            MSO_SHAPE_TYPE is not None
+            and getattr(shape, "shape_type", None) == MSO_SHAPE_TYPE.PICTURE
+            and box[2] - box[0] < slide_width * 0.8
+            and box[3] - box[1] < slide_height * 0.8
+        ):
+            items.append(
+                _PptxItem(
+                    kind="visual",
+                    left=box[0],
+                    top=box[1],
+                    right=box[2],
+                    bottom=box[3],
+                    order=current_order,
+                )
+            )
+
+    return items
+
+
+def _pptx_gaps(items: list[_PptxItem], *, horizontal: bool) -> list[tuple[float, float]]:
+    intervals = sorted(
+        (item.left, item.right) if horizontal else (item.top, item.bottom)
+        for item in items
+    )
+    gaps: list[tuple[float, float]] = []
+    if not intervals:
+        return gaps
+    current_end = intervals[0][1]
+    for start, end in intervals[1:]:
+        if start > current_end:
+            gaps.append((current_end, start))
+        current_end = max(current_end, end)
+    return gaps
+
+
+def _pptx_layout_order(items: list[_PptxItem]) -> list[_PptxItem]:
+    if len(items) <= 1:
+        return list(items)
+
+    y_gaps = _pptx_gaps(items, horizontal=False)
+    x_gaps = _pptx_gaps(items, horizontal=True)
+    y_cut = max(y_gaps, key=lambda gap: gap[1] - gap[0]) if y_gaps else None
+    x_cut = max(x_gaps, key=lambda gap: gap[1] - gap[0]) if x_gaps else None
+
+    # Prefer columns when the horizontal gutter is nearly as wide as the
+    # vertical one: multi-column slides (cards, diagrams) read better column by
+    # column, while tables of contents still split row by row.
+    if x_cut is not None and (
+        y_cut is None
+        or (x_cut[1] - x_cut[0]) >= (y_cut[1] - y_cut[0]) * 0.7
+    ):
+        boundary = (x_cut[0] + x_cut[1]) / 2
+        left = [item for item in items if item.cx < boundary]
+        right = [item for item in items if item.cx >= boundary]
+        if left and right:
+            return _pptx_layout_order(left) + _pptx_layout_order(right)
+
+    if y_cut is not None:
+        boundary = (y_cut[0] + y_cut[1]) / 2
+        top = [item for item in items if item.cy < boundary]
+        bottom = [item for item in items if item.cy >= boundary]
+        if top and bottom:
+            return _pptx_layout_order(top) + _pptx_layout_order(bottom)
+
+    if x_cut is not None:
+        boundary = (x_cut[0] + x_cut[1]) / 2
+        left = [item for item in items if item.cx < boundary]
+        right = [item for item in items if item.cx >= boundary]
+        if left and right:
+            return _pptx_layout_order(left) + _pptx_layout_order(right)
+
+    return sorted(items, key=lambda item: (item.top, item.left, item.order))
+
+
+def _pptx_same_line(left: _PptxItem, right: _PptxItem) -> bool:
+    left_text = left.text.strip()
+    right_text = right.text.strip()
+    if "\n" in left_text or "\n" in right_text:
+        return False
+    if max(len(left_text), len(right_text)) > 20:
+        return False
+    left_height = left.bottom - left.top
+    right_height = right.bottom - right.top
+    minimum_height = min(left_height, right_height)
+    if minimum_height <= 0:
+        return False
+    overlap = min(left.bottom, right.bottom) - max(left.top, right.top)
+    if overlap < minimum_height * 0.5:
+        return False
+    gap = right.left - left.right
+    return -minimum_height * 0.5 <= gap <= minimum_height * 0.6
+
+
+def _pptx_normalize_order(
+    items: list[_PptxItem], *, has_title: bool = False
+) -> list[_PptxItem]:
+    merged: list[_PptxItem] = []
+    for item in items:
+        if (
+            merged
+            and item.kind == "text"
+            and merged[-1].kind == "text"
+            and _pptx_same_line(merged[-1], item)
+        ):
+            previous = merged[-1]
+            left_text = previous.text.strip()
+            right_text = item.text.strip()
+            previous.text = left_text + " " + right_text
+            previous.right = max(previous.right, item.right)
+            previous.top = min(previous.top, item.top)
+            previous.bottom = max(previous.bottom, item.bottom)
+            continue
+        merged.append(item)
+
+    content_count = sum(1 for item in merged if item.kind != "visual")
+    ordered: list[_PptxItem] = []
+    for item in merged:
+        if item.kind == "visual":
+            continue
+        if (
+            item.kind == "text"
+            and (has_title or content_count > 1)
+            and _PPTX_ORDINAL_RE.match(item.text.strip())
+        ):
+            continue
+        ordered.append(item)
+    return ordered
+
+
+def _pptx_title_text(item: _PptxItem) -> str:
+    return " ".join(item.text.split())
+
+
+def _pptx_infer_title(
+    items: list[_PptxItem], slide_height: float
+) -> tuple[str, _PptxItem | None]:
+    candidates = [
+        item
+        for item in items
+        if item.kind == "text"
+        and not _PPTX_ORDINAL_RE.match(item.text.strip())
+        and item.text.strip().count("\n") <= 2
+        and len(_pptx_title_text(item)) <= 80
+    ]
+    top_candidates = [
+        item for item in candidates if item.top <= slide_height * 0.22
+    ]
+    if top_candidates:
+        title_item = min(
+            top_candidates, key=lambda item: (item.top, item.left, item.order)
+        )
+        return _pptx_title_text(title_item), title_item
+
+    # Section dividers and quote slides place the title mid-slide, but it is
+    # still the largest type on the page. Ignore oversized ordinal markers.
+    font_candidates = [
+        item
+        for item in candidates
+        if item.font_size >= 24 and item.top <= slide_height * 0.65
+    ]
+    if not font_candidates:
+        return "", None
+    title_item = min(
+        font_candidates,
+        key=lambda item: (-item.font_size, item.top, item.left, item.order),
+    )
+    return _pptx_title_text(title_item), title_item
 
 
 def _parse_pptx(path: Path) -> ParsedDocument:
@@ -1376,17 +1791,45 @@ def _parse_pptx(path: Path) -> ParsedDocument:
         raise ParseError("缺少 python-pptx 依赖，无法解析 PPTX") from exc
 
     presentation = Presentation(str(path))
+    slide_width = float(presentation.slide_width or 1)
+    slide_height = float(presentation.slide_height or 1)
     sections: list[Section] = []
-    table_count = 0
+    table_count = [0]
 
     for number, slide in enumerate(presentation.slides, start=1):
-        blocks: list[str] = []
         title_shape = slide.shapes.title
         title = ""
+        skip_element = None
         if title_shape is not None and getattr(title_shape, "has_text_frame", False):
-            title = title_shape.text.strip()
+            title = " ".join(title_shape.text.split())
             if title:
-                blocks.append(f"# {title}")
+                skip_element = title_shape._element
+
+        items = _pptx_collect_items(
+            slide.shapes,
+            slide_width=slide_width,
+            slide_height=slide_height,
+            table_count=table_count,
+            skip_element=skip_element,
+            title=title,
+        )
+        if not title:
+            title, title_item = _pptx_infer_title(items, slide_height)
+            if title_item is not None:
+                items.remove(title_item)
+        for item in items:
+            if item.kind == "text" and title:
+                kept = [
+                    line
+                    for line in item.text.split("\n")
+                    if " ".join(line.split()) != title
+                ]
+                item.text = "\n".join(kept)
+
+        ordered = _pptx_normalize_order(
+            _pptx_layout_order(items), has_title=bool(title)
+        )
+        blocks: list[str] = [f"# {title}"] if title else []
 
         def flush_blocks() -> None:
             nonlocal blocks
@@ -1395,45 +1838,21 @@ def _parse_pptx(path: Path) -> ParsedDocument:
                 sections.append(Section(text=text, page=number))
             blocks = []
 
-        for shape in _iter_pptx_shapes(slide.shapes):
-            if getattr(shape, "has_table", False) and shape.has_table:
-                table_count += 1
-                table = _pptx_table(shape.table, title=f"表格 {table_count}")
-                if table is not None and table.rows:
-                    flush_blocks()
-                    sections.append(Section(table=table, page=number))
+        for item in ordered:
+            if item.kind == "text":
+                if item.text.strip():
+                    blocks.append(item.text)
                 continue
-
-            if getattr(shape, "has_chart", False) and shape.has_chart:
-                chart = shape.chart
-                chart_title = ""
-                try:
-                    if chart.has_title:
-                        chart_title = chart.chart_title.text_frame.text.strip()
-                except Exception:  # noqa: BLE001
-                    chart_title = ""
-                table_count += 1
-                chart_table = _pptx_chart_table(chart, title=chart_title or f"图表 {table_count}")
-                if chart_title:
-                    blocks.append(f"图表：{chart_title}")
-                if chart_table is not None and chart_table.rows:
-                    flush_blocks()
-                    sections.append(Section(table=chart_table, page=number))
-                continue
-
-            if not getattr(shape, "has_text_frame", False):
-                continue
-            for paragraph in shape.text_frame.paragraphs:
-                line = "".join(run.text for run in paragraph.runs).strip()
-                if not line or line == title:
-                    continue
-                indent = "  " * max(0, int(paragraph.level or 0))
-                blocks.append(indent + line)
+            if item.kind == "chart" and item.text:
+                blocks.append(item.text)
+            if item.table is not None:
+                flush_blocks()
+                sections.append(Section(table=item.table, page=number))
 
         if getattr(slide, "has_notes_slide", False):
             notes = slide.notes_slide.notes_text_frame.text.strip()
             if notes:
-                blocks.append("备注：" + notes.replace("\n", " "))
+                blocks.append("备注：" + " ".join(notes.split()))
 
         flush_blocks()
 

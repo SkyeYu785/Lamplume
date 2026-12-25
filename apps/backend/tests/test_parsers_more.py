@@ -53,6 +53,67 @@ def test_pptx_is_parsed_with_slides_tables_and_notes(tmp_path):
     assert tables[0].rows == [["E-201", "75℃"], ["GA-75", "95℃"]]
 
 
+def _add_pptx_textbox(slide, text, left, top, width, height):
+    box = slide.shapes.add_textbox(left, top, width, height)
+    box.text_frame.text = text
+    return box
+
+
+def test_pptx_reads_visual_order_and_merges_toc_rows(tmp_path):
+    presentation = Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+    # Insert in scrambled z-order: the parser must sort by slide position.
+    _add_pptx_textbox(slide, "标准化对象", Inches(1.9), Inches(2), Inches(4), Inches(0.4))
+    _add_pptx_textbox(slide, "可行性", Inches(1.9), Inches(2.7), Inches(4), Inches(0.4))
+    _add_pptx_textbox(slide, "01.", Inches(1), Inches(2), Inches(0.8), Inches(0.4))
+    _add_pptx_textbox(slide, "02.", Inches(1), Inches(2.7), Inches(0.8), Inches(0.4))
+    _add_pptx_textbox(slide, "目录", Inches(8), Inches(0.4), Inches(2), Inches(0.5))
+    path = tmp_path / "toc.pptx"
+    presentation.save(path)
+
+    parsed = parse_file(path)
+    text = "\n".join(section.text for section in parsed.sections if section.text)
+    lines = [line for line in text.splitlines() if line.strip()]
+    assert lines[0] == "# 目录"
+    assert "01. 标准化对象" in lines
+    assert "02. 可行性" in lines
+    assert lines.index("01. 标准化对象") < lines.index("02. 可行性")
+    assert "01.\n标准化对象" not in text
+
+
+def test_pptx_orders_tables_by_position_and_drops_duplicate_title_and_footer(tmp_path):
+    presentation = Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+    table = slide.shapes.add_table(2, 2, Inches(0.5), Inches(2.3), Inches(8), Inches(1)).table
+    values = [["编号", "说明"], ["E-201", "设备巡检"]]
+    for row, cells in enumerate(values):
+        for column, value in enumerate(cells):
+            table.cell(row, column).text = value
+    # Scrambled insertion order, including a misplaced footer and a duplicated
+    # title line inside a content box.
+    _add_pptx_textbox(slide, "结论：符合要求", Inches(0.5), Inches(5.5), Inches(8), Inches(0.4))
+    _add_pptx_textbox(slide, "总体情况\n国内现有标准未覆盖该接口。", Inches(0.5), Inches(1.5), Inches(8), Inches(0.6))
+    _add_pptx_textbox(slide, "国内标准现状", Inches(0.3), Inches(1), Inches(4), Inches(0.4))
+    _add_pptx_textbox(slide, "页脚单位", Inches(3), Inches(7.05), Inches(4), Inches(0.3))
+    _add_pptx_textbox(slide, "总体情况", Inches(3), Inches(0.3), Inches(6), Inches(0.5))
+    path = tmp_path / "ordered.pptx"
+    presentation.save(path)
+
+    parsed = parse_file(path)
+    texts = [section.text for section in parsed.sections if section.text]
+    tables = [section.table for section in parsed.sections if section.table is not None]
+
+    assert texts[0].startswith("# 总体情况")
+    assert texts[0].count("总体情况") == 1
+    assert texts[0].index("国内标准现状") < texts[0].index("国内现有标准")
+    assert texts[-1] == "结论：符合要求"
+    assert "页脚单位" not in "\n".join(texts)
+    assert len(tables) == 1 and tables[0].headers == ["编号", "说明"]
+    table_index = next(i for i, section in enumerate(parsed.sections) if section.table is not None)
+    text_indexes = [i for i, section in enumerate(parsed.sections) if section.text]
+    assert text_indexes[0] < table_index < text_indexes[-1]
+
+
 def test_eml_extracts_headers_and_drops_quoted_reply(tmp_path):
     path = tmp_path / "mail.eml"
     path.write_bytes(

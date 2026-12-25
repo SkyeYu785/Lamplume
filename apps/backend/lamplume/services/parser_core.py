@@ -23,7 +23,7 @@ from .text import normalize
 
 # Bump whenever parsing behaviour changes so stored documents can be flagged
 # as outdated and re-parsed after an upgrade.
-PARSER_VERSION = "2026.12.4"
+PARSER_VERSION = "2026.12.5"
 
 # Safety ceiling for very large spreadsheets. Hitting it is always reported in
 # the parse quality report so data is never dropped silently.
