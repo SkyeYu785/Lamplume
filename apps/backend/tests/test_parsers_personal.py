@@ -921,6 +921,39 @@ def test_pdf_text_layer_preserves_hyperlinks(tmp_path):
     assert "[TensorFlow](https://www.tensorflow.org/)" in chunk_text
 
 
+def test_pdf_layout_rebuilds_headings_code_and_paragraphs(tmp_path):
+    from reportlab.pdfgen import canvas
+
+    path = tmp_path / "layout.pdf"
+    pdf = canvas.Canvas(str(path))
+    pdf.setFont("Helvetica-Bold", 20)
+    pdf.drawString(72, 760, "Guide")
+    pdf.setFont("Helvetica-Bold", 10)
+    pdf.drawString(72, 735, "Introduction")
+    pdf.setFont("Helvetica", 10)
+    pdf.drawString(72, 715, "First body line that should")
+    pdf.drawString(72, 703, "continue on one paragraph.")
+    pdf.setFont("Courier", 8)
+    pdf.drawString(72, 680, "int main() {")
+    pdf.drawString(72, 668, "  return 0;")
+    pdf.drawString(72, 656, "}")
+    pdf.setFont("Helvetica-Bold", 16)
+    pdf.drawString(72, 630, "Guidelines")
+    pdf.showPage()
+    pdf.save()
+
+    parsed = parse_file(path)
+    text = "\n".join(section.text for section in parsed.sections if section.text)
+
+    assert text.startswith("# Guide")
+    assert "## Introduction" in text
+    assert "## Guidelines" in text
+    assert "First body line that should continue on one paragraph." in text
+    assert "```" in text
+    assert "int main() {" in text
+    assert "int main() {  return 0; }" not in text
+
+
 def test_pdf_links_escape_markdown_special_characters(tmp_path):
     from reportlab.pdfbase import pdfmetrics
     from reportlab.pdfgen import canvas

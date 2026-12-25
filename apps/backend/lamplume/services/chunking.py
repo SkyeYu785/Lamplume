@@ -358,16 +358,52 @@ def _group_bounds(group: list[Part]) -> tuple[int, int] | None:
     return min(starts), max(ends)
 
 
+_WORD_CHARS = frozenset(
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"
+)
+_OVERLAP_LEADING_PUNCT = " \t\r\n.,;:!?)]}%/"
+
+
+_STRUCTURED_LINE_RE = re.compile(r"^(?:[-*+]\s|\d+[.)]\s|#{1,6}\s|```|~~~|\|)")
+
+
+def _trim_overlap_start(text: str, start: int) -> int:
+    """Move a character cut forward to the next safe word/line boundary."""
+    length = len(text)
+    if start <= 0 or start >= length:
+        return start
+    line_start = text.rfind("\n", 0, start) + 1
+    line_end = text.find("\n", start)
+    if line_end == -1:
+        line_end = length
+    current_line = text[line_start:line_end]
+    # Cutting inside a list item or heading loses its marker; start at the next
+    # line instead so the overlap never duplicates a broken bullet.
+    if line_start > 0 and _STRUCTURED_LINE_RE.match(current_line.lstrip()):
+        return line_end + 1 if line_end < length else length
+    if text[start] in _WORD_CHARS and text[start - 1] in _WORD_CHARS:
+        while start < length and text[start] in _WORD_CHARS:
+            start += 1
+    while start < length and text[start] in _OVERLAP_LEADING_PUNCT:
+        start += 1
+    return start
+
+
 def _overlap_tail(text: str, max_tokens: int) -> str:
-    """Trim an overlap tail without leaving a half Markdown link behind."""
+    """Trim an overlap tail without leaving a half Markdown link or word behind."""
     tail = trim_to_tokens(text, max_tokens)
     if not tail:
         return tail
     start = len(text) - len(tail)
     for match in _MD_LINK_RE.finditer(text):
         if match.start() < start < match.end():
-            tail = text[match.start() :]
+            start = match.start()
             break
+    start = _trim_overlap_start(text, start)
+    if start <= 0:
+        tail = text
+    else:
+        tail = text[start:]
     tail = re.sub(
         r"\[(?:\\.|[^\]\\\n])*\]\([^\s)]*$|\[(?:\\.|[^\]\\\n])*$", "", tail
     ).rstrip()

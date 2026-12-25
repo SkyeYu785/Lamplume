@@ -19,6 +19,7 @@ import io
 import logging
 import re
 import shutil
+import statistics
 import subprocess
 import tempfile
 from collections import Counter
@@ -57,7 +58,7 @@ from .pdf_text import (
     reflow,
     strip_boilerplate,
 )
-from .text import join_inline, normalize
+from .text import join_inline, map_compat, normalize
 
 logger = logging.getLogger(__name__)
 
@@ -234,6 +235,28 @@ def _line_with_links(line: dict[str, Any], links) -> str:
 
     if not spans:
         return text
+
+    # Some PDFs emit one link span per word. Merge a run of three or more
+    # spans that share a URI and are separated only by whitespace back into a
+    # single readable link, while leaving short spans (and their exact labels)
+    # untouched.
+    grouped: list[list[Any]] = []
+    index = 0
+    while index < len(spans):
+        end = index + 1
+        while (
+            end < len(spans)
+            and spans[end][2] == spans[index][2]
+            and not text[spans[end - 1][1] : spans[end][0]].strip()
+        ):
+            end += 1
+        if end - index >= 3:
+            grouped.append([spans[index][0], spans[end - 1][1], spans[index][2]])
+        else:
+            grouped.extend(spans[index:end])
+        index = end
+    spans = grouped
+
     parts: list[str] = []
     last = 0
     for start, end, uri in spans:
@@ -249,8 +272,454 @@ def _line_with_links(line: dict[str, Any], links) -> str:
     return "".join(parts)
 
 
+_BOLD_FONT_RE = re.compile(r"(bold|black|semibold|heavy)", re.IGNORECASE)
+_MONO_FONT_RE = re.compile(
+    r"(consol|courier|mono|menlo|inconsolata|sourcecodepro|fixed)", re.IGNORECASE
+)
+_META_HINTS = ("发表：", "创建者：", "上次更新者：", "更新时间：")
+_HEADING_END = ("。", "！", "？", "；", "!", "?", ";", "，", ",", ".")
+_COMMENT_HEADING_RE = re.compile(r"^\d+\s*(?:条?评论|comments?)$", re.IGNORECASE)
+_NOISE_LINE_RE = re.compile(r"^(?:无标签|no labels?)$", re.IGNORECASE)
+
+
+def _is_meta_line(plain: str) -> bool:
+    normalized = map_compat(plain)
+    return any(hint in normalized for hint in _META_HINTS)
+
+
+def _is_page_info_line(plain: str) -> bool:
+    """Confluence page-info bar: creator, last editor and update time."""
+    normalized = map_compat(plain)
+    return sum(1 for hint in _META_HINTS if hint in normalized) >= 2
+
+
+def _is_icon_char(char: dict[str, Any], token: str) -> bool:
+    font = str(char.get("fontname") or "").lower()
+    if "icon" in font:
+        return True
+    return any(0xE000 <= ord(value) <= 0xF8FF for value in token)
+
+
+def _color_is_blue(color: Any) -> bool:
+    if not isinstance(color, (list, tuple)) or len(color) < 3:
+        return False
+    try:
+        red, green, blue = (float(value) for value in color[:3])
+    except (TypeError, ValueError):
+        return False
+    return blue >= 0.55 and blue - red >= 0.2 and blue >= green + 0.1
+
+
+def _color_is_white(color: Any) -> bool:
+    if not isinstance(color, (list, tuple)) or len(color) < 3:
+        return False
+    try:
+        return all(float(value) >= 0.98 for value in color[:3])
+    except (TypeError, ValueError):
+        return False
+
+
+def _small_shape_anchors(page) -> list[tuple[float, float]]:
+    anchors: list[tuple[float, float]] = []
+    for attribute in ("curves", "rects"):
+        try:
+            shapes = getattr(page, attribute) or []
+        except Exception:  # noqa: BLE001 - shapes are best effort
+            shapes = []
+        for shape in shapes:
+            try:
+                x0, x1 = float(shape["x0"]), float(shape["x1"])
+                top, bottom = float(shape["top"]), float(shape["bottom"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            width, height = x1 - x0, bottom - top
+            if not (0 < width <= 8 and 0 < height <= 8 and width * height >= 0.5):
+                continue
+            fill_color = shape.get("non_stroking_color")
+            stroke_color = shape.get("stroking_color")
+            if _color_is_white(fill_color) and _color_is_white(stroke_color):
+                continue
+            anchors.append(((x0 + x1) / 2, (top + bottom) / 2))
+    return anchors
+
+
+def _layout_lines(page, links) -> list[dict[str, Any]]:
+    try:
+        raw_lines = page.extract_text_lines(strip=False)
+    except Exception:  # noqa: BLE001 - fall back to plain text
+        return []
+
+    lines: list[dict[str, Any]] = []
+    for raw in raw_lines:
+        chars = raw.get("chars") or []
+        valid: list[dict[str, Any]] = []
+        has_icon = False
+        for char in chars:
+            token = str(char.get("text") or "")
+            if not token:
+                continue
+            if _is_icon_char(char, token):
+                has_icon = True
+                continue
+            valid.append(char)
+        text = re.sub(r"[\ue000-\uf8ff]", "", str(raw.get("text") or ""))
+        if not text.strip() or not valid:
+            continue
+        if _NOISE_LINE_RE.match(map_compat(text).strip()):
+            continue
+        if _is_page_info_line(text):
+            continue
+        if has_icon and _is_meta_line(text):
+            text = re.sub(r"\s*Add Approval\s*$", "", text)
+
+        sizes: Counter[float] = Counter()
+        bold = mono = blue = total = 0
+        for char in valid:
+            token = str(char.get("text") or "")
+            weight = len(token.strip())
+            if not weight:
+                continue
+            total += weight
+            try:
+                sizes[round(float(char.get("size") or 0), 1)] += weight
+            except (TypeError, ValueError):
+                pass
+            font = str(char.get("fontname") or "").lower()
+            if _BOLD_FONT_RE.search(font):
+                bold += weight
+            if _MONO_FONT_RE.search(font):
+                mono += weight
+            if _color_is_blue(char.get("non_stroking_color")):
+                blue += weight
+        if not total or not sizes:
+            continue
+        try:
+            x0, x1 = float(raw["x0"]), float(raw["x1"])
+            top, bottom = float(raw["top"]), float(raw["bottom"])
+        except (KeyError, TypeError, ValueError):
+            continue
+
+        line = {
+            "plain": text.strip(),
+            "linked": _line_with_links({**raw, "text": text, "chars": valid}, links),
+            "x0": x0,
+            "x1": x1,
+            "top": top,
+            "bottom": bottom,
+            "size": sizes.most_common(1)[0][0],
+            "sizes": sizes,
+            "bold": bold / total,
+            "mono": mono / total >= 0.6,
+            "blue": blue / total,
+            "has_icon": has_icon,
+        }
+        lines.append(line)
+
+    # A tiny severity badge can be emitted as its own line overlapping the heading.
+    merged: list[dict[str, Any]] = []
+    for line in lines:
+        if merged:
+            prev = merged[-1]
+            overlap = min(prev["bottom"], line["bottom"]) - max(
+                prev["top"], line["top"]
+            )
+            if (
+                overlap > 0
+                and line["size"] < prev["size"] * 0.75
+                and line["x0"] >= prev["x1"] - 2
+                and len(line["plain"]) <= 24
+            ):
+                addition = line["plain"].strip()
+                prev["plain"] = f"{prev['plain'].rstrip()} {addition}".strip()
+                prev["linked"] = f"{prev['linked'].rstrip()} {addition}".strip()
+                prev["x1"] = max(prev["x1"], line["x1"])
+                continue
+        merged.append(line)
+    return merged
+
+
+def _body_font_size(lines: list[dict[str, Any]]) -> float:
+    weighted: Counter[float] = Counter()
+    for line in lines:
+        if line["mono"] or line["has_icon"]:
+            continue
+        weighted.update(line["sizes"])
+    if not weighted:
+        for line in lines:
+            weighted.update(line["sizes"])
+    return weighted.most_common(1)[0][0] if weighted else 0.0
+
+
+def _left_margin(lines: list[dict[str, Any]]) -> float:
+    positions = Counter(
+        round(line["x0"])
+        for line in lines
+        if not line["mono"] and not line["has_icon"]
+    )
+    if not positions:
+        positions = Counter(round(line["x0"]) for line in lines)
+    return float(positions.most_common(1)[0][0]) if positions else 0.0
+
+
+def _drop_outline_lines(lines: list[dict[str, Any]], margin: float) -> list[dict[str, Any]]:
+    """Drop Confluence/HTML-style blue outline/TOC blocks indented from body text."""
+    def is_outline(line: dict[str, Any]) -> bool:
+        return (
+            not line["mono"]
+            and line["blue"] >= 0.6
+            and line["x0"] > margin + 10
+            and not line["plain"].endswith(_HEADING_END)
+            and not _is_meta_line(line["plain"])
+            and 2 <= len(line["plain"]) <= 100
+        )
+
+    dropped: set[int] = set()
+    index = 0
+    while index < len(lines):
+        if not is_outline(lines[index]):
+            index += 1
+            continue
+        end = index
+        while end < len(lines) and is_outline(lines[end]):
+            end += 1
+        if end - index >= 4:
+            dropped.update(range(index, end))
+        index = end
+    return [line for idx, line in enumerate(lines) if idx not in dropped]
+
+
+def _heading_level(line: dict[str, Any], body_size: float, margin: float) -> int:
+    plain = line["plain"].strip()
+    if (
+        not plain
+        or line["mono"]
+        or line["has_icon"]
+        or line["bullet"]
+        or len(plain) < 2
+        or len(plain) > 100
+        or plain.endswith(_HEADING_END)
+        or _is_meta_line(plain)
+    ):
+        return 0
+    if _COMMENT_HEADING_RE.match(plain):
+        # The comments block is a top-level section, not a child of References.
+        return 2
+    ratio = line["size"] / body_size if body_size else 1.0
+    if ratio >= 1.25 and line["size"] - body_size >= 0.8:
+        if ratio >= 1.85:
+            return 1
+        if ratio >= 1.55:
+            return 2
+        return 3
+    if (
+        line["bold"] >= 0.75
+        and line["size"] >= body_size * 0.95
+        and len(plain) <= 60
+        and line["x0"] <= margin + 8
+    ):
+        return 4
+    return 0
+
+
+def _has_bullet(line: dict[str, Any], anchors) -> bool:
+    for cx, cy in anchors:
+        if (
+            line["top"] - 1 <= cy <= line["bottom"] + 1
+            and line["x0"] - 22 <= cx <= line["x0"] - 1
+        ):
+            return True
+    return False
+
+
+def _guess_code_language(code: str) -> str:
+    lowered = code.lower()
+    if (
+        "#include" in lowered
+        or "std::" in lowered
+        or "createfile" in lowered
+        or "loadlibrary" in lowered
+        or "winapi" in lowered
+        or "tchar" in lowered
+        or "dllmain" in lowered
+        or "getmodulefilename" in lowered
+        or "closehandle" in lowered
+    ):
+        return "cpp"
+    if (
+        "system." in lowered
+        or "dllimport" in lowered
+        or "assembly:" in lowered
+        or "console." in lowered
+        or "new system." in lowered
+    ):
+        return "csharp"
+    return "text"
+
+
+def _render_code_group(group: list[dict[str, Any]]) -> list[str]:
+    if not group:
+        return []
+    base_x0 = min(line["x0"] for line in group)
+    size = statistics.median(line["size"] for line in group) or 7.0
+    char_width = max(2.5, size * 0.6)
+    gaps = [
+        right["top"] - left["bottom"]
+        for left, right in zip(group, group[1:])
+        if right["top"] >= left["bottom"]
+    ]
+    median_gap = statistics.median(gaps) if gaps else size * 0.6
+
+    rendered: list[str] = []
+    previous = None
+    for line in group:
+        if previous is not None:
+            gap = line["top"] - previous["bottom"]
+            if gap > max(median_gap * 1.8, size * 0.8):
+                blanks = max(1, min(3, int(round(gap / max(median_gap, 0.1))) - 1))
+                rendered.extend([""] * blanks)
+        indent = max(0, min(20, int(round((line["x0"] - base_x0) / char_width))))
+        rendered.append(" " * indent + line["plain"].rstrip())
+        previous = line
+
+    code = "\n".join(rendered)
+    language = _guess_code_language(code)
+    marker = "````" if "```" in code else "```"
+    return [f"{marker}{language}", *rendered, marker]
+
+
+def _render_layout(lines: list[dict[str, Any]], anchors) -> str:
+    if not lines:
+        return ""
+    body_size = _body_font_size(lines)
+    margin = _left_margin(lines)
+    lines = _drop_outline_lines(lines, margin)
+    if not lines:
+        return ""
+    previous_heading_level = 0
+    for line in lines:
+        line["bullet"] = bool(
+            not line["mono"]
+            and not _is_meta_line(line["plain"])
+            and _has_bullet(line, anchors)
+        )
+        level = _heading_level(line, body_size, margin)
+        if level:
+            # Avoid orphan jumps such as ``# title`` followed by ``#### intro``:
+            # a heading may only descend one level at a time.
+            if previous_heading_level and level > previous_heading_level + 1:
+                level = previous_heading_level + 1
+            previous_heading_level = level
+        line["level"] = level
+
+    gaps: list[float] = []
+    for left, right in zip(lines, lines[1:]):
+        if left["mono"] or right["mono"] or left["level"] or right["level"]:
+            continue
+        if abs(left["x0"] - right["x0"]) <= 6 and abs(left["size"] - right["size"]) < 0.4:
+            gap = right["top"] - left["bottom"]
+            if gap >= -1:
+                gaps.append(max(0.0, gap))
+    median_gap = statistics.median(gaps) if gaps else 0.0
+    heights = [
+        line["bottom"] - line["top"]
+        for line in lines
+        if line["bottom"] > line["top"]
+    ]
+    median_height = statistics.median(heights) if heights else 0.0
+    gap_threshold = max(median_gap * 1.8, median_height * 0.35, 2.0)
+
+    # Split a run of monospace lines into separate blocks when there is a large
+    # vertical gap (two code snippets with different languages, for example).
+    blocks: list[tuple[str, Any]] = []
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        if not line["mono"]:
+            blocks.append(("text", line))
+            index += 1
+            continue
+        run = [line]
+        end = index + 1
+        while end < len(lines) and lines[end]["mono"]:
+            run.append(lines[end])
+            end += 1
+        run_gaps = [
+            right["top"] - left["bottom"]
+            for left, right in zip(run, run[1:])
+            if right["top"] >= left["bottom"]
+        ]
+        run_median = statistics.median(run_gaps) if run_gaps else 0.0
+        run_heights = [
+            item["bottom"] - item["top"]
+            for item in run
+            if item["bottom"] > item["top"]
+        ]
+        run_height = statistics.median(run_heights) if run_heights else 0.0
+        split_threshold = max(run_median * 4.0, run_height * 1.5, 18.0)
+        current: list[dict[str, Any]] = []
+        for item in run:
+            if current:
+                gap = item["top"] - current[-1]["bottom"]
+                if gap > split_threshold:
+                    blocks.append(("code", current))
+                    current = []
+            current.append(item)
+        if current:
+            blocks.append(("code", current))
+        index = end
+
+    out: list[str] = []
+    previous = None
+    previous_was_code = False
+    for kind, payload in blocks:
+        if kind == "code":
+            if out and out[-1] != "":
+                out.append("")
+            out.extend(_render_code_group(payload))
+            out.append("")
+            previous = None
+            previous_was_code = True
+            continue
+        line = payload
+        if out and previous is not None:
+            need_blank = False
+            if previous_was_code or previous["level"] or line["level"]:
+                need_blank = True
+            elif line["bullet"]:
+                need_blank = True
+            elif abs(line["x0"] - previous["x0"]) > 6.0:
+                need_blank = True
+            elif abs(line["size"] - previous["size"]) >= 0.4:
+                need_blank = True
+            elif line["top"] - previous["bottom"] > gap_threshold:
+                need_blank = True
+            if need_blank and out and out[-1] != "":
+                out.append("")
+        if line["level"]:
+            out.append("#" * min(line["level"], 6) + " " + line["plain"].strip())
+        else:
+            text = line["linked"].strip()
+            if line["bullet"]:
+                text = "- " + text
+            out.append(text)
+        previous = line
+        previous_was_code = False
+    while out and not out[-1].strip():
+        out.pop()
+    return "\n".join(out)
+
+
 def _region_text(page) -> str:
     links = _page_links(page)
+    try:
+        lines = _layout_lines(page, links)
+    except Exception:  # noqa: BLE001 - fall back to plain text
+        lines = []
+    if lines:
+        anchors = _small_shape_anchors(page)
+        rendered = _render_layout(lines, anchors)
+        if rendered:
+            return rendered
     if not links:
         return page.extract_text() or ""
     try:
@@ -390,13 +859,43 @@ def _find_tables(page, two_column: bool = False) -> list:
             x0, top, x1, bottom = (float(value) for value in table.bbox)
         except Exception:  # noqa: BLE001
             return False
-        if top < -2 or bottom > height + 2 or x1 < -2 or x0 > width + 2:
+        if (
+            top < -2
+            or bottom > height + 2
+            or x0 < -2
+            or x1 > width + 2
+            or x1 < -2
+            or x0 > width + 2
+        ):
             return False
         if bottom - top > height * 0.85:  # a "table" covering the whole page is a stray line
             return False
         return bottom - top >= 15 and x1 - x0 >= 40
 
-    ruled = [table for table in page.find_tables() if plausible(table)]
+    def clean_rows(table) -> list[list[str]] | None:
+        try:
+            rows = table.extract()
+        except Exception:  # noqa: BLE001
+            return None
+        cleaned = [
+            [str(cell or "").strip() for cell in row]
+            for row in rows
+            if any(str(cell or "").strip() for cell in row)
+        ]
+        return cleaned
+
+    ruled = []
+    for table in page.find_tables():
+        if not plausible(table):
+            continue
+        rows = clean_rows(table)
+        if not rows or len(rows) < 2:
+            continue
+        columns = max(len(row) for row in rows)
+        # Single-column "tables" are callout / code boxes, not tabular data.
+        if columns < 2:
+            continue
+        ruled.append(table)
     if ruled:
         return ruled
     if two_column or not get_settings().pdf_table_fallback:
@@ -414,17 +913,32 @@ def _find_tables(page, two_column: bool = False) -> list:
     for table in candidates:
         if not plausible(table):
             continue
-        try:
-            rows = table.extract()
-        except Exception:  # noqa: BLE001
-            continue
+        rows = clean_rows(table)
         if not rows or len(rows) < 2:
             continue
         columns = max(len(row) for row in rows)
         if columns < 2:
             continue
-        filled = sum(1 for row in rows for cell in row if cell and str(cell).strip())
+        filled = sum(1 for row in rows for cell in row if cell)
         if filled / (len(rows) * columns) < 0.4:
+            continue
+        if sum(1 for row in rows if sum(1 for cell in row if cell) >= 2) < 2:
+            continue
+        if any(
+            any(0xE000 <= ord(char) <= 0xF8FF for char in cell)
+            for row in rows
+            for cell in row
+        ):
+            continue
+        transitions = split_words = 0
+        for row in rows:
+            values = [cell for cell in row if cell]
+            for left, right in zip(values, values[1:]):
+                transitions += 1
+                if left[-1:].isalnum() and right[:1].islower():
+                    split_words += 1
+        if transitions and split_words / transitions > 0.3:
+            # Text-strategy tables split justified prose mid-word into columns.
             continue
         good.append(table)
     return good

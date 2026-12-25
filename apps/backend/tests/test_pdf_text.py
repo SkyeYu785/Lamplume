@@ -90,3 +90,43 @@ def test_reflow_keeps_detected_headings_on_their_own_line():
     assert "标题正文" not in flowed
 
 
+def test_reflow_preserves_fenced_code_blocks():
+    raw = clean_text(
+        "示例说明：\n```python\ndef add(a, b):\n    return a + b\n```\n后续正文。"
+    )
+    flowed = reflow(raw)
+    lines = flowed.split("\n")
+
+    assert "```python" in lines
+    assert "def add(a, b):" in lines
+    assert "    return a + b" in lines
+    assert lines.count("```") == 1
+    assert "后续正文。" in lines
+
+
+def test_detect_boilerplate_normalizes_timestamps_and_page_suffixes():
+    texts = [
+        "2026/5/19 09:56 Article Title\n正文第一页。\n"
+        "https://example.com/a/very/long/footer/url 1/3",
+        "2026/5/20 10:01 Article Title\n正文第二页。\n"
+        "https://example.com/a/very/long/footer/url 2/3",
+        "2026/5/21 11:02 Article Title\n正文第三页。\n"
+        "https://example.com/a/very/long/footer/url 3/3",
+    ]
+    boilerplate = detect_boilerplate(texts, 3)
+    assert "Article Title" in boilerplate
+    assert "https://example.com/a/very/long/footer/url" in boilerplate
+
+    cleaned, removed = strip_boilerplate(texts[0], boilerplate)
+    assert "正文第一页。" in cleaned
+    assert "Article Title" not in cleaned
+    assert "very/long/footer" not in cleaned
+    assert removed == 2
+
+
+def test_strip_boilerplate_keeps_fenced_code_intact():
+    text = "```python\nprint('header')\n```\n正文。"
+    cleaned, removed = strip_boilerplate(text, {"print('header')"})
+    assert "```python" in cleaned and cleaned.count("```") == 2
+    assert "print('header')" in cleaned
+    assert removed == 0

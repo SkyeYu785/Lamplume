@@ -31,6 +31,40 @@ _NUMBERED_HEADING_RE = re.compile(
     r"^([一二三四五六七八九十百]+、|第[一二三四五六七八九十百0-9]+[章节]|\d+(?:\.\d+)*[\s、.])"
 )
 _CAPTION_END = ("。", "！", "？", "；", "!", "?", ";", "，", ",")
+_MD_LINK_RE = re.compile(r"\[((?:\\.|[^\]\\\n])+)\]\([^)\s]+\)")
+_MD_ESCAPE_RE = re.compile(r"\\([\\\[\]])")
+_FENCE_LINE_RE = re.compile(r"^(```+|~~~+)")
+_CODE_START_RE = re.compile(
+    r"^(?:if|for|while|switch|return|else|using|var|int|char|void|bool|float|double|"
+    r"long|short|unsigned|struct|class|public|private|protected|static|const|sizeof|"
+    r"new|delete|case|break|continue|namespace|enum|TCHAR|HANDLE|HMODULE|BOOL|DWORD)\b"
+)
+
+
+def _plain_line(text: str) -> str:
+    """Return a line with Markdown link syntax reduced to its visible label."""
+    return _MD_ESCAPE_RE.sub(
+        r"\1", _MD_LINK_RE.sub(lambda match: match.group(1), text)
+    )
+
+
+def _numbered_heading_level(stripped: str) -> int:
+    """Level for an explicit numbering heading, ignoring code-like lines."""
+    if len(stripped) > 40 or stripped.endswith(_CAPTION_END):
+        return 0
+    match = _NUMBERED_HEADING_RE.match(stripped)
+    if not match:
+        return 0
+    rest = stripped[match.end() :].strip()
+    if not rest or not re.search(r"[A-Za-z\u3400-\u9fff]", rest):
+        return 0
+    if re.search(r"[{};=<>\[\]]|//|->|::", rest):
+        return 0
+    if _CODE_START_RE.match(rest):
+        return 0
+    if re.match(r"^[A-Za-z_][\w:]*\s*\(", rest):
+        return 0
+    return 1 + stripped[: len(match.group(1))].count(".")
 
 
 def clean_text(text: str) -> str:
@@ -69,10 +103,29 @@ def reflow(text: str, headings: dict[str, int] | None = None) -> str:
     lines: list[str] = []
     last_hard = True  # trailing space of the previous line marks a paragraph end
     last_heading_level = 0
+    fence_marker = ""
 
     for raw_line in text.split("\n"):
         hard = raw_line != raw_line.rstrip()
         line = raw_line.strip()
+        if fence_marker:
+            lines.append(raw_line.rstrip())
+            stripped = line.strip()
+            if stripped.startswith(fence_marker):
+                fence_marker = ""
+                lines.append("")
+            last_hard = True
+            last_heading_level = 0
+            continue
+        if _FENCE_LINE_RE.match(line):
+            if lines and lines[-1]:
+                lines.append("")
+            lines.append(line)
+            fence_marker = _FENCE_LINE_RE.match(line).group(1)
+            last_hard = True
+            last_heading_level = 0
+            continue
+
         if not line:
             if lines and lines[-1]:
                 lines.append("")
@@ -80,9 +133,19 @@ def reflow(text: str, headings: dict[str, int] | None = None) -> str:
             last_heading_level = 0
             continue
 
+        markdown_heading = re.match(r"^(#{1,6})\s+", line)
+        if markdown_heading:
+            level = len(markdown_heading.group(1))
+            if lines and lines[-1]:
+                lines.append("")
+            lines.append(line)
+            last_hard = True
+            last_heading_level = level
+            continue
+
         level = 0
         if headings:
-            level = headings.get(heading_key(line), 0)
+            level = headings.get(heading_key(_plain_line(line)), 0)
         if level:
             if (
                 last_heading_level == level
@@ -137,8 +200,25 @@ _PAGE_NUMBER_RE = re.compile(
 )
 
 
+_BOILERPLATE_PAGE_SUFFIX_RE = re.compile(
+    r"\s+(?:page\s*)?\d{1,4}\s*(?:/|of)\s*\d{1,4}\s*$", re.IGNORECASE
+)
+_BOILERPLATE_DATETIME_PREFIX_RE = re.compile(
+    r"^\d{4}[/-]\d{1,2}[/-]\d{1,2}(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?\s+"
+)
+
+
 def is_page_number(line: str) -> bool:
-    return bool(_PAGE_NUMBER_RE.match(line.strip()))
+    key = _plain_line(line.strip())
+    return bool(_PAGE_NUMBER_RE.match(key))
+
+
+def _boilerplate_key(line: str) -> str:
+    """Normalize a line so headers/footers with varying page/date match."""
+    key = _plain_line(line.strip())
+    key = _BOILERPLATE_DATETIME_PREFIX_RE.sub("", key)
+    key = _BOILERPLATE_PAGE_SUFFIX_RE.sub("", key)
+    return " ".join(key.split()).strip()
 
 
 def detect_boilerplate(
@@ -147,7 +227,7 @@ def detect_boilerplate(
     *,
     min_ratio: float = 0.6,
     min_pages: int = 3,
-    max_length: int = 80,
+    max_length: int = 240,
 ) -> set[str]:
     """Find short lines that repeat on most pages (headers, footers, watermarks)."""
     if page_count < min_pages or not texts:
@@ -156,9 +236,22 @@ def detect_boilerplate(
     counter: Counter[str] = Counter()
     for text in texts:
         seen: set[str] = set()
+        fence_marker = ""
         for line in text.split("\n"):
-            key = line.strip()
-            if 0 < len(key) <= max_length and key not in seen:
+            stripped = line.strip()
+            if fence_marker:
+                if stripped.startswith(fence_marker):
+                    fence_marker = ""
+                continue
+            if _FENCE_LINE_RE.match(stripped):
+                fence_marker = _FENCE_LINE_RE.match(stripped).group(1)
+                continue
+            key = _boilerplate_key(line)
+            if (
+                0 < len(key) <= max_length
+                and not is_page_number(key)
+                and key not in seen
+            ):
                 counter[key] += 1
                 seen.add(key)
 
@@ -170,12 +263,25 @@ def strip_boilerplate(text: str, boilerplate: set[str]) -> tuple[str, int]:
     """Remove running headers/footers and page-number-only lines."""
     removed = 0
     kept: list[str] = []
+    fence_marker = ""
     for line in text.split("\n"):
         key = line.strip()
+        if fence_marker:
+            kept.append(line)
+            if key.startswith(fence_marker):
+                fence_marker = ""
+            continue
+        if _FENCE_LINE_RE.match(key):
+            # Never treat fenced code (or its delimiters) as boilerplate: it can
+            # repeat across pages and stripping one fence corrupts the block.
+            kept.append(line)
+            fence_marker = _FENCE_LINE_RE.match(key).group(1)
+            continue
         if not key:
             kept.append("")
             continue
-        if key in boilerplate or is_page_number(key):
+        normalized = _boilerplate_key(key)
+        if is_page_number(key) or normalized in boilerplate or key in boilerplate:
             removed += 1
             continue
         kept.append(line)
@@ -215,20 +321,28 @@ def mark_headings(text: str, headings: dict[str, int] | None = None) -> str:
     normalized line to a level) and explicit numbering like ``一、`` / ``1.2``.
     """
     out: list[str] = []
+    fence_marker = ""
     for line in text.split("\n"):
         stripped = line.strip()
+        if fence_marker:
+            out.append(line)
+            if stripped.startswith(fence_marker):
+                fence_marker = ""
+            continue
+        if _FENCE_LINE_RE.match(stripped):
+            out.append(line)
+            fence_marker = _FENCE_LINE_RE.match(stripped).group(1)
+            continue
         if not stripped:
             out.append("")
             continue
+        if stripped.startswith("#"):
+            out.append(line)
+            continue
 
-        level = 0
-        match = None
-        if len(stripped) <= 40 and not stripped.endswith(_CAPTION_END):
-            match = _NUMBERED_HEADING_RE.match(stripped)
-        if match:
-            level = 1 + stripped[: len(match.group(1))].count(".")
-        elif headings:
-            level = headings.get(heading_key(stripped), 0)
+        level = _numbered_heading_level(stripped)
+        if not level and headings:
+            level = headings.get(heading_key(_plain_line(stripped)), 0)
 
         if level:
             out.append("#" * min(level, 6) + " " + stripped)

@@ -92,6 +92,26 @@ def test_overlap_tail_does_not_start_inside_markdown_link():
     assert tail == "[PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR) 文档。"
 
 
+def test_overlap_tail_starts_at_a_word_boundary():
+    from lamplume.services.chunking import _overlap_tail
+
+    text = "alpha beta gamma delta epsilon zeta"
+    tail = _overlap_tail(text, 4)
+
+    assert tail and text.endswith(tail)
+    assert tail.split()[0] in text.split()
+    assert tail == "epsilon zeta"
+
+
+def test_overlap_tail_never_breaks_a_list_marker():
+    from lamplume.services.chunking import _overlap_tail
+
+    text = "- first item\n- second item ended with enough words to overlap"
+    tail = _overlap_tail(text, 6)
+
+    assert tail == "" or tail.startswith("- ")
+
+
 def test_chunk_overlap_keeps_markdown_link_whole():
     text = (
         "这是一段正文。" * 30
