@@ -294,22 +294,22 @@ const READINESS_LABEL: Record<ProviderKind, Record<ProviderReadiness, string>> =
     off: '',
     unconfigured: '未配置',
     unverified: '未测试',
-    verified: '上次测试成功',
-    failed: '检测失败',
+    verified: '测试成功',
+    failed: '测试失败',
   },
   rerank: {
     off: '未启用',
     unconfigured: '未配置',
     unverified: '未测试',
-    verified: '上次测试成功',
-    failed: '检测失败',
+    verified: '测试成功',
+    failed: '测试失败',
   },
   llm: {
     off: '未配置',
     unconfigured: '配置不完整',
     unverified: '未测试',
-    verified: '上次测试成功',
-    failed: '检测失败',
+    verified: '测试成功',
+    failed: '测试失败',
   },
 };
 
