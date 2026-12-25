@@ -61,6 +61,8 @@ pub struct VerificationRecord {
     pub ok: bool,
     pub detail: String,
     pub checked_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meta: Option<serde_json::Value>,
 }
 
 /// Persisted connectivity results stored in ``verifications.json``.
@@ -265,6 +267,7 @@ mod tests {
             ok: true,
             detail: String::new(),
             checked_at: 1,
+            meta: None,
         };
 
         let mut store = VerificationStore {

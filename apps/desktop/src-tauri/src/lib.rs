@@ -7,6 +7,8 @@ mod service;
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
@@ -224,6 +226,27 @@ fn load_verifications(app: AppHandle, config: AppConfig) -> Result<VerificationS
     Ok(store)
 }
 
+fn record_verification(
+    app: &AppHandle,
+    config: &AppConfig,
+    kind: &str,
+    ok: bool,
+    detail: String,
+    meta: Option<serde_json::Value>,
+) -> Result<VerificationRecord, String> {
+    let record = VerificationRecord {
+        fingerprint: config.provider_fingerprint(kind)?,
+        ok,
+        detail,
+        checked_at: now_ms(),
+        meta,
+    };
+    let mut store = read_verifications(app)?;
+    store.set(kind, Some(record.clone()))?;
+    write_verifications(app, &store)?;
+    Ok(record)
+}
+
 #[tauri::command]
 fn save_verification(
     app: AppHandle,
@@ -231,17 +254,9 @@ fn save_verification(
     kind: String,
     ok: bool,
     detail: String,
+    meta: Option<serde_json::Value>,
 ) -> Result<VerificationRecord, String> {
-    let record = VerificationRecord {
-        fingerprint: config.provider_fingerprint(&kind)?,
-        ok,
-        detail,
-        checked_at: now_ms(),
-    };
-    let mut store = read_verifications(&app)?;
-    store.set(&kind, Some(record.clone()))?;
-    write_verifications(&app, &store)?;
-    Ok(record)
+    record_verification(&app, &config, &kind, ok, detail, meta)
 }
 
 #[tauri::command]
@@ -286,22 +301,182 @@ fn regenerate_api_key(state: State<'_, ServiceManager>) -> Result<String, String
     Ok(new_key)
 }
 
-#[tauri::command]
-fn start_service(
-    app: AppHandle,
-    state: State<'_, ServiceManager>,
-    config: AppConfig,
-) -> Result<ServiceSnapshot, String> {
-    let result = (|| -> Result<ServiceSnapshot, String> {
-        config.validate()?;
-        persist_config(&app, &config)?;
-        let api_key = ensure_api_key()?;
-        state.start(&app, &config, &api_key)
-    })();
-    if let Err(exc) = &result {
-        state.record_failure(exc);
+/// Tracks the in-flight launch so the UI can cancel a slow embedding probe.
+#[derive(Default)]
+struct StartControl {
+    active: Mutex<Option<(String, Arc<AtomicBool>)>>,
+}
+
+impl StartControl {
+    fn begin(&self, id: &str) -> Arc<AtomicBool> {
+        let token = Arc::new(AtomicBool::new(false));
+        let mut active = self.active.lock().unwrap();
+        if let Some((_, previous)) = active.as_ref() {
+            previous.store(true, Ordering::SeqCst);
+        }
+        *active = Some((id.to_string(), token.clone()));
+        token
     }
-    result
+
+    fn cancel(&self, id: &str) -> bool {
+        let active = self.active.lock().unwrap();
+        match active.as_ref() {
+            Some((current, token)) if current == id => {
+                token.store(true, Ordering::SeqCst);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn finish(&self, id: &str) {
+        let mut active = self.active.lock().unwrap();
+        if active
+            .as_ref()
+            .map(|(current, _)| current == id)
+            .unwrap_or(false)
+        {
+            active.take();
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StartServiceError {
+    kind: String,
+    message: String,
+    detail: String,
+}
+
+impl StartServiceError {
+    fn start_failed(message: String) -> Self {
+        Self {
+            kind: "start_failed".into(),
+            message,
+            detail: String::new(),
+        }
+    }
+
+    fn embedding_unavailable(detail: String) -> Self {
+        // Provider 探针自带“embedding 不可用：”前缀，这里去掉后统一由错误标题表达，
+        // 避免出现 “Embedding 服务不可用：embedding 不可用：HTTP 404 …” 的重复提示。
+        let detail = detail
+            .strip_prefix("embedding 不可用：")
+            .or_else(|| detail.strip_prefix("Embedding 不可用："))
+            .unwrap_or(&detail)
+            .to_string();
+        Self {
+            kind: "embedding_unavailable".into(),
+            message: format!("Embedding 服务不可用（{detail}）"),
+            detail,
+        }
+    }
+
+    fn cancelled() -> Self {
+        Self {
+            kind: "cancelled".into(),
+            message: "已取消启动".into(),
+            detail: String::new(),
+        }
+    }
+}
+
+#[tauri::command]
+fn cancel_start(control: State<'_, StartControl>, operation_id: String) -> bool {
+    control.cancel(&operation_id)
+}
+
+#[tauri::command]
+async fn start_service(
+    app: AppHandle,
+    config: AppConfig,
+    skip_embedding_check: bool,
+    operation_id: String,
+) -> Result<ServiceSnapshot, StartServiceError> {
+    let cancelled = app.state::<StartControl>().begin(&operation_id);
+    let app_for_probe = app.clone();
+    let config_for_probe = config.clone();
+    let cancelled_for_probe = cancelled.clone();
+    let prepared = tauri::async_runtime::spawn_blocking(
+        move || -> Result<(String, Option<serde_json::Value>), StartServiceError> {
+            config_for_probe
+                .validate()
+                .map_err(StartServiceError::start_failed)?;
+            persist_config(&app_for_probe, &config_for_probe)
+                .map_err(StartServiceError::start_failed)?;
+            let api_key = ensure_api_key().map_err(StartServiceError::start_failed)?;
+            if skip_embedding_check {
+                return Ok((api_key, None));
+            }
+            if cancelled_for_probe.load(Ordering::SeqCst) {
+                return Err(StartServiceError::cancelled());
+            }
+            // The persisted verification record is only a cached connectivity
+            // test from the config page.  The embedding endpoint can become
+            // unavailable at any time, so every launch/restart must probe it
+            // again instead of trusting the previous result.
+            let probe = providers::preflight_embedding(&config_for_probe);
+            if cancelled_for_probe.load(Ordering::SeqCst) {
+                return Err(StartServiceError::cancelled());
+            }
+            match probe {
+                Ok(meta) => {
+                    let _ = record_verification(
+                        &app_for_probe,
+                        &config_for_probe,
+                        "embedding",
+                        true,
+                        String::new(),
+                        Some(meta.clone()),
+                    );
+                    Ok((api_key, Some(meta)))
+                }
+                Err(detail) => {
+                    let _ = record_verification(
+                        &app_for_probe,
+                        &config_for_probe,
+                        "embedding",
+                        false,
+                        detail.clone(),
+                        None,
+                    );
+                    Err(StartServiceError::embedding_unavailable(detail))
+                }
+            }
+        },
+    )
+    .await;
+    app.state::<StartControl>().finish(&operation_id);
+
+    let (api_key, _probe_meta) = match prepared {
+        Ok(Ok(value)) => value,
+        Ok(Err(exc)) => {
+            if exc.kind != "cancelled" {
+                app.state::<ServiceManager>().record_failure(&exc.message);
+            }
+            return Err(exc);
+        }
+        Err(exc) => {
+            let exc = StartServiceError::start_failed(format!("启动任务执行失败：{exc}"));
+            app.state::<ServiceManager>().record_failure(&exc.message);
+            return Err(exc);
+        }
+    };
+    if cancelled.load(Ordering::SeqCst) {
+        return Err(StartServiceError::cancelled());
+    }
+    match app
+        .state::<ServiceManager>()
+        .start(&app, &config, &api_key)
+    {
+        Ok(snapshot) => Ok(snapshot),
+        Err(message) => {
+            let exc = StartServiceError::start_failed(message);
+            app.state::<ServiceManager>().record_failure(&exc.message);
+            Err(exc)
+        }
+    }
 }
 
 #[tauri::command]
@@ -416,6 +591,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(ServiceManager::new())
+        .manage(StartControl::default())
         .invoke_handler(tauri::generate_handler![
             load_config,
             save_config,
@@ -428,6 +604,7 @@ pub fn run() {
             get_api_key,
             regenerate_api_key,
             start_service,
+            cancel_start,
             stop_service,
             get_status,
             clear_logs,
@@ -485,4 +662,33 @@ pub fn run() {
                 app_handle.state::<ServiceManager>().stop();
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn start_control_cancels_only_the_active_operation() {
+        let control = StartControl::default();
+        let first = control.begin("op-1");
+        assert!(!control.cancel("unknown"));
+        assert!(control.cancel("op-1"));
+        assert!(first.load(Ordering::SeqCst));
+
+        control.finish("op-1");
+        assert!(!control.cancel("op-1"));
+
+        let second = control.begin("op-2");
+        let third = control.begin("op-3");
+        // A newer launch supersedes and cancels the older in-flight probe.
+        assert!(second.load(Ordering::SeqCst));
+        assert!(!third.load(Ordering::SeqCst));
+        // A stale finish must not clear the newer operation.
+        control.finish("op-2");
+        assert!(control.cancel("op-3"));
+        assert!(third.load(Ordering::SeqCst));
+        control.finish("op-3");
+        assert!(!control.cancel("op-3"));
+    }
 }

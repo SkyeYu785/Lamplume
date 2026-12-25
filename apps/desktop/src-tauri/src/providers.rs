@@ -14,17 +14,28 @@ use crate::config::AppConfig;
 
 const SELF_TEST_QUERY: &str = "rerank 自检：设备最大工作压力是多少";
 const SELF_TEST_MIN_SCORE: f64 = 0.5;
+const EMBEDDING_TEST_TIMEOUT: Duration = Duration::from_secs(120);
+const RERANK_TEST_TIMEOUT: Duration = Duration::from_secs(30);
+const LLM_TEST_TIMEOUT: Duration = Duration::from_secs(120);
+const EMBEDDING_PREFLIGHT_TIMEOUT: Duration = Duration::from_secs(20);
 
 pub fn test_provider(config: &AppConfig, kind: &str) -> Result<Value, String> {
     match kind {
-        "embedding" => test_embedding(config),
-        "rerank" => test_rerank(config),
-        "llm" => test_llm(config),
+        "embedding" => test_embedding_with_timeout(config, EMBEDDING_TEST_TIMEOUT),
+        "rerank" => test_rerank_with_timeout(config, RERANK_TEST_TIMEOUT),
+        "llm" => test_llm_with_timeout(config, LLM_TEST_TIMEOUT),
         _ => Err(format!("未知的连通性测试类型：{kind}")),
     }
 }
 
-fn test_embedding(config: &AppConfig) -> Result<Value, String> {
+/// Fast launch-time probe.  Runs off the UI thread so startup stays responsive
+/// and can be cancelled, while still rejecting an unreachable embedding
+/// endpoint before the Python service is spawned.
+pub fn preflight_embedding(config: &AppConfig) -> Result<Value, String> {
+    test_embedding_with_timeout(config, EMBEDDING_PREFLIGHT_TIMEOUT)
+}
+
+fn test_embedding_with_timeout(config: &AppConfig, timeout: Duration) -> Result<Value, String> {
     let base = require_url(&config.embedding_base_url, "Embedding Base URL")?;
     let model = config.embedding_model.trim();
     if model.is_empty() {
@@ -35,7 +46,7 @@ fn test_embedding(config: &AppConfig) -> Result<Value, String> {
         &format!("{base}/embeddings"),
         &config.embedding_api_key,
         &json!({"model": model, "input": ["lamplume embedding connectivity test"]}),
-        Duration::from_secs(120),
+        timeout,
     )
     .map_err(|exc| format!("embedding 不可用：{exc}"))?;
     if status >= 400 {
@@ -59,7 +70,7 @@ fn test_embedding(config: &AppConfig) -> Result<Value, String> {
     }))
 }
 
-fn test_rerank(config: &AppConfig) -> Result<Value, String> {
+fn test_rerank_with_timeout(config: &AppConfig, timeout: Duration) -> Result<Value, String> {
     if !config.rerank_enabled {
         return Err("未配置 rerank".into());
     }
@@ -86,7 +97,7 @@ fn test_rerank(config: &AppConfig) -> Result<Value, String> {
             "documents": [SELF_TEST_QUERY, "unrelated text"],
             "top_n": 2,
         }),
-        Duration::from_secs(30),
+        timeout,
     )
     .map_err(|exc| format!("rerank 不可用：{exc}"))?;
     if status >= 400 {
@@ -138,7 +149,7 @@ fn test_rerank(config: &AppConfig) -> Result<Value, String> {
     }))
 }
 
-fn test_llm(config: &AppConfig) -> Result<Value, String> {
+fn test_llm_with_timeout(config: &AppConfig, timeout: Duration) -> Result<Value, String> {
     let base = require_url(&config.llm_base_url, "LLM Base URL")?;
     let model = config.llm_model.trim();
     if model.is_empty() {
@@ -159,7 +170,7 @@ fn test_llm(config: &AppConfig) -> Result<Value, String> {
             "max_tokens": 16,
             "stream": false,
         }),
-        Duration::from_secs(120),
+        timeout,
     )
     .map_err(|exc| format!("LLM 调用失败：{exc}"))?;
     if status >= 400 {
@@ -329,6 +340,19 @@ mod tests {
         assert!(request.starts_with("POST /v1/embeddings HTTP/1.1"));
         assert!(request.contains("\"model\": \"bge-m3\""), "{request}");
         assert!(request.to_ascii_lowercase().contains("authorization: bearer secret"));
+    }
+
+    #[test]
+    fn preflight_uses_embedding_contract() {
+        let (base, server) = serve_once(r#"{"data":[{"index":0,"embedding":[0.1,0.2]}]}"#);
+        let config = AppConfig {
+            embedding_base_url: format!("{base}/v1"),
+            embedding_model: "bge-m3".into(),
+            ..AppConfig::default()
+        };
+        let preflight = preflight_embedding(&config).unwrap();
+        assert_eq!(preflight["dim"], 2);
+        assert!(server.join().unwrap().starts_with("POST /v1/embeddings HTTP/1.1"));
     }
 
     #[test]
