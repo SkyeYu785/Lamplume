@@ -45,6 +45,24 @@ def test_reflow_joins_latin_words_with_a_space():
     assert reflow(raw) == "retrieval augmented generation pipeline"
 
 
+def test_reflow_keeps_metadata_rows_on_separate_lines():
+    raw = clean_text(
+        "文档编号：FIN-AR-2024-001\n"
+        "密级：内部公开（Internal Use Only）\n"
+        "编制部门：财务部\n"
+        "正文第一行\n"
+        "继续。"
+    )
+    lines = reflow(raw).split("\n")
+
+    assert lines[:3] == [
+        "文档编号：FIN-AR-2024-001",
+        "密级：内部公开（Internal Use Only）",
+        "编制部门：财务部",
+    ]
+    assert lines[3] == "正文第一行继续。"
+
+
 def test_clean_text_strips_soft_hyphen_and_zero_width():
     assert clean_text("检\u00ad索\u200b系统") == "检索系统"
 

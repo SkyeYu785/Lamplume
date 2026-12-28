@@ -26,6 +26,12 @@ _LIST_START_RE = re.compile(
     r"|[（(]\d+[)）]|[①-⑳])"
 )
 _HEADING_MAX_LEN = 40
+# Metadata rows such as ``文档编号：FIN-...`` / ``密级：...`` are separate
+# visual lines, not wrapped prose. Two adjacent rows must not be reflowed into
+# one paragraph.
+_FIELD_LINE_RE = re.compile(
+    r"^[A-Za-z\u3400-\u9fff][A-Za-z0-9\u3400-\u9fff·_ /&().-]{0,15}\s*[：:]\s*\S"
+)
 
 _NUMBERED_HEADING_RE = re.compile(
     r"^([一二三四五六七八九十百]+、|第[一二三四五六七八九十百0-9]+[章节]|\d+(?:\.\d+)*[\s、.])"
@@ -93,6 +99,11 @@ def _ends_paragraph(previous: str) -> bool:
     return bool(_HEADING_RE.match(previous)) and len(previous) <= _HEADING_MAX_LEN
 
 
+def _is_field_line(line: str) -> bool:
+    """True for a short ``键：值`` metadata row."""
+    return bool(_FIELD_LINE_RE.match(line.strip()))
+
+
 def reflow(text: str, headings: dict[str, int] | None = None) -> str:
     """Join soft line breaks back into paragraphs.
 
@@ -104,6 +115,7 @@ def reflow(text: str, headings: dict[str, int] | None = None) -> str:
     last_hard = True  # trailing space of the previous line marks a paragraph end
     last_heading_level = 0
     fence_marker = ""
+    field_run = 0  # consecutive metadata rows at the end of ``lines``
 
     for raw_line in text.split("\n"):
         hard = raw_line != raw_line.rstrip()
@@ -116,6 +128,7 @@ def reflow(text: str, headings: dict[str, int] | None = None) -> str:
                 lines.append("")
             last_hard = True
             last_heading_level = 0
+            field_run = 0
             continue
         if _FENCE_LINE_RE.match(line):
             if lines and lines[-1]:
@@ -124,6 +137,7 @@ def reflow(text: str, headings: dict[str, int] | None = None) -> str:
             fence_marker = _FENCE_LINE_RE.match(line).group(1)
             last_hard = True
             last_heading_level = 0
+            field_run = 0
             continue
 
         if not line:
@@ -131,6 +145,7 @@ def reflow(text: str, headings: dict[str, int] | None = None) -> str:
                 lines.append("")
             last_hard = True
             last_heading_level = 0
+            field_run = 0
             continue
 
         markdown_heading = re.match(r"^(#{1,6})\s+", line)
@@ -141,6 +156,7 @@ def reflow(text: str, headings: dict[str, int] | None = None) -> str:
             lines.append(line)
             last_hard = True
             last_heading_level = level
+            field_run = 0
             continue
 
         level = 0
@@ -161,27 +177,34 @@ def reflow(text: str, headings: dict[str, int] | None = None) -> str:
                 lines.append(line)
             last_hard = True
             last_heading_level = level
+            field_run = 0
             continue
 
         if last_heading_level and len(line) <= 6 and line[-1] in "）)】]》」" and lines and lines[-1]:
             lines[-1] += line  # e.g. the "版）" tail of a wrapped title
             last_hard = True
+            field_run = 0
             continue
 
         last_heading_level = 0
+        is_field = _is_field_line(line)
         if (
             lines
             and lines[-1]
             and not last_hard
             and not _LIST_START_RE.match(line)
             and not _ends_paragraph(lines[-1])
+            and not is_field
+            and not (_is_field_line(lines[-1]) and field_run >= 2)
         ):
             lines[-1] = join_wrapped(lines[-1], line)
             last_hard = hard
+            field_run = 0
             continue
 
         lines.append(line)
         last_hard = hard
+        field_run = field_run + 1 if is_field else 0
 
     return "\n".join(lines).strip()
 

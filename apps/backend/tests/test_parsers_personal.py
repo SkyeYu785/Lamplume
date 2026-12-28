@@ -954,6 +954,49 @@ def test_pdf_layout_rebuilds_headings_code_and_paragraphs(tmp_path):
     assert "int main() {  return 0; }" not in text
 
 
+def test_pdf_wrapped_title_merges_and_keeps_metadata_rows(tmp_path):
+    from reportlab.pdfbase import pdfmetrics
+    from reportlab.pdfbase.cidfonts import UnicodeCIDFont
+    from reportlab.pdfgen import canvas
+
+    pdfmetrics.registerFont(UnicodeCIDFont("STSong-Light"))
+    path = tmp_path / "report.pdf"
+    pdf = canvas.Canvas(str(path))
+    pdf.setFont("STSong-Light", 22)
+    pdf.drawString(72, 760, "企业内部资料：2024年度财务报告（精简")
+    pdf.drawString(72, 730, "版）")
+    pdf.setFont("STSong-Light", 10)
+    y = 690
+    for line in [
+        "文档编号：FIN-AR-2024-001",
+        "密级：内部公开（Internal Use Only）",
+        "编制部门：财务部",
+        "编制日期：2025年1月20日",
+        "适用范围：公司全体正式员工（用于内部经营分析与管理决策参考）",
+    ]:
+        pdf.drawString(84, y, line)
+        y -= 18
+    pdf.setFont("STSong-Light", 17)
+    pdf.drawString(72, y - 30, "一、公司概况与报告范围")
+    pdf.setFont("STSong-Light", 10)
+    pdf.drawString(72, y - 60, "本报告涵盖公司及其下属3家全资子公司2024年度经营与财务状况。")
+    pdf.showPage()
+    pdf.save()
+
+    parsed = parse_file(path)
+    text = "\n".join(section.text for section in parsed.sections if section.text)
+
+    assert "# 企业内部资料：2024年度财务报告（精简版）" in text
+    assert "# 版）" not in text
+    assert "文档编号：FIN-AR-2024-001\n密级：" in text
+
+    chunks = chunk_sections(parsed.sections, child_tokens=320, parent_tokens=1400)
+    children = [chunk for chunk in chunks if chunk.level == "child"]
+    assert children[0].meta["heading"] == "企业内部资料：2024年度财务报告（精简版）"
+    assert "文档编号：FIN-AR-2024-001" in children[0].text
+    assert "一、公司概况与报告范围" not in children[0].text
+
+
 def test_pdf_links_escape_markdown_special_characters(tmp_path):
     from reportlab.pdfbase import pdfmetrics
     from reportlab.pdfgen import canvas

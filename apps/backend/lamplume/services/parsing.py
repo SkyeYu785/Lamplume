@@ -611,6 +611,39 @@ def _render_layout(lines: list[dict[str, Any]], anchors) -> str:
             previous_heading_level = level
         line["level"] = level
 
+    # A long heading (most often the document title) wraps onto the next visual
+    # line. Keep it as one heading instead of turning the tail into a new
+    # section heading such as ``# 版）``.
+    merged_lines: list[dict[str, Any]] = []
+    for line in lines:
+        if line["level"] and merged_lines:
+            previous = merged_lines[-1]
+            gap = line["top"] - previous["bottom"]
+            if (
+                previous["level"] == line["level"]
+                and not previous["mono"]
+                and not line["mono"]
+                and abs(previous["size"] - line["size"]) < 0.4
+                and abs(previous["x0"] - line["x0"]) <= 6
+                and -1 <= gap <= max(previous["size"] * 0.75, 2.0)
+                and len(previous["plain"].strip()) <= 60
+                and len(line["plain"].strip()) <= 12
+            ):
+                separator = join_inline(previous["plain"][-1], line["plain"][0])
+                previous["plain"] = (
+                    previous["plain"].rstrip() + separator + line["plain"].strip()
+                )
+                link_separator = join_inline(previous["linked"][-1], line["linked"][0])
+                previous["linked"] = (
+                    previous["linked"].rstrip() + link_separator + line["linked"].strip()
+                )
+                previous["x1"] = max(previous["x1"], line["x1"])
+                previous["bottom"] = max(previous["bottom"], line["bottom"])
+                previous["sizes"].update(line["sizes"])
+                continue
+        merged_lines.append(line)
+    lines = merged_lines
+
     gaps: list[float] = []
     for left, right in zip(lines, lines[1:]):
         if left["mono"] or right["mono"] or left["level"] or right["level"]:
