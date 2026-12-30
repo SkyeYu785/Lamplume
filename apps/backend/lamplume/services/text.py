@@ -70,7 +70,15 @@ def join_inline(left: str, right: str) -> str:
     left_ascii = left.isascii()
     right_ascii = right.isascii()
     if left_ascii and right_ascii:
-        return " " if left.isalnum() and right.isalnum() else ""
+        tail, head = left[-1], right[0]
+        if tail.isalnum() and head.isalnum():
+            return " "
+        # Sentence/clause punctuation and closing brackets end a fragment; the
+        # next ASCII fragment needs a space, otherwise ``together.`` + ``My``
+        # becomes the single token ``together.my`` for BM25 and embeddings.
+        if tail in ".,;:!?)]}\"'" and (head.isalnum() or head in "([{\"'"):
+            return " "
+        return ""
     if left_ascii or right_ascii:
         return " "
     return ""

@@ -238,8 +238,8 @@ def _line_with_links(line: dict[str, Any], links) -> str:
 
     # Some PDFs emit one link span per word. Merge a run of three or more
     # spans that share a URI and are separated only by whitespace back into a
-    # single readable link, while leaving short spans (and their exact labels)
-    # untouched.
+    # single readable link here; two-span runs (names/anchors split per word)
+    # are merged later by ``_merge_adjacent_links`` once line reflow is done.
     grouped: list[list[Any]] = []
     index = 0
     while index < len(spans):
@@ -270,6 +270,135 @@ def _line_with_links(line: dict[str, Any], links) -> str:
         last = end
     parts.append(text[last:])
     return "".join(parts)
+
+
+_LINK_SPAN_RE = re.compile(r"\[((?:\\.|[^\]\\\n])+)\]\((https?://[^)\s]+)\)")
+_MD_ESCAPE_RE = re.compile(r"\\([\\\[\]])")
+_MONTH_NAME = (
+    r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?"
+    r"|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?"
+    r"|Dec(?:ember)?)"
+)
+_COMMENT_AUTHOR_RE = re.compile(
+    r"^(?P<name>.+?)\s*(?:发表|posted)\s*[：:]\s*(?P<rest>.*)$", re.IGNORECASE
+)
+_COMMENT_DATE_RE = re.compile(
+    rf"^(?:"
+    rf"\d{{1,2}}\s*月\s*\d{{1,2}}\s*[,，]?\s*\d{{4}}"
+    rf"|\d{{4}}\s*年\s*\d{{1,2}}\s*月(?:\s*\d{{1,2}}\s*日)?"
+    rf"|{_MONTH_NAME}\.?\s+\d{{1,2}}(?:st|nd|rd|th)?(?:,?\s+\d{{4}})?"
+    rf"|\d{{1,2}}\s+{_MONTH_NAME}\.?(?:,?\s+\d{{4}})?"
+    rf"|\d{{4}}[-/.]\d{{1,2}}[-/.]\d{{1,2}}"
+    rf")(?:\s+\d{{1,2}}:\d{{2}}(?::\d{{2}})?)?$",
+    re.IGNORECASE,
+)
+
+
+def _merge_adjacent_links(text: str) -> str:
+    """Merge consecutive equal-URI Markdown links split across spans/lines."""
+    if "](" not in text:
+        return text
+    matches = list(_LINK_SPAN_RE.finditer(text))
+    if len(matches) < 2:
+        return text
+    out: list[str] = []
+    position = 0
+    index = 0
+    while index < len(matches):
+        current = matches[index]
+        label, uri, end = current.group(1), current.group(2), current.end()
+        next_index = index + 1
+        while next_index < len(matches):
+            candidate = matches[next_index]
+            gap = text[end : candidate.start()]
+            followed_by_word = (
+                candidate.end() < len(text)
+                and text[candidate.end()].isalnum()
+                and candidate.group(1)[-1:].isalnum()
+            )
+            if (
+                candidate.group(2) != uri
+                or gap.strip()
+                or gap.count("\n") > 1
+                or followed_by_word
+            ):
+                break
+            if gap:
+                label = label.rstrip() + " " + candidate.group(1).lstrip()
+            else:
+                label += candidate.group(1)
+            end = candidate.end()
+            next_index += 1
+        out.append(text[position : current.start()])
+        out.append(f"[{label}]({uri})")
+        position = end
+        index = next_index
+    out.append(text[position:])
+    return "".join(out)
+
+
+def _plain_comment_author(raw: str) -> str:
+    label = re.sub(r"^#{1,6}\s*", "", raw)
+    label = _LINK_SPAN_RE.sub(lambda match: match.group(1), label)
+    label = _MD_ESCAPE_RE.sub(r"\1", label)
+    return re.sub(r"\s+", " ", label).strip()
+
+
+def _annotate_comment_blocks(text: str) -> str:
+    """Turn ``Author 发表：`` + date headers into per-comment Markdown headings.
+
+    Confluence exports all comments as one flat section; without this, token
+    chunking cuts between an author header and the comment body and leaves
+    orphan chunks with no retrievable content. Each comment gets its own level-3
+    heading so every chunk repeats its author/date in the heading prefix.
+    """
+    lowered = text.lower()
+    if "发表" not in text and "posted" not in lowered:
+        return text
+    lines = text.split("\n")
+    out: list[str] = []
+    fence = ""
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        stripped = line.strip()
+        if fence:
+            out.append(line)
+            if stripped.startswith(fence[0] * len(fence)):
+                fence = ""
+            index += 1
+            continue
+        fence_match = re.match(r"^(`{3,}|~{3,})", stripped)
+        if fence_match:
+            fence = fence_match.group(1)
+            out.append(line)
+            index += 1
+            continue
+        author_match = _COMMENT_AUTHOR_RE.match(stripped)
+        if author_match:
+            date = author_match.group("rest").strip()
+            next_index = index + 1
+            if not date:
+                date_index = index + 1
+                while date_index < len(lines) and not lines[date_index].strip():
+                    date_index += 1
+                if date_index < len(lines):
+                    date = lines[date_index].strip()
+                    next_index = date_index + 1
+            if date and _COMMENT_DATE_RE.match(date):
+                name = _plain_comment_author(author_match.group("name"))
+                if name and len(name) <= 80:
+                    if out and out[-1].strip():
+                        out.append("")
+                    out.append(f"### {name} · {date}")
+                    out.append("")
+                    index = next_index
+                    while index < len(lines) and not lines[index].strip():
+                        index += 1
+                    continue
+        out.append(line)
+        index += 1
+    return "\n".join(out)
 
 
 _BOLD_FONT_RE = re.compile(r"(bold|black|semibold|heavy)", re.IGNORECASE)
@@ -1483,6 +1612,7 @@ def _parse_pdf_pdfplumber(path: Path) -> ParsedDocument:
                 else:
                     headings = item.get("headings")
                     text = normalize(mark_headings(reflow(text, headings), headings))
+                    text = _annotate_comment_blocks(_merge_adjacent_links(text))
                 if text:
                     sections.append(Section(text=text, page=item["page"], bbox=item["bbox"]))
             continue

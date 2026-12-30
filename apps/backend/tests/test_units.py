@@ -15,6 +15,67 @@ def _parents(chunks):
     return [chunk for chunk in chunks if chunk.level == "parent"]
 
 
+def test_join_inline_keeps_space_after_sentence_punctuation():
+    from lamplume.services.text import join_inline
+
+    assert join_inline(".", "T") == " "
+    assert join_inline(")", "A") == " "
+    assert join_inline("a", "b") == " "
+    assert join_inline(".", "。") == " "
+    assert join_inline("中", "文") == ""
+    assert join_inline("(", "a") == ""
+
+
+def test_chunk_keeps_space_between_sentences():
+    text = "First sentence. Second sentence. Third sentence."
+    chunks = chunk_sections([Section(text)], child_tokens=60, parent_tokens=200)
+    child = _children(chunks)[0]
+    assert "First sentence. Second sentence." in child.text
+    assert "sentence.Second" not in child.text
+
+
+def test_merge_adjacent_same_uri_markdown_links():
+    from lamplume.services.parsing import _merge_adjacent_links
+
+    merged = _merge_adjacent_links(
+        "[Chendra](https://example.com/u) [Suryanto](https://example.com/u) 发表："
+    )
+    assert merged == "[Chendra Suryanto](https://example.com/u) 发表："
+
+    distinct = _merge_adjacent_links(
+        "[PaddleOCR](https://a.example/) [PaddleOCR](https://b.example/)"
+    )
+    assert distinct == "[PaddleOCR](https://a.example/) [PaddleOCR](https://b.example/)"
+
+    across_line = _merge_adjacent_links(
+        "[Lenovo.CertificateValidation -](https://example.com/x)\n"
+        "[False Positives](https://example.com/x)"
+    )
+    assert across_line == (
+        "[Lenovo.CertificateValidation - False Positives](https://example.com/x)"
+    )
+
+
+def test_comment_headers_become_headings_with_author_and_date():
+    from lamplume.services.parsing import _annotate_comment_blocks
+
+    text = (
+        "## 9 评论\n\n"
+        "[Koutaroh Maki](https://example.com/kmaki) 发表：\n\n"
+        "2月 19, 2019\n\n"
+        "```text\n"
+        "sizeof(this_process_path) might overflow.\n"
+        "```\n\n"
+        "[Russell S Gantman](https://example.com/rg) 发表： 2月 19, 2019\n\n"
+        "I will look into that.\n"
+    )
+    annotated = _annotate_comment_blocks(text)
+    assert "### Koutaroh Maki · 2月 19, 2019" in annotated
+    assert "### Russell S Gantman · 2月 19, 2019" in annotated
+    assert "发表：" not in annotated
+    assert "```text" in annotated
+
+
 def test_token_counter_is_language_aware():
     assert count_tokens("") == 0
     assert count_tokens("最大工作压力") == 6

@@ -952,6 +952,80 @@ def test_pdf_text_layer_preserves_hyperlinks(tmp_path):
     assert "[TensorFlow](https://www.tensorflow.org/)" in chunk_text
 
 
+def test_pdf_merges_split_adjacent_links_with_same_uri(tmp_path):
+    from reportlab.pdfbase import pdfmetrics
+    from reportlab.pdfbase.cidfonts import UnicodeCIDFont
+    from reportlab.pdfgen import canvas
+
+    pdfmetrics.registerFont(UnicodeCIDFont("STSong-Light"))
+    path = tmp_path / "split-link.pdf"
+    pdf = canvas.Canvas(str(path))
+    pdf.setFont("STSong-Light", 12)
+    text = "Chendra Suryanto 发表："
+    x, y, size = 72, 720, 12
+    pdf.drawString(x, y, text)
+    first_width = pdfmetrics.stringWidth("Chendra", "STSong-Light", size)
+    second_start = x + pdfmetrics.stringWidth("Chendra ", "STSong-Light", size)
+    second_width = pdfmetrics.stringWidth("Suryanto", "STSong-Light", size)
+    pdf.linkURL("https://example.com/u", (x, y - 3, x + first_width, y + size))
+    pdf.linkURL(
+        "https://example.com/u",
+        (second_start, y - 3, second_start + second_width, y + size),
+    )
+    pdf.showPage()
+    pdf.save()
+
+    parsed = parse_file(path)
+    body = "\n".join(section.text for section in parsed.sections if section.text)
+    assert "[Chendra Suryanto](https://example.com/u) 发表：" in body
+    assert "](https://example.com/u) [Suryanto]" not in body
+
+
+def test_pdf_comment_blocks_keep_author_and_body_together(tmp_path):
+    from reportlab.pdfbase import pdfmetrics
+    from reportlab.pdfbase.cidfonts import UnicodeCIDFont
+    from reportlab.pdfgen import canvas
+
+    pdfmetrics.registerFont(UnicodeCIDFont("STSong-Light"))
+    path = tmp_path / "comments.pdf"
+    pdf = canvas.Canvas(str(path))
+    pdf.setFont("Helvetica-Bold", 20)
+    pdf.drawString(72, 760, "Guide")
+    pdf.setFont("STSong-Light", 14)
+    pdf.drawString(72, 735, "9 评论")
+    pdf.setFont("STSong-Light", 12)
+    pdf.drawString(72, 700, "Koutaroh Maki 发表：")
+    pdf.setFont("STSong-Light", 10)
+    pdf.drawString(72, 684, "2月 19, 2019")
+    pdf.setFont("STSong-Light", 9)
+    pdf.drawString(72, 660, "sizeof(this_process_path) might cause buffer overrun.")
+    pdf.setFont("STSong-Light", 12)
+    pdf.drawString(72, 620, "Russell S Gantman 发表：")
+    pdf.setFont("STSong-Light", 10)
+    pdf.drawString(72, 604, "2月 19, 2019")
+    pdf.setFont("STSong-Light", 9)
+    pdf.drawString(72, 580, "I will look into using that and let you know.")
+    pdf.showPage()
+    pdf.save()
+
+    parsed = parse_file(path)
+    body = "\n".join(section.text for section in parsed.sections if section.text)
+    assert "### Koutaroh Maki · 2月 19, 2019" in body
+    assert "### Russell S Gantman · 2月 19, 2019" in body
+    assert "发表：" not in body
+
+    chunks = chunk_sections(parsed.sections, child_tokens=320, parent_tokens=1400)
+    children = [chunk for chunk in chunks if chunk.level == "child"]
+    for author, content in [
+        ("Koutaroh Maki", "buffer overrun"),
+        ("Russell S Gantman", "look into using that"),
+    ]:
+        matched = [child for child in children if content in child.text]
+        assert matched
+        assert any(author in child.text for child in matched)
+        assert all("2月 19, 2019" in child.text for child in matched)
+
+
 def test_pdf_layout_rebuilds_headings_code_and_paragraphs(tmp_path):
     from reportlab.pdfgen import canvas
 
