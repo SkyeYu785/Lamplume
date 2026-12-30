@@ -40,6 +40,22 @@ def test_reflow_does_not_join_across_sentence_end():
     assert reflow(raw).split("\n") == ["第一段结束。", "第二段开始。"]
 
 
+def test_reflow_joins_wrapped_line_starting_with_decimal():
+    raw = "无长期借款。流动比率2.4，速动比率\n2.1。"
+    assert reflow(raw) == "无长期借款。流动比率2.4，速动比率2.1。"
+
+    raw = "云资源成本为\n3.41亿元，同比上升。"
+    assert reflow(raw) == "云资源成本为3.41亿元，同比上升。"
+
+    raw = "报告涵盖2024年1\n月1日至2024年12月31日。"
+    assert reflow(raw) == "报告涵盖2024年1月1日至2024年12月31日。"
+
+
+def test_reflow_keeps_numbered_list_items_separate():
+    raw = "1. 第一项\n2. 第二项\n1.2 子项"
+    assert reflow(raw).split("\n") == ["1. 第一项", "2. 第二项", "1.2 子项"]
+
+
 def test_reflow_joins_latin_words_with_a_space():
     raw = "retrieval augmented\ngeneration pipeline"
     assert reflow(raw) == "retrieval augmented generation pipeline"

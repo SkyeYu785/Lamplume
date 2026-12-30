@@ -22,8 +22,8 @@ _HEADING_RE = re.compile(
     r"|[一二三四五六七八九十]+、|[（(][一二三四五六七八九十0-9]+[）)])"
 )
 _LIST_START_RE = re.compile(
-    r"^(\d+(\.\d+)*[\.、)]|#|[-•·*●○▪◦]|第[一二三四五六七八九十百0-9]+[章节条]"
-    r"|[（(]\d+[)）]|[①-⑳])"
+    r"^(?:\d+[.、)](?!\d)|\d+\)|\d+(?:\.\d+)+[\s、)）]|#|[-•·*●○▪◦]"
+    r"|第[一二三四五六七八九十百0-9]+[章节条]|[（(]\d+[)）]|[①-⑳])"
 )
 _HEADING_MAX_LEN = 40
 # Metadata rows such as ``文档编号：FIN-...`` / ``密级：...`` are separate
@@ -85,6 +85,12 @@ def join_wrapped(previous: str, line: str) -> str:
     if previous.endswith("-") and line[:1].isascii() and line[:1].islower():
         return previous[:-1] + line
     if previous[-1:] in "([{/" or line[:1] in ".,;:!?)]}%/":
+        return previous + line
+    # Keep numbers attached to CJK text when a wrap split them apart
+    # (``速动比率`` + ``2.1。`` / ``2024年1`` + ``月1日``).
+    if previous[-1:].isdigit() and not line[:1].isascii():
+        return previous + line
+    if not previous[-1:].isascii() and line[:1].isdigit():
         return previous + line
     if previous[-1:].isascii() or line[:1].isascii():
         return previous + " " + line

@@ -65,6 +65,37 @@ def test_markdown_front_matter_and_tables(tmp_path):
     assert "型号: E-201；压力: 0.8MPa；库存: 12" in child_text
 
 
+def test_markdown_tables_are_numbered_not_titled_by_upload_stem(tmp_path):
+    # Uploaded files are stored under their doc id, so ``path.stem`` is a UUID.
+    path = tmp_path / "444053e775b34fc99466ac1ee7b3ce00.md"
+    path.write_text(
+        "# 财务报告\n\n"
+        "## 核心财务数据摘要\n\n"
+        "| 指标 | 2024年度 |\n"
+        "| --- | --- |\n"
+        "| 净利润 | 0.83亿元 |\n"
+        "| 经营活动现金流净额 | 1.12亿元 |\n\n"
+        "## 收入结构\n\n"
+        "| 产品线 | 收入 |\n"
+        "| --- | --- |\n"
+        "| 订阅服务 | 3.95 |\n",
+        encoding="utf-8",
+    )
+
+    parsed = parse_file(path)
+    tables = [section.table for section in parsed.sections if section.table is not None]
+    assert [table.title for table in tables] == ["表格 1", "表格 2"]
+
+    chunks = [
+        chunk
+        for chunk in chunk_sections(parsed.sections, child_tokens=120, parent_tokens=400)
+        if chunk.level == "child" and chunk.meta.get("table")
+    ]
+    assert [chunk.meta["table"] for chunk in chunks] == ["表格 1", "表格 2"]
+    assert all("[表格 " in chunk.text for chunk in chunks)
+    assert all(path.stem not in chunk.text for chunk in chunks)
+
+
 def test_markdown_wikilinks_and_obsidian_tags(tmp_path):
     path = tmp_path / "note.md"
     path.write_text(

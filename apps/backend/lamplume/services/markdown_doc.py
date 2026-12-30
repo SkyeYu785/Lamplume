@@ -185,6 +185,7 @@ def parse_markdown_text(text: str, *, stem: str = "", engine: str = "text") -> P
 
     paragraph: list[str] = []
     index = start
+    table_count = 0
 
     def flush_paragraph() -> None:
         nonlocal paragraph
@@ -262,7 +263,8 @@ def parse_markdown_text(text: str, *, stem: str = "", engine: str = "text") -> P
                 rows.append(cells[: len(headers)])
                 index += 1
             if headers:
-                table = Table(headers=headers, rows=rows, title=stem)
+                table_count += 1
+                table = Table(headers=headers, rows=rows, title=f"表格 {table_count}")
                 sections.append(Section(table=table))
             continue
 
